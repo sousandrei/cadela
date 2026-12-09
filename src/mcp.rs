@@ -15,8 +15,9 @@ use serde::de::DeserializeOwned;
 use crate::{
     freecad::{Action, Options},
     rpc::{
-        CaptureView, Command, CreateBox, CreateDocument, GetSelection, InspectObject, ListObjects,
-        MeasureObject, OpenDocument, SaveDocument, SaveDocumentAs, SetProperty,
+        CaptureView, Command, CreateBody, CreateBox, CreateDocument, CreatePad,
+        CreateRectangleSketch, GetSelection, InspectObject, ListObjects, MeasureObject,
+        OpenDocument, SaveDocument, SaveDocumentAs, SetProperty,
     },
 };
 
@@ -235,6 +236,43 @@ impl CadelaServer {
         Parameters(args): Parameters<GetSelection>,
     ) -> Result<Json<output::Selection>, CallToolResult> {
         tool_result(self.options.model(Command::GetSelection(args)).await)
+    }
+
+    #[tool(
+        description = "Create a Part Design body in an open document and return its object ID.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn freecad_create_body(
+        &self,
+        Parameters(args): Parameters<CreateBody>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::CreateBody(args)).await)
+    }
+
+    #[tool(
+        description = "Create a fully constrained rectangle on a Part Design body's XY plane, anchored at the origin with named Width and Height dimensions in millimeters.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn freecad_create_rectangle_sketch(
+        &self,
+        Parameters(args): Parameters<CreateRectangleSketch>,
+    ) -> Result<Json<output::RectangleSketch>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::CreateRectangleSketch(args))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Pad a closed sketch in its Part Design body along the sketch normal in one Undo step. The new Pad's Length property controls thickness.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn freecad_pad_sketch(
+        &self,
+        Parameters(args): Parameters<CreatePad>,
+    ) -> Result<Json<output::Pad>, CallToolResult> {
+        tool_result(self.options.model(Command::CreatePad(args)).await)
     }
 }
 

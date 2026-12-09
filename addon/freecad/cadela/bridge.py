@@ -22,8 +22,11 @@ from .protocol import (
     PROTOCOL,
     Command,
     CommandError,
+    CreateBody,
     CreateBox,
     CreateDocument,
+    CreatePad,
+    CreateRectangleSketch,
     OpenDocument,
     Request,
     SaveDocument,
@@ -135,6 +138,7 @@ class Bridge:
             "document_files": True,
             "bounded_results": True,
             "viewport_tools": True,
+            "part_design": True,
         }
         close = False
         try:
@@ -167,7 +171,10 @@ class Bridge:
             request,
             (
                 CreateBox,
+                CreateBody,
                 CreateDocument,
+                CreatePad,
+                CreateRectangleSketch,
                 SetProperty,
                 OpenDocument,
                 SaveDocument,

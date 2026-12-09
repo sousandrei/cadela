@@ -31,6 +31,9 @@ pub(crate) enum Command {
     CaptureView(CaptureView),
     MeasureObject(MeasureObject),
     GetSelection(GetSelection),
+    CreateBody(CreateBody),
+    CreateRectangleSketch(CreateRectangleSketch),
+    CreatePad(CreatePad),
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -214,6 +217,57 @@ pub(crate) struct GetSelection {
     document_id: Option<String>,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateBody {
+    #[schemars(
+        description = "Internal document ID returned by freecad_list_documents.",
+        length(min = 1)
+    )]
+    document_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Optional label for the new body.",
+        length(min = 1, max = 128)
+    )]
+    label: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateRectangleSketch {
+    #[schemars(description = "Internal document ID.", length(min = 1))]
+    document_id: String,
+    #[schemars(
+        description = "Object ID of a Part Design body in this document.",
+        length(min = 1)
+    )]
+    body_id: String,
+    #[schemars(description = "Rectangle width along the sketch's X axis, in millimeters.", transform = positive_dimension)]
+    width_mm: f64,
+    #[schemars(description = "Rectangle height along the sketch's Y axis, in millimeters.", transform = positive_dimension)]
+    height_mm: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreatePad {
+    #[schemars(description = "Internal document ID.", length(min = 1))]
+    document_id: String,
+    #[schemars(
+        description = "Object ID of the Part Design body containing the sketch.",
+        length(min = 1)
+    )]
+    body_id: String,
+    #[schemars(
+        description = "Object ID of a closed sketch in the body.",
+        length(min = 1)
+    )]
+    sketch_id: String,
+    #[schemars(description = "Pad length along the sketch normal, in millimeters.", transform = positive_dimension)]
+    thickness_mm: f64,
+}
+
 #[derive(Serialize)]
 struct Request {
     protocol: u8,
@@ -236,6 +290,8 @@ pub(crate) struct Session {
     bounded_results: bool,
     #[serde(default)]
     viewport_tools: bool,
+    #[serde(default)]
+    part_design: bool,
 }
 
 #[derive(Deserialize)]
@@ -305,6 +361,15 @@ impl Connection {
                 "The running Cadela add-on does not support viewport tools. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(
+            command,
+            Command::CreateBody(_) | Command::CreateRectangleSketch(_) | Command::CreatePad(_)
+        ) {
+            ensure!(
+                self.session.part_design,
+                "The running Cadela add-on does not support Part Design tools. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -363,7 +428,12 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
             15,
             "FreeCAD did not respond in time while rendering the 3D view.",
         ),
-        Command::CreateDocument(_) | Command::CreateBox(_) | Command::SetProperty(_) => (
+        Command::CreateDocument(_)
+        | Command::CreateBox(_)
+        | Command::SetProperty(_)
+        | Command::CreateBody(_)
+        | Command::CreateRectangleSketch(_)
+        | Command::CreatePad(_) => (
             10,
             "FreeCAD did not respond in time. The edit outcome is unknown. Check the document before retrying.",
         ),

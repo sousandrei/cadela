@@ -95,6 +95,28 @@ class GetSelection:
     document_id: str | None
 
 
+@dataclass(frozen=True)
+class CreateBody:
+    document_id: str
+    label: str | None
+
+
+@dataclass(frozen=True)
+class CreateRectangleSketch:
+    document_id: str
+    body_id: str
+    width_mm: float
+    height_mm: float
+
+
+@dataclass(frozen=True)
+class CreatePad:
+    document_id: str
+    body_id: str
+    sketch_id: str
+    thickness_mm: float
+
+
 Request = (
     Command
     | CreateDocument
@@ -108,6 +130,9 @@ Request = (
     | CaptureView
     | MeasureObject
     | GetSelection
+    | CreateBody
+    | CreateRectangleSketch
+    | CreatePad
 )
 
 
@@ -131,12 +156,7 @@ def decode_request(line: bytes) -> Request:
 
     if command == "create_document":
         args = _parameters(payload.get("params"), "label")
-        label = _nonempty_string(args["label"], "label").strip()
-        if len(label) > 128:
-            raise CommandError(
-                "invalid_arguments", "label must be at most 128 characters."
-            )
-        return CreateDocument(label)
+        return CreateDocument(_label(args["label"]))
     if command == "create_box":
         args = _parameters(
             payload.get("params"), "document_id", "length_mm", "width_mm", "height_mm"
@@ -231,6 +251,33 @@ def decode_request(line: bytes) -> Request:
             if document_id is not None
             else None
         )
+    if command == "create_body":
+        args = _parameters(payload.get("params"), "document_id", optional=("label",))
+        label = args.get("label")
+        return CreateBody(
+            _nonempty_string(args["document_id"], "document_id"),
+            _label(label) if label is not None else None,
+        )
+    if command == "create_rectangle_sketch":
+        args = _parameters(
+            payload.get("params"), "document_id", "body_id", "width_mm", "height_mm"
+        )
+        return CreateRectangleSketch(
+            _nonempty_string(args["document_id"], "document_id"),
+            _nonempty_string(args["body_id"], "body_id"),
+            _dimension(args["width_mm"], "width_mm"),
+            _dimension(args["height_mm"], "height_mm"),
+        )
+    if command == "create_pad":
+        args = _parameters(
+            payload.get("params"), "document_id", "body_id", "sketch_id", "thickness_mm"
+        )
+        return CreatePad(
+            _nonempty_string(args["document_id"], "document_id"),
+            _nonempty_string(args["body_id"], "body_id"),
+            _nonempty_string(args["sketch_id"], "sketch_id"),
+            _dimension(args["thickness_mm"], "thickness_mm"),
+        )
     raise CommandError(
         "unknown_command", "The FreeCAD bridge does not support this command."
     )
@@ -278,6 +325,13 @@ def _nonempty_string(value: object, name: str) -> str:
     if not isinstance(value, str) or not value.strip() or "\0" in value:
         raise CommandError("invalid_arguments", f"{name} must be a non-empty string.")
     return value
+
+
+def _label(value: object) -> str:
+    label = _nonempty_string(value, "label").strip()
+    if len(label) > 128:
+        raise CommandError("invalid_arguments", "label must be at most 128 characters.")
+    return label
 
 
 def _dimension(value: object, name: str) -> float:

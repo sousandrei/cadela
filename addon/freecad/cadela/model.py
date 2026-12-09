@@ -7,13 +7,16 @@ from typing import TypedDict
 
 import FreeCAD as App
 
-from . import document_files, properties, view
+from . import document_files, part_design, properties, view
 from .protocol import (
     CaptureView,
     Command,
     CommandError,
+    CreateBody,
     CreateBox,
     CreateDocument,
+    CreatePad,
+    CreateRectangleSketch,
     GetSelection,
     InspectObject,
     ListObjects,
@@ -65,6 +68,19 @@ class PropertyChange(TypedDict):
     changed: bool
 
 
+class RectangleSketch(ObjectIdentity):
+    body_id: str
+    width_mm: float
+    height_mm: float
+    fully_constrained: bool
+
+
+class Pad(ObjectIdentity):
+    body_id: str
+    sketch_id: str
+    thickness_mm: float
+
+
 Result = (
     document_files.DocumentInfo
     | DocumentList
@@ -75,6 +91,9 @@ Result = (
     | view.Capture
     | view.Measurement
     | view.Selection
+    | ObjectIdentity
+    | RectangleSketch
+    | Pad
 )
 
 
@@ -122,6 +141,38 @@ def execute(request: Request) -> Result | None:
             else App.ActiveDocument
         )
         return view.selection(document)
+    if isinstance(request, CreateBody):
+        document = _document(request.document_id)
+        with _transaction(document, "Cadela: Create body"):
+            return _object_identity(
+                document, part_design.create_body(document, request.label)
+            )
+    if isinstance(request, CreateRectangleSketch):
+        document = _document(request.document_id)
+        body = _body(document, request.body_id)
+        with _transaction(document, "Cadela: Create rectangle sketch"):
+            sketch, width, height = part_design.create_rectangle_sketch(
+                document, body, request.width_mm, request.height_mm
+            )
+            return {
+                **_object_identity(document, sketch),
+                "body_id": body.Name,
+                "width_mm": width,
+                "height_mm": height,
+                "fully_constrained": sketch.FullyConstrained,
+            }
+    if isinstance(request, CreatePad):
+        document = _document(request.document_id)
+        body = _body(document, request.body_id)
+        sketch = _object(document, request.sketch_id)
+        with _transaction(document, "Cadela: Pad sketch"):
+            pad = part_design.create_pad(document, body, sketch, request.thickness_mm)
+            return {
+                **_object_identity(document, pad),
+                "body_id": body.Name,
+                "sketch_id": sketch.Name,
+                "thickness_mm": pad.Length.Value,
+            }
     return None
 
 
@@ -142,6 +193,15 @@ def _object(document: App.Document, object_id: str) -> App.DocumentObject:
             f"Object {object_id!r} is not in document {document.Name!r}.",
         )
     return obj
+
+
+def _body(document: App.Document, body_id: str) -> App.DocumentObject:
+    body = _object(document, body_id)
+    if not body.isDerivedFrom("PartDesign::Body"):
+        raise CommandError(
+            "invalid_body", f"Object {body_id!r} is not a Part Design body."
+        )
+    return body
 
 
 def _object_identity(document: App.Document, obj: App.DocumentObject) -> ObjectIdentity:

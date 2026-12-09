@@ -74,7 +74,7 @@ pub(super) struct DocumentList {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
-struct ObjectIdentity {
+pub(super) struct ObjectIdentity {
     document_id: String,
     object_id: String,
     #[schemars(length(max = 256))]
@@ -193,4 +193,23 @@ pub(super) struct Selection {
     #[schemars(length(max = 50))]
     selection: Vec<SelectionItem>,
     truncated: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct RectangleSketch {
+    #[serde(flatten)]
+    identity: ObjectIdentity,
+    body_id: String,
+    width_mm: f64,
+    height_mm: f64,
+    fully_constrained: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Pad {
+    #[serde(flatten)]
+    identity: ObjectIdentity,
+    body_id: String,
+    sketch_id: String,
+    thickness_mm: f64,
 }

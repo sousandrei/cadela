@@ -9,6 +9,8 @@ from unittest.mock import Mock, patch
 from addon.freecad.cadela.protocol import (
     CommandError,
     CreateBox,
+    CreatePad,
+    CreateRectangleSketch,
     InspectObject,
     ListObjects,
     SetProperty,
@@ -69,6 +71,17 @@ class ProtocolTests(unittest.TestCase):
             decode_request(
                 b'{"protocol":1,"command":"capture_view","params":{"document_id":"Doc","width":1025}}'
             )
+
+    def test_rectangle_requires_positive_driving_dimensions(self) -> None:
+        request = (
+            b'{"protocol":1,"command":"create_rectangle_sketch","params":'
+            b'{"document_id":"Doc","body_id":"Body","width_mm":30,"height_mm":20}}'
+        )
+        self.assertEqual(
+            decode_request(request), CreateRectangleSketch("Doc", "Body", 30, 20)
+        )
+        with self.assertRaisesRegex(CommandError, "height_mm"):
+            decode_request(request.replace(b'"height_mm":20', b'"height_mm":0'))
 
 
 class BridgeTests(unittest.TestCase):
@@ -174,6 +187,41 @@ class BridgeTests(unittest.TestCase):
             self.assertRaisesRegex(CommandError, "Open a 3D view"),
         ):
             view.capture(Mock(Name="Doc"), 640, 480)
+
+    def test_pad_rejects_a_profile_from_another_body(self) -> None:
+        body = Mock(Name="Body", Group=[])
+        sketch = Mock(Name="Sketch", isDerivedFrom=Mock(return_value=True))
+        with self.assertRaisesRegex(CommandError, "belongs to body"):
+            self.bridge_module.model.part_design.create_pad(Mock(), body, sketch, 5)
+        body.newObject.assert_not_called()
+
+    def test_pad_rejects_using_a_sketch_before_the_body_tip(self) -> None:
+        sketch = Mock(Name="Sketch", isDerivedFrom=Mock(return_value=True))
+        tip = Mock(Name="ExistingPad")
+        body = Mock(Name="Body", Group=[sketch, tip], Tip=tip)
+        with self.assertRaisesRegex(CommandError, "at or after the body's current tip"):
+            self.bridge_module.model.part_design.create_pad(Mock(), body, sketch, 5)
+        body.newObject.assert_not_called()
+
+    def test_failed_pad_aborts_the_transaction(self) -> None:
+        sketch = Mock(Name="Sketch", isDerivedFrom=Mock(return_value=True))
+        sketch.isValid.return_value = True
+        sketch.Shape.isNull.return_value = False
+        sketch.Shape.isClosed.return_value = True
+        body = Mock(Name="Body", Group=[sketch], Tip=None)
+        body.isDerivedFrom.return_value = True
+        body.newObject.return_value.isValid.return_value = False
+        document = Mock(Name="Doc", HasPendingTransaction=False)
+        document.getObject.side_effect = {"Body": body, "Sketch": sketch}.get
+        with (
+            patch.object(
+                self.bridge_module.App, "listDocuments", return_value={"Doc": document}
+            ),
+            self.assertRaisesRegex(CommandError, "could not create one solid"),
+        ):
+            self.bridge_module.model.execute(CreatePad("Doc", "Body", "Sketch", 5))
+        document.abortTransaction.assert_called_once()
+        document.commitTransaction.assert_not_called()
 
     def test_object_cursor_survives_removal_and_cannot_cross_documents(self) -> None:
         objects = [
