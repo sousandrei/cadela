@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from stat import S_ISREG
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 import FreeCAD as App
 import FreeCADGui as Gui
@@ -17,12 +17,136 @@ class DocumentInfo(TypedDict):
     path: str | None
 
 
+class DocumentState(DocumentInfo):
+    active: bool
+    modified: bool | None
+    undo_count: int
+    redo_count: int
+
+
+class DocumentClose(TypedDict):
+    document_id: str
+    state: Literal["close_requested"]
+
+
 def info(document: App.Document) -> DocumentInfo:
     return {
         "document_id": document.Name,
         "label": document.Label,
         "path": document.FileName or None,
     }
+
+
+def _gui_document(document_id: str) -> Gui.Document | None:
+    try:
+        return Gui.getDocument(document_id)
+    except NameError:
+        return None
+
+
+def _state(document: App.Document) -> DocumentState:
+    gui_document = _gui_document(document.Name)
+    return {
+        **info(document),
+        "active": document == App.ActiveDocument,
+        "modified": gui_document.Modified if gui_document is not None else None,
+        "undo_count": document.UndoCount,
+        "redo_count": document.RedoCount,
+    }
+
+
+def get_document(request: documents.GetDocument) -> DocumentState:
+    document = (
+        App.ActiveDocument
+        if request.document_id is None
+        else require_document(request.document_id)
+    )
+    if document is None:
+        raise CommandError("no_active_document", "FreeCAD has no active document.")
+    return _state(document)
+
+
+def _activate(document: App.Document) -> None:
+    gui_document = _gui_document(document.Name)
+    if gui_document is None or gui_document.activeView() is None:
+        raise CommandError("view_unavailable", "The document has no open FreeCAD view.")
+    Gui.setActiveDocument(document.Name)
+    if Gui.ActiveDocument != gui_document or App.ActiveDocument != document:
+        raise CommandError(
+            "activation_failed", "FreeCAD could not activate the document."
+        )
+
+
+def activate_document(request: documents.ActivateDocument) -> DocumentState:
+    document = require_document(request.document_id)
+    _activate(document)
+    return _state(document)
+
+
+def _ensure_idle(document: App.Document) -> None:
+    gui_document = _gui_document(document.Name)
+    if document.HasPendingTransaction or (
+        gui_document is not None and gui_document.getInEdit() is not None
+    ):
+        raise CommandError(
+            "document_busy", "Finish the active edit in FreeCAD and retry."
+        )
+
+
+def _ensure_closeable(document: App.Document) -> None:
+    _ensure_idle(document)
+    gui_document = _gui_document(document.Name)
+    if gui_document is None or gui_document.activeView() is None:
+        raise CommandError("view_unavailable", "The document has no open FreeCAD view.")
+    if not document.isClosable():
+        raise CommandError(
+            "document_not_closable", "FreeCAD cannot close this document now."
+        )
+
+
+def prepare_close(request: documents.CloseDocument) -> App.Document:
+    document = require_document(request.document_id)
+    _ensure_closeable(document)
+    return document
+
+
+def close_document(document: App.Document) -> None:
+    _ensure_closeable(document)
+    document_id = document.Name
+    gui_document = Gui.getDocument(document_id)
+    view_count = len(gui_document.mdiViewsOfType("Gui::MDIView"))
+    while True:
+        _activate(document)
+        Gui.runCommand("Std_CloseActiveWindow")
+        if view_count <= 1 or App.listDocuments().get(document_id) != document:
+            return
+        remaining = len(gui_document.mdiViewsOfType("Gui::MDIView"))
+        if remaining >= view_count:
+            return
+        view_count = remaining
+
+
+def change_history(
+    request: documents.UndoDocument | documents.RedoDocument,
+) -> DocumentState:
+    document = require_document(request.document_id)
+    _ensure_idle(document)
+    undo = isinstance(request, documents.UndoDocument)
+    action = "undo" if undo else "redo"
+    count = document.UndoCount if undo else document.RedoCount
+    if count == 0:
+        raise CommandError(f"no_{action}", f"The document has no step to {action}.")
+    if undo:
+        document.undo()
+    else:
+        document.redo()
+    remaining = document.UndoCount if undo else document.RedoCount
+    if remaining >= count:
+        raise CommandError(
+            f"{action}_failed", f"FreeCAD could not {action} the transaction."
+        )
+    document.recompute()
+    return _state(document)
 
 
 def open_document(value: str) -> DocumentInfo:

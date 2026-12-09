@@ -16,7 +16,7 @@ except ImportError:
     from PySide2.QtCore import QCoreApplication, QTimer
     from PySide2.QtNetwork import QLocalServer, QLocalSocket
 
-from . import model
+from . import document_files, model
 from .protocol import (
     MAX_REQUEST_BYTES,
     PROTOCOL,
@@ -26,10 +26,14 @@ from .protocol import (
     decode_request,
 )
 from .protocol.documents import (
+    ActivateDocument,
+    CloseDocument,
     CreateDocument,
     OpenDocument,
+    RedoDocument,
     SaveDocument,
     SaveDocumentAs,
+    UndoDocument,
 )
 from .protocol.objects import CreateBox, SetProperty
 from .protocol.part_design import CreateBody, CreatePad, PocketThroughAll
@@ -140,6 +144,7 @@ class Bridge:
             "viewport_tools": True,
             "part_design": True,
             "through_pocket": True,
+            "document_control": True,
         }
         close = False
         try:
@@ -167,6 +172,10 @@ class Bridge:
                 "freecad_busy", "FreeCAD is already processing a Cadela command."
             )
         if request is Command.CLOSE:
+            if self.closing:
+                raise CommandError(
+                    "freecad_busy", "A FreeCAD close request is already in progress."
+                )
             return None
         if self.closing and isinstance(
             request,
@@ -182,14 +191,25 @@ class Bridge:
                 OpenDocument,
                 SaveDocument,
                 SaveDocumentAs,
+                ActivateDocument,
+                CloseDocument,
+                UndoDocument,
+                RedoDocument,
             ),
         ):
             raise CommandError(
-                "freecad_busy", "Resolve the FreeCAD quit prompt before editing."
+                "freecad_busy", "Resolve the FreeCAD close prompt before editing."
             )
 
         self.executing = True
         try:
+            if isinstance(request, CloseDocument):
+                document = document_files.prepare_close(request)
+                self.closing = True
+                QTimer.singleShot(
+                    0, lambda: self.close_document(document, request.document_id)
+                )
+                return {"document_id": request.document_id, "state": "close_requested"}
             return model.execute(request)
         finally:
             self.executing = False
@@ -197,6 +217,15 @@ class Bridge:
     def close_freecad(self) -> None:
         try:
             Gui.getMainWindow().close()
+        finally:
+            self.closing = False
+
+    def close_document(self, document: App.Document, document_id: str) -> None:
+        try:
+            if App.listDocuments().get(document_id) == document:
+                document_files.close_document(document)
+        except (CommandError, RuntimeError) as error:
+            App.Console.PrintError(f"Cadela could not close {document_id!r}: {error}\n")
         finally:
             self.closing = False
 

@@ -9,6 +9,8 @@ from .protocol import sketcher as sketch_requests
 Result = (
     document_files.DocumentList
     | document_files.DocumentInfo
+    | document_files.DocumentState
+    | document_files.DocumentClose
     | objects.ObjectInfo
     | objects.ObjectList
     | objects.ObjectInspection
@@ -27,6 +29,12 @@ Result = (
 def execute(request: Request) -> Result | None:
     if request is Command.LIST_DOCUMENTS:
         return document_files.list_documents()
+    if isinstance(request, documents.GetDocument):
+        return document_files.get_document(request)
+    if isinstance(request, documents.ActivateDocument):
+        return document_files.activate_document(request)
+    if isinstance(request, (documents.UndoDocument, documents.RedoDocument)):
+        return document_files.change_history(request)
     if isinstance(request, documents.CreateDocument):
         return document_files.create_document(request)
     if isinstance(request, documents.OpenDocument):

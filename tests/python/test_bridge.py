@@ -7,6 +7,11 @@ from types import ModuleType
 from unittest.mock import Mock, patch
 
 from addon.freecad.cadela.protocol import CommandError, decode_request
+from addon.freecad.cadela.protocol.documents import (
+    CloseDocument,
+    GetDocument,
+    UndoDocument,
+)
 from addon.freecad.cadela.protocol.objects import (
     CreateBox,
     InspectObject,
@@ -21,6 +26,25 @@ from addon.freecad.cadela.protocol.sketcher import (
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_document_control_requires_an_explicit_target_for_edits(self) -> None:
+        self.assertEqual(
+            decode_request(b'{"protocol":1,"command":"get_document","params":{}}'),
+            GetDocument(None),
+        )
+        for command in (
+            b"activate_document",
+            b"close_document",
+            b"undo_document",
+            b"redo_document",
+        ):
+            with (
+                self.subTest(command=command),
+                self.assertRaisesRegex(CommandError, "document_id"),
+            ):
+                decode_request(
+                    b'{"protocol":1,"command":"' + command + b'","params":{}}'
+                )
+
     def test_requires_an_integer_protocol_version(self) -> None:
         for value in (b"true", b"1.0", b'"1"'):
             with (
@@ -181,6 +205,45 @@ class BridgeTests(unittest.TestCase):
         bridge.executing = True
         with self.assertRaisesRegex(CommandError, "already processing"):
             bridge._execute(CreateBox("Doc", 1, 2, 3))
+
+    def test_close_document_replies_before_entering_a_possible_modal_dialog(
+        self,
+    ) -> None:
+        module = self.bridge_module
+        bridge = object.__new__(module.Bridge)
+        bridge.executing = bridge.closing = False
+        document = Mock()
+        with (
+            patch.object(module.document_files, "prepare_close", return_value=document),
+            patch.object(module.document_files, "close_document") as close,
+            patch.object(module.App, "listDocuments", return_value={"Doc": document}),
+            patch.object(module.QTimer, "singleShot") as schedule,
+        ):
+            self.assertEqual(
+                bridge._execute(CloseDocument("Doc")),
+                {"document_id": "Doc", "state": "close_requested"},
+            )
+            self.assertTrue(bridge.closing)
+            close.assert_not_called()
+            with self.assertRaisesRegex(CommandError, "close prompt"):
+                bridge._execute(UndoDocument("Doc"))
+            schedule.call_args.args[1]()
+            close.assert_called_once_with(document)
+            self.assertFalse(bridge.closing)
+
+    def test_document_history_respects_the_current_edit_and_empty_stack(self) -> None:
+        files = self.bridge_module.document_files
+        document = Mock(HasPendingTransaction=True, UndoCount=0)
+        with (
+            patch.object(files, "require_document", return_value=document),
+            patch.object(files, "_gui_document", return_value=None),
+        ):
+            with self.assertRaisesRegex(CommandError, "Finish the active edit"):
+                files.change_history(UndoDocument("Doc"))
+            document.HasPendingTransaction = False
+            with self.assertRaisesRegex(CommandError, "no step to undo"):
+                files.change_history(UndoDocument("Doc"))
+        document.undo.assert_not_called()
 
     def test_measurement_leaves_volume_empty_for_non_solid_shapes(self) -> None:
         shape = Mock(

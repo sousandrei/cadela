@@ -21,6 +21,11 @@ pub(crate) enum Command {
     Close,
     ListDocuments,
     CreateDocument(CreateDocument),
+    GetDocument(GetDocument),
+    ActivateDocument(DocumentTarget),
+    CloseDocument(DocumentTarget),
+    UndoDocument(DocumentTarget),
+    RedoDocument(DocumentTarget),
     CreateBox(CreateBox),
     InspectObject(InspectObject),
     ListObjects(ListObjects),
@@ -46,6 +51,27 @@ pub(crate) struct CreateDocument {
         length(min = 1, max = 128)
     )]
     label: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GetDocument {
+    #[schemars(
+        description = "Internal document ID from list_documents. Omit for the active document.",
+        length(min = 1)
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DocumentTarget {
+    #[schemars(
+        description = "Internal document ID returned by list_documents or create_document.",
+        length(min = 1)
+    )]
+    document_id: String,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -340,6 +366,8 @@ pub(crate) struct Session {
     part_design: bool,
     #[serde(default)]
     through_pocket: bool,
+    #[serde(default)]
+    document_control: bool,
 }
 
 #[derive(Deserialize)]
@@ -398,6 +426,19 @@ impl Connection {
             ensure!(
                 self.session.document_files,
                 "The running Cadela add-on does not support document file operations. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(
+            command,
+            Command::GetDocument(_)
+                | Command::ActivateDocument(_)
+                | Command::CloseDocument(_)
+                | Command::UndoDocument(_)
+                | Command::RedoDocument(_)
+        ) {
+            ensure!(
+                self.session.document_control,
+                "The running Cadela add-on does not support document control. Install the current add-on and restart FreeCAD."
             );
         }
         if matches!(
@@ -499,6 +540,10 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
             "FreeCAD did not respond in time while rendering the 3D view.",
         ),
         Command::CreateDocument(_)
+        | Command::ActivateDocument(_)
+        | Command::CloseDocument(_)
+        | Command::UndoDocument(_)
+        | Command::RedoDocument(_)
         | Command::CreateBox(_)
         | Command::SetProperty(_)
         | Command::CreateBody(_)

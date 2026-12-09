@@ -8,6 +8,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryDirectory
 from threading import Thread
+from time import monotonic, sleep
 from typing import IO, Any
 
 LEGACY = "2025-11-25"
@@ -100,57 +101,117 @@ class Client:
 
 def plate_workflow(client: Client, directory: Path) -> None:
     plate = directory / "Smoke Plate.FCStd"
+    document = client.call("create_document", label="Smoke Plate")
+    document_id = document["document_id"]
+    body = client.call("create_body", document_id=document_id)
+    args = {"document_id": document_id, "body_id": body["object_id"]}
+    rectangle = client.call(
+        "create_rectangle_sketch", **args, width_mm=30, height_mm=20
+    )
+    assert rectangle["fully_constrained"], rectangle
+    client.call("pad_sketch", **args, sketch_id=rectangle["object_id"], thickness_mm=5)
+    circle = client.call(
+        "create_circle_sketch",
+        **args,
+        center_x_mm=15,
+        center_y_mm=10,
+        diameter_mm=6,
+    )
+    assert circle["fully_constrained"], circle
+    pocket = client.call("pocket_through_all", **args, sketch_id=circle["object_id"])
+    measurement = client.call(
+        "measure_object", document_id=document_id, object_id=pocket["object_id"]
+    )
+    assert math.isclose(
+        measurement["volume_mm3"], (600 - 9 * math.pi) * 5, abs_tol=1e-5
+    ), measurement
+    client.call("save_document_as", document_id=document_id, path=str(plate))
+    assert plate.is_file(), plate
+
+
+def close_document(client: Client, document_id: str) -> None:
+    response = client.call("close_document", document_id=document_id)
+    assert response == {"document_id": document_id, "state": "close_requested"}, (
+        response
+    )
+    deadline = monotonic() + 5
+    while monotonic() < deadline:
+        documents = client.call("list_documents")["documents"]
+        if all(doc["document_id"] != document_id for doc in documents):
+            return
+        sleep(0.1)
+    raise RuntimeError(f"FreeCAD did not close the saved document {document_id!r}.")
+
+
+def document_workflow(client: Client, directory: Path) -> None:
+    first = client.call("create_document", label="History A")["document_id"]
+    second = client.call("create_document", label="History B")["document_id"]
+    for document_id in (first, second):
+        client.call(
+            "create_box", document_id=document_id, length_mm=3, width_mm=4, height_mm=5
+        )
+    assert client.call("get_document")["document_id"] == second
+    initial = client.call("get_document", document_id=first)
+    assert initial["modified"] and initial["undo_count"] > 0, initial
+    unchanged = client.call("list_objects", document_id=second)
+
+    undone = client.call("undo_document", document_id=first)
+    assert undone["undo_count"] == initial["undo_count"] - 1, undone
+    assert undone["redo_count"] == initial["redo_count"] + 1, undone
+    assert client.call("list_objects", document_id=first)["objects"] == []
+    assert client.call("get_document")["document_id"] == second
+
+    redone = client.call("redo_document", document_id=first)
+    assert redone["undo_count"] == initial["undo_count"], redone
+    assert redone["redo_count"] == initial["redo_count"], redone
+    assert len(client.call("list_objects", document_id=first)["objects"]) == 1
+    assert client.call("list_objects", document_id=second) == unchanged
+
+    activated = client.call("activate_document", document_id=first)
+    assert activated["active"] and client.call("get_document")["document_id"] == first
+    client.call(
+        "save_document_as", document_id=first, path=str(directory / "History A.FCStd")
+    )
+    assert client.call("get_document", document_id=first)["modified"] is False
+    assert client.call("undo_document", document_id=first)["modified"] is True
+    client.call("redo_document", document_id=first)
+    client.call("save_document", document_id=first)
+    close_document(client, first)
+    assert client.call("list_objects", document_id=second) == unchanged
+    client.call(
+        "save_document_as", document_id=second, path=str(directory / "History B.FCStd")
+    )
+    close_document(client, second)
+
+
+def freecad_workflow(client: Client, directory: Path) -> None:
     opened = client.call("open_session")
     session = opened["session"]
-    document_id = None
     try:
         assert opened["launched"], opened
         connected = client.call("connect_session")
         assert connected["session"]["pid"] == session["pid"], connected
-        document = client.call("create_document", label="Smoke Plate")
-        document_id = document["document_id"]
-        body = client.call("create_body", document_id=document_id)
-        args = {"document_id": document_id, "body_id": body["object_id"]}
-        rectangle = client.call(
-            "create_rectangle_sketch", **args, width_mm=30, height_mm=20
-        )
-        assert rectangle["fully_constrained"], rectangle
-        client.call(
-            "pad_sketch", **args, sketch_id=rectangle["object_id"], thickness_mm=5
-        )
-        circle = client.call(
-            "create_circle_sketch",
-            **args,
-            center_x_mm=15,
-            center_y_mm=10,
-            diameter_mm=6,
-        )
-        assert circle["fully_constrained"], circle
-        pocket = client.call(
-            "pocket_through_all", **args, sketch_id=circle["object_id"]
-        )
-        measurement = client.call(
-            "measure_object", document_id=document_id, object_id=pocket["object_id"]
-        )
-        assert math.isclose(
-            measurement["volume_mm3"], (600 - 9 * math.pi) * 5, abs_tol=1e-5
-        ), measurement
-        client.call("save_document_as", document_id=document_id, path=str(plate))
-        assert plate.is_file(), plate
+        plate_workflow(client, directory)
+        document_workflow(client, directory)
     except Exception:
-        if document_id is not None and not plate.exists():
-            # Save the temporary document so FreeCAD can close without a prompt.
-            with suppress(Exception):
-                client.call(
-                    "save_document_as", document_id=document_id, path=str(plate)
-                )
+        # The disposable profile may still contain dirty documents after a failed assertion.
+        with suppress(Exception):
+            for index, document in enumerate(
+                client.call("list_documents")["documents"]
+            ):
+                with suppress(Exception):
+                    client.call(
+                        "save_document_as",
+                        document_id=document["document_id"],
+                        path=str(directory / f"Cleanup {index}.FCStd"),
+                    )
         with suppress(Exception):
             client.call("close_session")
         raise
     closed = client.call("close_session")
     assert closed["state"] == "closed", closed
     print(
-        f"FreeCAD {session['version']}: verified the constrained plate, through-hole, volume, and save."
+        f"FreeCAD {session['version']}: verified the plate with a through-hole and two-document history, activation, save, and close."
     )
 
 
@@ -192,7 +253,7 @@ def main() -> None:
                 assert all(
                     tool["inputSchema"] and tool["outputSchema"] for tool in catalog
                 )
-                plate_workflow(client, directory)
+                freecad_workflow(client, directory)
         finally:
             if process.stdin is not None:
                 process.stdin.close()

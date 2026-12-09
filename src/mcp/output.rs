@@ -74,6 +74,31 @@ pub(super) struct DocumentList {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct DocumentState {
+    #[serde(flatten)]
+    document: Document,
+    active: bool,
+    #[schemars(
+        description = "True if FreeCAD marks the document as modified. Null when there is no GUI document."
+    )]
+    modified: Option<bool>,
+    undo_count: u32,
+    redo_count: u32,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum DocumentCloseState {
+    CloseRequested,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct DocumentClose {
+    document_id: String,
+    state: DocumentCloseState,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct ObjectIdentity {
     document_id: String,
     object_id: String,

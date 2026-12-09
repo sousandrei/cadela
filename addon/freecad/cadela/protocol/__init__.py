@@ -1,6 +1,7 @@
 import json
 from collections.abc import Callable
 from enum import Enum
+from functools import partial
 
 from . import documents as documents
 from . import measurement as measurement
@@ -28,6 +29,11 @@ Request = (
     | documents.OpenDocument
     | documents.SaveDocument
     | documents.SaveDocumentAs
+    | documents.GetDocument
+    | documents.ActivateDocument
+    | documents.CloseDocument
+    | documents.UndoDocument
+    | documents.RedoDocument
     | objects.CreateBox
     | objects.InspectObject
     | objects.ListObjects
@@ -48,6 +54,19 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     "open_document": documents.parse_open_document,
     "save_document": documents.parse_save_document,
     "save_document_as": documents.parse_save_document_as,
+    "get_document": documents.parse_get_document,
+    "activate_document": partial(
+        documents.parse_document_target, target=documents.ActivateDocument
+    ),
+    "close_document": partial(
+        documents.parse_document_target, target=documents.CloseDocument
+    ),
+    "undo_document": partial(
+        documents.parse_document_target, target=documents.UndoDocument
+    ),
+    "redo_document": partial(
+        documents.parse_document_target, target=documents.RedoDocument
+    ),
     "create_box": objects.parse_create_box,
     "inspect_object": objects.parse_inspect_object,
     "list_objects": objects.parse_list_objects,

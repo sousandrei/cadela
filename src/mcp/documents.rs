@@ -4,7 +4,10 @@ use rmcp::{
     tool, tool_router,
 };
 
-use crate::rpc::{Command, CreateDocument, OpenDocument, SaveDocument, SaveDocumentAs};
+use crate::rpc::{
+    Command, CreateDocument, DocumentTarget, GetDocument, OpenDocument, SaveDocument,
+    SaveDocumentAs,
+};
 
 use super::{CadelaServer, output, tool_result};
 
@@ -16,6 +19,65 @@ impl CadelaServer {
     )]
     async fn list_documents(&self) -> Result<Json<output::DocumentList>, CallToolResult> {
         tool_result(self.options.model(Command::ListDocuments).await)
+    }
+
+    #[tool(
+        description = "Read a FreeCAD document's active status, unsaved changes, and available Undo and Redo steps. Omit document_id to inspect the active document.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_document(
+        &self,
+        Parameters(args): Parameters<GetDocument>,
+    ) -> Result<Json<output::DocumentState>, CallToolResult> {
+        tool_result(self.options.model(Command::GetDocument(args)).await)
+    }
+
+    #[tool(
+        description = "Bring the named FreeCAD document to the front and return its current state.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn activate_document(
+        &self,
+        Parameters(args): Parameters<DocumentTarget>,
+    ) -> Result<Json<output::DocumentState>, CallToolResult> {
+        tool_result(self.options.model(Command::ActivateDocument(args)).await)
+    }
+
+    #[tool(
+        description = "Request normal closure of the named FreeCAD document. FreeCAD may ask the user to save changes or cancel. Use list_documents to confirm closure.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn close_document(
+        &self,
+        Parameters(args): Parameters<DocumentTarget>,
+    ) -> Result<Json<output::DocumentClose>, CallToolResult> {
+        tool_result(self.options.model(Command::CloseDocument(args)).await)
+    }
+
+    #[tool(
+        description = "Undo the most recent transaction in the named FreeCAD document and report remaining Undo and Redo steps. The active document stays selected.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn undo_document(
+        &self,
+        Parameters(args): Parameters<DocumentTarget>,
+    ) -> Result<Json<output::DocumentState>, CallToolResult> {
+        tool_result(self.options.model(Command::UndoDocument(args)).await)
+    }
+
+    #[tool(
+        description = "Redo one previously undone transaction in the named FreeCAD document and report remaining Undo and Redo steps. The active document stays selected.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn redo_document(
+        &self,
+        Parameters(args): Parameters<DocumentTarget>,
+    ) -> Result<Json<output::DocumentState>, CallToolResult> {
+        tool_result(self.options.model(Command::RedoDocument(args)).await)
     }
 
     #[tool(
