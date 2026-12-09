@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from addon.freecad.cadela.protocol import (
     CommandError,
     CreateBox,
+    SetProperty,
     decode_request,
 )
 
@@ -110,3 +111,47 @@ class BridgeTests(unittest.TestCase):
         bridge.executing = True
         with self.assertRaisesRegex(CommandError, "already processing"):
             bridge._execute(CreateBox("Doc", 1, 2, 3))
+
+    def test_expression_driven_property_is_not_editable(self) -> None:
+        document = Mock(Name="Doc", HasPendingTransaction=False)
+        obj = document.getObject.return_value
+        obj.Name = "Box"
+        obj.PropertiesList = ["Length"]
+        obj.ExpressionEngine = [("Length", "2 * Width")]
+        obj.getEditorMode.return_value = []
+        obj.getPropertyStatus.return_value = []
+        obj.getTypeIdOfProperty.return_value = "App::PropertyLength"
+        obj.Length.Value = 30
+        with (
+            patch.object(
+                self.bridge_module.App, "listDocuments", return_value={"Doc": document}
+            ),
+            self.assertRaisesRegex(CommandError, "not editable"),
+        ):
+            self.bridge_module.model.execute(SetProperty("Doc", "Box", "Length", 25))
+        document.openTransaction.assert_not_called()
+        self.assertEqual(obj.Length.Value, 30)
+
+    def test_property_edit_rolls_back_if_recompute_fails(self) -> None:
+        document = Mock(Name="Doc", HasPendingTransaction=False)
+        obj = document.getObject.return_value
+        obj.Name = "Box"
+        obj.Label = "Box"
+        obj.PropertiesList = ["Label"]
+        obj.ExpressionEngine = []
+        obj.getEditorMode.return_value = []
+        obj.getPropertyStatus.return_value = []
+        obj.getTypeIdOfProperty.return_value = "App::PropertyString"
+        obj.isValid.return_value = False
+        obj.getStatusString.return_value = "Test recompute error"
+        with (
+            patch.object(
+                self.bridge_module.App, "listDocuments", return_value={"Doc": document}
+            ),
+            self.assertRaisesRegex(CommandError, "Test recompute error"),
+        ):
+            self.bridge_module.model.execute(
+                SetProperty("Doc", "Box", "Label", "Renamed")
+            )
+        document.abortTransaction.assert_called_once()
+        document.commitTransaction.assert_not_called()

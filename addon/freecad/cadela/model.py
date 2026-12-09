@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import TypedDict
 
 import FreeCAD as App
 
+from . import properties
 from .protocol import (
     Command,
     CommandError,
     CreateBox,
     CreateDocument,
     InspectObject,
+    ListObjects,
     Request,
+    SetProperty,
 )
 
 
@@ -29,15 +34,40 @@ class Dimensions(TypedDict):
     height: float
 
 
-class ObjectInfo(TypedDict):
+class ObjectIdentity(TypedDict):
     document_id: str
     object_id: str
     label: str
     type_id: str
+
+
+class ObjectInfo(ObjectIdentity):
     dimensions_mm: Dimensions | None
 
 
-Result = DocumentInfo | DocumentList | ObjectInfo
+class ObjectInspection(ObjectInfo):
+    properties: list[properties.PropertyInfo]
+
+
+class ObjectList(TypedDict):
+    objects: list[ObjectIdentity]
+
+
+class PropertyChange(TypedDict):
+    document_id: str
+    object_id: str
+    property: properties.PropertyInfo
+    changed: bool
+
+
+Result = (
+    DocumentInfo
+    | DocumentList
+    | ObjectInfo
+    | ObjectInspection
+    | ObjectList
+    | PropertyChange
+)
 
 
 def execute(request: Request) -> Result | None:
@@ -49,15 +79,17 @@ def execute(request: Request) -> Result | None:
         return _document_info(App.newDocument(request.label))
     if isinstance(request, CreateBox):
         return _create_box(request)
+    if isinstance(request, ListObjects):
+        document = _document(request.document_id)
+        return {
+            "objects": [_object_identity(document, obj) for obj in document.Objects]
+        }
     if isinstance(request, InspectObject):
         document = _document(request.document_id)
-        obj = document.getObject(request.object_id)
-        if obj is None:
-            raise CommandError(
-                "object_not_found",
-                f"Object {request.object_id!r} is not in document {request.document_id!r}.",
-            )
-        return _object_info(document, obj)
+        obj = _object(document, request.object_id)
+        return {**_object_info(document, obj), "properties": properties.inspect(obj)}
+    if isinstance(request, SetProperty):
+        return _set_property(request)
     return None
 
 
@@ -74,6 +106,25 @@ def _document_info(document: App.Document) -> DocumentInfo:
     return {"document_id": document.Name, "label": document.Label}
 
 
+def _object(document: App.Document, object_id: str) -> App.DocumentObject:
+    obj = document.getObject(object_id)
+    if obj is None:
+        raise CommandError(
+            "object_not_found",
+            f"Object {object_id!r} is not in document {document.Name!r}.",
+        )
+    return obj
+
+
+def _object_identity(document: App.Document, obj: App.DocumentObject) -> ObjectIdentity:
+    return {
+        "document_id": document.Name,
+        "object_id": obj.Name,
+        "label": obj.Label,
+        "type_id": obj.TypeId,
+    }
+
+
 def _object_info(document: App.Document, obj: App.DocumentObject) -> ObjectInfo:
     dimensions: Dimensions | None = None
     if obj.TypeId == "Part::Box":
@@ -82,24 +133,12 @@ def _object_info(document: App.Document, obj: App.DocumentObject) -> ObjectInfo:
             "width": obj.Width.Value,
             "height": obj.Height.Value,
         }
-    return {
-        "document_id": document.Name,
-        "object_id": obj.Name,
-        "label": obj.Label,
-        "type_id": obj.TypeId,
-        "dimensions_mm": dimensions,
-    }
+    return {**_object_identity(document, obj), "dimensions_mm": dimensions}
 
 
 def _create_box(request: CreateBox) -> ObjectInfo:
     document = _document(request.document_id)
-    if document.HasPendingTransaction:
-        raise CommandError(
-            "document_busy", "Finish the active edit in FreeCAD and retry."
-        )
-
-    document.openTransaction("Cadela: Create box")
-    try:
+    with _transaction(document, "Cadela: Create box"):
         box = document.addObject("Part::Box", "Box")
         box.Length = request.length_mm
         box.Width = request.width_mm
@@ -110,14 +149,54 @@ def _create_box(request: CreateBox) -> ObjectInfo:
                 "modeling_failed",
                 "FreeCAD could not create a solid with those dimensions.",
             )
-        result = _object_info(document, box)
+        return _object_info(document, box)
+
+
+def _set_property(request: SetProperty) -> PropertyChange:
+    document = _document(request.document_id)
+    obj = _object(document, request.object_id)
+    name = request.property_name
+    previous = properties.require_editable(obj, name)
+    value = properties.coerce(obj, previous, request.value)
+    updated = previous
+    changed = previous["value"] != value
+    if changed:
+        with _transaction(document, f"Cadela: Set {name}"):
+            setattr(obj, name, value)
+            document.recompute()
+            if not obj.isValid() or (obj.TypeId == "Part::Box" and obj.Shape.isNull()):
+                raise CommandError(
+                    "modeling_failed",
+                    f"FreeCAD could not recompute {obj.Name!r}: {obj.getStatusString()}",
+                )
+            updated = properties.describe(obj, name, previous["type_id"])
+            if updated["value"] != value:
+                raise CommandError(
+                    "property_value_rejected",
+                    f"FreeCAD did not accept the requested value for {name}.",
+                )
+    return {
+        "document_id": document.Name,
+        "object_id": obj.Name,
+        "property": updated,
+        "changed": changed,
+    }
+
+
+@contextmanager
+def _transaction(document: App.Document, label: str) -> Generator[None, None, None]:
+    if document.HasPendingTransaction:
+        raise CommandError(
+            "document_busy", "Finish the active edit in FreeCAD and retry."
+        )
+
+    document.openTransaction(label)
+    try:
+        yield
         document.commitTransaction()
     except Exception:
         try:
             document.abortTransaction()
         except Exception as error:  # noqa: BLE001 -- Preserve the modeling error if rollback also fails.
-            App.Console.PrintError(
-                f"Cadela could not roll back box creation: {error}\n"
-            )
+            App.Console.PrintError(f"Cadela could not roll back {label}: {error}\n")
         raise
-    return result

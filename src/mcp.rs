@@ -8,7 +8,7 @@ use rmcp::{
 
 use crate::{
     freecad::{Action, Options},
-    rpc::{Command, CreateBox, CreateDocument, InspectObject},
+    rpc::{Command, CreateBox, CreateDocument, InspectObject, ListObjects, SetProperty},
 };
 
 struct CadelaServer {
@@ -101,7 +101,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Read a FreeCAD object's name, label, type, and box dimensions when applicable.",
+        description = "Read a FreeCAD object's identity, scalar properties, units, and which properties can be edited. Includes box dimensions when applicable.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn freecad_inspect_object(
@@ -109,6 +109,32 @@ impl CadelaServer {
         Parameters(args): Parameters<InspectObject>,
     ) -> CallToolResult {
         tool_result(self.options.model(Command::InspectObject(args)).await)
+    }
+
+    #[tool(
+        description = "List objects in an open FreeCAD document with their internal object IDs, labels, and types.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn freecad_list_objects(
+        &self,
+        Parameters(args): Parameters<ListObjects>,
+    ) -> CallToolResult {
+        tool_result(self.options.model(Command::ListObjects(args)).await)
+    }
+
+    #[tool(
+        description = "Set one editable scalar FreeCAD property in an undoable transaction. Inspect the object for property names, types, and units first.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn freecad_set_property(
+        &self,
+        Parameters(args): Parameters<SetProperty>,
+    ) -> CallToolResult {
+        tool_result(self.options.model(Command::SetProperty(args)).await)
     }
 
     async fn run(&self, action: Action) -> CallToolResult {

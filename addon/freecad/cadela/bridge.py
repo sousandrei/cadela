@@ -25,6 +25,7 @@ from .protocol import (
     CreateBox,
     CreateDocument,
     Request,
+    SetProperty,
     decode_request,
 )
 
@@ -127,6 +128,7 @@ class Bridge:
             "pid": os.getpid(),
             "version": ".".join(App.Version()[:3]),
             "modeling": True,
+            "property_editing": True,
         }
         close = False
         try:
@@ -155,7 +157,9 @@ class Bridge:
             )
         if request is Command.CLOSE:
             return None
-        if self.closing and isinstance(request, (CreateBox, CreateDocument)):
+        if self.closing and isinstance(
+            request, (CreateBox, CreateDocument, SetProperty)
+        ):
             raise CommandError(
                 "freecad_busy", "Resolve the FreeCAD quit prompt before editing."
             )

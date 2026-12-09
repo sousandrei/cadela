@@ -38,7 +38,25 @@ class InspectObject:
     object_id: str
 
 
-Request = Command | CreateDocument | CreateBox | InspectObject
+@dataclass(frozen=True)
+class ListObjects:
+    document_id: str
+
+
+Scalar = bool | int | float | str
+
+
+@dataclass(frozen=True)
+class SetProperty:
+    document_id: str
+    object_id: str
+    property_name: str
+    value: Scalar
+
+
+Request = (
+    Command | CreateDocument | CreateBox | InspectObject | ListObjects | SetProperty
+)
 
 
 def decode_request(line: bytes) -> Request:
@@ -82,6 +100,26 @@ def decode_request(line: bytes) -> Request:
         return InspectObject(
             _nonempty_string(args["document_id"], "document_id"),
             _nonempty_string(args["object_id"], "object_id"),
+        )
+    if command == "list_objects":
+        args = _parameters(payload.get("params"), "document_id")
+        return ListObjects(_nonempty_string(args["document_id"], "document_id"))
+    if command == "set_property":
+        args = _parameters(
+            payload.get("params"), "document_id", "object_id", "property_name", "value"
+        )
+        value = args["value"]
+        if not isinstance(value, (bool, int, float, str)) or (
+            isinstance(value, float) and not math.isfinite(value)
+        ):
+            raise CommandError(
+                "invalid_arguments", "Expected a Boolean, string, or finite number."
+            )
+        return SetProperty(
+            _nonempty_string(args["document_id"], "document_id"),
+            _nonempty_string(args["object_id"], "object_id"),
+            _nonempty_string(args["property_name"], "property_name"),
+            value,
         )
     raise CommandError(
         "unknown_command", "The FreeCAD bridge does not support this command."

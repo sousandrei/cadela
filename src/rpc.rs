@@ -22,6 +22,8 @@ pub(crate) enum Command {
     CreateDocument(CreateDocument),
     CreateBox(CreateBox),
     InspectObject(InspectObject),
+    ListObjects(ListObjects),
+    SetProperty(SetProperty),
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -52,6 +54,33 @@ pub(crate) struct InspectObject {
     object_id: String,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListObjects {
+    #[schemars(description = "Internal document ID returned by freecad_list_documents.")]
+    document_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetProperty {
+    document_id: String,
+    object_id: String,
+    #[schemars(description = "Exact property name returned by freecad_inspect_object.")]
+    property_name: String,
+    #[schemars(description = "New scalar value. Use millimeters for a length.")]
+    value: Scalar,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+enum Scalar {
+    Boolean(bool),
+    Integer(i64),
+    Number(f64),
+    String(String),
+}
+
 #[derive(Serialize)]
 struct Request {
     protocol: u8,
@@ -66,6 +95,8 @@ pub(crate) struct Session {
     pub(crate) version: String,
     #[serde(default)]
     modeling: bool,
+    #[serde(default)]
+    property_editing: bool,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +136,12 @@ impl Connection {
             self.session.modeling,
             "The running Cadela add-on does not support modeling. Install the current add-on and restart FreeCAD."
         );
+        if matches!(command, Command::ListObjects(_) | Command::SetProperty(_)) {
+            ensure!(
+                self.session.property_editing,
+                "The running Cadela add-on does not support object listing and property editing. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -153,7 +190,10 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         Command::Ping | Command::Close => Duration::from_secs(2),
         _ => Duration::from_secs(10),
     };
-    let changed_model = matches!(command, Command::CreateDocument(_) | Command::CreateBox(_));
+    let changed_model = matches!(
+        command,
+        Command::CreateDocument(_) | Command::CreateBox(_) | Command::SetProperty(_)
+    );
     let outcome = timeout(deadline, exchange(address, pid, command))
         .await
         .with_context(|| if changed_model {
