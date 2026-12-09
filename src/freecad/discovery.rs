@@ -109,37 +109,37 @@ pub(super) async fn profile(options: &Options, executable: Option<&Path>) -> Res
 
 pub(super) async fn running(executable: &Path) -> Result<bool> {
     let executable = executable.to_path_buf();
-    Ok(tokio::task::spawn_blocking(move || {
-        let mut system = System::new();
+    tokio::task::spawn_blocking(move || {
+        let mut system = System::new().context("could not initialize process discovery")?;
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
             ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
         );
-        system.processes().values().any(|process| {
+        Ok(system.processes().values().any(|process| {
             process.exe().is_some_and(|path| {
                 path.file_name()
                     .zip(executable.file_name())
                     .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
                     && fs::canonicalize(path).is_ok_and(|path| path == executable)
             })
-        })
+        }))
     })
-    .await?)
+    .await?
 }
 
 pub(super) async fn pid_running(pid: u32) -> Result<bool> {
-    Ok(tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let pid = Pid::from_u32(pid);
-        let mut system = System::new();
+        let mut system = System::new().context("could not initialize process discovery")?;
         system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[pid]),
             true,
             ProcessRefreshKind::nothing(),
         );
-        system.process(pid).is_some()
+        Ok(system.process(pid).is_some())
     })
-    .await?)
+    .await?
 }
 
 pub(super) fn launch(
