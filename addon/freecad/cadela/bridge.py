@@ -25,6 +25,7 @@ from .protocol import (
     Request,
     decode_request,
 )
+from .protocol.components import CreateLinkedComponent
 from .protocol.documents import (
     ActivateDocument,
     CloseDocument,
@@ -178,6 +179,7 @@ class Bridge:
             "sketch_refinement": True,
             "advanced_part_design": True,
             "model_refinement": True,
+            "linked_components": True,
         }
         close = False
         try:
@@ -215,6 +217,7 @@ class Bridge:
             (
                 CreateBox,
                 DeleteObject,
+                CreateLinkedComponent,
                 ExternalProjection,
                 CreateBody,
                 CreateCircleSketch,

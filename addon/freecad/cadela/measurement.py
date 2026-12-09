@@ -12,6 +12,7 @@ from .native import (
 )
 from .protocol import CommandError
 from .protocol import measurement as requests
+from .protocol.components import MeasureClearance
 
 if TYPE_CHECKING:
     import FreeCAD as App
@@ -177,4 +178,66 @@ def list_subelements(request: requests.ListSubelements) -> SubelementPage:
         "total": len(elements),
         "next_offset": end if end < len(elements) else None,
         "subelements": result,
+    }
+
+
+class ClosestPoints(TypedDict):
+    first: Point
+    second: Point
+
+
+class Clearance(TypedDict):
+    document_id: str
+    first_object_id: str
+    second_object_id: str
+    status: Literal["separated", "touching", "overlapping"]
+    clearance_mm: float
+    overlap_volume_mm3: float
+    closest_points_mm: ClosestPoints | None
+
+
+def measure_clearance(request: MeasureClearance) -> Clearance:
+    import Part
+
+    document = require_document(request.document_id)
+    first = shape_in_document(require_object(document, request.first_object_id))
+    second = shape_in_document(require_object(document, request.second_object_id))
+    if not first.Solids or not second.Solids:
+        raise CommandError(
+            "solid_required",
+            "Clearance requires both objects to contain solid geometry.",
+        )
+    points: ClosestPoints | None = None
+    try:
+        common = first.common(second)
+        overlap = abs(common.Volume) if not common.isNull() and common.Solids else 0.0
+        if overlap > 0:
+            status: Literal["separated", "touching", "overlapping"] = "overlapping"
+            clearance = 0.0
+        else:
+            distance, pairs, _ = first.distToShape(second)
+            clearance = distance if distance > 1e-7 else 0.0
+            status = "separated" if clearance else "touching"
+            if pairs:
+                a, b = pairs[0]
+                points = {
+                    "first": _point(a.x, a.y, a.z),
+                    "second": _point(b.x, b.y, b.z),
+                }
+            if not math.isfinite(distance) or distance < 0:
+                raise ValueError("The kernel returned an invalid distance.")
+        if not math.isfinite(overlap):
+            raise ValueError("The kernel returned an invalid interference volume.")
+    except (RuntimeError, ValueError, Part.OCCError) as error:
+        raise CommandError(
+            "measurement_failed", f"FreeCAD could not measure clearance: {error}"
+        ) from error
+    return {
+        "document_id": document.Name,
+        "first_object_id": request.first_object_id,
+        "second_object_id": request.second_object_id,
+        "status": status,
+        "clearance_mm": clearance,
+        "overlap_volume_mm3": overlap,
+        "closest_points_mm": points,
     }

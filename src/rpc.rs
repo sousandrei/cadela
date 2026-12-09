@@ -1,3 +1,4 @@
+pub(crate) mod components;
 pub(crate) mod part_design;
 pub(crate) mod sketcher;
 
@@ -73,6 +74,9 @@ pub(crate) enum Command {
     RecomputeDocument(DocumentTarget),
     DeleteObject(ObjectTarget),
     AddSketchExternalGeometry(sketcher::ExternalProjection),
+    CreateLinkedComponent(components::CreateLinkedComponent),
+    InspectLinkedComponent(ObjectTarget),
+    MeasureClearance(components::MeasureClearance),
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -562,6 +566,8 @@ pub(crate) struct Session {
     advanced_part_design: bool,
     #[serde(default)]
     model_refinement: bool,
+    #[serde(default)]
+    linked_components: bool,
 }
 
 #[derive(Deserialize)]
@@ -735,6 +741,17 @@ impl Connection {
                 "The running Cadela add-on does not support deletion and external projection. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(
+            command,
+            Command::CreateLinkedComponent(_)
+                | Command::InspectLinkedComponent(_)
+                | Command::MeasureClearance(_)
+        ) {
+            ensure!(
+                self.session.linked_components,
+                "The running Cadela add-on does not support linked components. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -810,6 +827,10 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
             60,
             "FreeCAD did not respond in time. Check the document before retrying the modeling operation.",
         ),
+        Command::MeasureClearance(_) => (
+            60,
+            "FreeCAD did not respond in time while measuring component clearance.",
+        ),
         Command::ImportStep(_) => (
             120,
             "FreeCAD did not respond in time. Check the target document before retrying the import.",
@@ -845,6 +866,7 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::RemoveSketchGeometry(_)
         | Command::RemoveSketchConstraints(_)
         | Command::DeleteObject(_)
+        | Command::CreateLinkedComponent(_)
         | Command::AddSketchExternalGeometry(_)
         | Command::PocketThroughAll(_) => (
             10,

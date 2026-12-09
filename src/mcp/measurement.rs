@@ -4,7 +4,9 @@ use rmcp::{
     tool, tool_router,
 };
 
-use crate::rpc::{Command, ListSubelements, MeasureObject, MeasureSubelement};
+use crate::rpc::{
+    Command, ListSubelements, MeasureObject, MeasureSubelement, components::MeasureClearance,
+};
 
 use super::{CadelaServer, output, tool_result};
 
@@ -41,5 +43,16 @@ impl CadelaServer {
         Parameters(args): Parameters<ListSubelements>,
     ) -> Result<Json<output::SubelementPage>, CallToolResult> {
         tool_result(self.options.model(Command::ListSubelements(args)).await)
+    }
+
+    #[tool(
+        description = "Measure the minimum clearance between two solids in the same document. Reports separation, touching, or overlapping solid volume with distances in millimeters.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn measure_clearance(
+        &self,
+        Parameters(args): Parameters<MeasureClearance>,
+    ) -> Result<Json<output::Clearance>, CallToolResult> {
+        tool_result(self.options.model(Command::MeasureClearance(args)).await)
     }
 }

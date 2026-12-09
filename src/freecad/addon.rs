@@ -23,6 +23,14 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../addon/freecad/cadela/init_gui.py"),
     ),
     (
+        "freecad/cadela/components.py",
+        include_bytes!("../../addon/freecad/cadela/components.py"),
+    ),
+    (
+        "freecad/cadela/protocol/components.py",
+        include_bytes!("../../addon/freecad/cadela/protocol/components.py"),
+    ),
+    (
         "freecad/cadela/bridge.py",
         include_bytes!("../../addon/freecad/cadela/bridge.py"),
     ),

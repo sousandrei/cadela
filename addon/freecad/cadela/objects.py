@@ -140,7 +140,9 @@ def inspect_object(request: requests.InspectObject) -> ObjectInspection:
         **_object_info(document, obj),
         "properties": preview,
         "properties_truncated": truncated,
-        "placement": _placement(obj.Placement) if hasattr(obj, "Placement") else None,
+        "placement": placement_info(obj.Placement)
+        if hasattr(obj, "Placement")
+        else None,
         "visible": view.Visibility if view is not None else None,
     }
 
@@ -204,7 +206,7 @@ def get_object_dependencies(request: requests.ObjectTarget) -> ObjectDependencie
     }
 
 
-def _placement(value: App.Placement) -> Placement:
+def placement_info(value: App.Placement) -> Placement:
     point = value.Base
     yaw, pitch, roll = value.Rotation.getYawPitchRoll()
     return {
@@ -257,7 +259,7 @@ def set_object_placement(request: requests.SetObjectPlacement) -> PlacementChang
     return {
         "document_id": document.Name,
         "object_id": obj.Name,
-        "placement": _placement(obj.Placement),
+        "placement": placement_info(obj.Placement),
         "changed": changed,
     }
 

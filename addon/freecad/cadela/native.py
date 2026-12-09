@@ -70,7 +70,12 @@ def transaction(document: App.Document, label: str) -> Generator[None, None, Non
 
 
 def require_shape(obj: App.DocumentObject) -> Part.Shape:
-    shape = getattr(obj, "Shape", None)
+    if getattr(obj, "TypeId", None) in ("App::Link", "App::LinkPython", "App::Part"):
+        import Part
+
+        shape = Part.getShape(obj)
+    else:
+        shape = getattr(obj, "Shape", None)
     if shape is None or not hasattr(shape, "isNull") or shape.isNull():
         raise CommandError(
             "shape_unavailable", f"Object {obj.Name!r} has no measurable shape."

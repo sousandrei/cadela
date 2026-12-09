@@ -1,4 +1,5 @@
 from . import (
+    components,
     document_files,
     interchange,
     measurement,
@@ -9,6 +10,7 @@ from . import (
 )
 from .native import ObjectIdentity
 from .protocol import Command, Request, documents, viewport
+from .protocol import components as component_requests
 from .protocol import interchange as interchange_requests
 from .protocol import measurement as measurement_requests
 from .protocol import objects as object_requests
@@ -54,6 +56,8 @@ Result = (
     | part_design.Pattern
     | part_design.Chamfer
     | part_design.Fillet
+    | components.LinkedComponent
+    | measurement.Clearance
 )
 
 
@@ -151,4 +155,10 @@ def execute(request: Request) -> Result | None:
         return part_design.chamfer_edges(request)
     if isinstance(request, part_requests.FilletEdges):
         return part_design.fillet_edges(request)
+    if isinstance(request, component_requests.CreateLinkedComponent):
+        return components.create_linked_component(request)
+    if isinstance(request, component_requests.InspectLinkedComponent):
+        return components.inspect_linked_component(request)
+    if isinstance(request, component_requests.MeasureClearance):
+        return measurement.measure_clearance(request)
     return None

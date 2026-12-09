@@ -184,6 +184,15 @@ struct Placement {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct LinkedComponent {
+    #[serde(flatten)]
+    object: ObjectIdentity,
+    source: Option<ObjectIdentity>,
+    placement: Placement,
+    inherits_source_placement: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct PlacementChange {
     document_id: String,
     object_id: String,
@@ -280,6 +289,31 @@ struct Point {
     x: f64,
     y: f64,
     z: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ClearanceStatus {
+    Separated,
+    Touching,
+    Overlapping,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ClosestPoints {
+    first: Point,
+    second: Point,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Clearance {
+    document_id: String,
+    first_object_id: String,
+    second_object_id: String,
+    status: ClearanceStatus,
+    clearance_mm: f64,
+    overlap_volume_mm3: f64,
+    closest_points_mm: Option<ClosestPoints>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

@@ -3,6 +3,7 @@ from collections.abc import Callable
 from enum import Enum
 from functools import partial
 
+from . import components as components
 from . import documents as documents
 from . import interchange as interchange
 from . import measurement as measurement
@@ -63,6 +64,9 @@ Request = (
     | part_design.LinearPattern
     | part_design.ChamferEdges
     | part_design.FilletEdges
+    | components.CreateLinkedComponent
+    | components.InspectLinkedComponent
+    | components.MeasureClearance
 )
 
 
@@ -126,6 +130,9 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     "linear_pattern": part_design.parse_linear_pattern,
     "chamfer_edges": part_design.parse_chamfer_edges,
     "fillet_edges": part_design.parse_fillet_edges,
+    "create_linked_component": components.parse_create_linked_component,
+    "inspect_linked_component": components.parse_inspect_linked_component,
+    "measure_clearance": components.parse_measure_clearance,
 }
 
 
