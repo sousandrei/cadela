@@ -18,7 +18,7 @@ extend-exclude = ["target"]
 extend-select = ["I"]
 
 [tool.ruff.lint.isort]
-known-third-party = ["FreeCAD", "FreeCADGui", "Part", "PySide2", "PySide6", "Sketcher"]
+known-third-party = ["FreeCAD", "FreeCADGui", "MeshPart", "Part", "PySide2", "PySide6", "Sketcher"]
 
 [tool.ty.src]
 include = ["addon", "tests"]
@@ -33,6 +33,7 @@ include = ["addon"]
 allowed-unresolved-imports = [
     "FreeCAD",
     "FreeCADGui",
+    "MeshPart",
     "Part",
     "PySide2.QtCore",
     "PySide2.QtNetwork",

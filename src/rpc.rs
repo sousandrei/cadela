@@ -37,6 +37,9 @@ pub(crate) enum Command {
     ClearSelection(DocumentTarget),
     FitView(DocumentTarget),
     MeasureSubelement(MeasureSubelement),
+    ImportStep(ImportStep),
+    ExportStep(ExportStep),
+    ExportStl(ExportStl),
     OpenDocument(OpenDocument),
     SaveDocument(SaveDocument),
     SaveDocumentAs(SaveDocumentAs),
@@ -437,6 +440,44 @@ pub(crate) struct MeasureSubelement {
     subelement: String,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImportStep {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(
+        description = "Absolute path to an existing .step or .stp file.",
+        length(min = 1)
+    )]
+    path: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExportStep {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    object_id: String,
+    #[schemars(description = "New absolute .step or .stp path.", length(min = 1))]
+    path: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExportStl {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    object_id: String,
+    #[schemars(description = "New absolute .stl path.", length(min = 1))]
+    path: String,
+    #[schemars(description = "Maximum chordal deviation in millimeters.", transform = positive_dimension)]
+    linear_deflection_mm: f64,
+    #[schemars(description = "Angular deflection in degrees.", transform = positive_dimension, range(max = 180))]
+    angular_deflection_deg: f64,
+}
+
 #[derive(Serialize)]
 struct Request {
     protocol: u8,
@@ -467,6 +508,8 @@ pub(crate) struct Session {
     document_control: bool,
     #[serde(default)]
     object_view_control: bool,
+    #[serde(default)]
+    interchange: bool,
 }
 
 #[derive(Deserialize)]
@@ -582,6 +625,15 @@ impl Connection {
                 "The running Cadela add-on does not support object and viewport control. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(
+            command,
+            Command::ImportStep(_) | Command::ExportStep(_) | Command::ExportStl(_)
+        ) {
+            ensure!(
+                self.session.interchange,
+                "The running Cadela add-on does not support STEP or STL interchange. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -648,6 +700,14 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         Command::SaveDocument(_) | Command::SaveDocumentAs(_) => (
             30,
             "FreeCAD did not respond in time. Check the document and destination file before retrying.",
+        ),
+        Command::ImportStep(_) => (
+            120,
+            "FreeCAD did not respond in time. Check the target document before retrying the import.",
+        ),
+        Command::ExportStep(_) | Command::ExportStl(_) => (
+            120,
+            "FreeCAD did not respond in time. Check the destination file before retrying the export.",
         ),
         Command::CaptureView(_) => (
             15,

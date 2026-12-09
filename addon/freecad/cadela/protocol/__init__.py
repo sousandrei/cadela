@@ -4,6 +4,7 @@ from enum import Enum
 from functools import partial
 
 from . import documents as documents
+from . import interchange as interchange
 from . import measurement as measurement
 from . import objects as objects
 from . import part_design as part_design
@@ -45,6 +46,9 @@ Request = (
     | viewport.SetSelection
     | viewport.ClearSelection
     | viewport.FitView
+    | interchange.ImportStep
+    | interchange.ExportStep
+    | interchange.ExportStl
     | sketcher.CreateRectangleSketch
     | sketcher.CreateCircleSketch
     | part_design.CreateBody
@@ -87,6 +91,9 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     ),
     "fit_view": partial(documents.parse_document_target, target=viewport.FitView),
     "measure_subelement": measurement.parse_measure_subelement,
+    "import_step": interchange.parse_import_step,
+    "export_step": interchange.parse_export_step,
+    "export_stl": interchange.parse_export_stl,
     "create_rectangle_sketch": sketcher.parse_create_rectangle_sketch,
     "create_circle_sketch": sketcher.parse_create_circle_sketch,
     "create_body": part_design.parse_create_body,

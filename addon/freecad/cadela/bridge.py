@@ -35,6 +35,7 @@ from .protocol.documents import (
     SaveDocumentAs,
     UndoDocument,
 )
+from .protocol.interchange import ExportStep, ExportStl, ImportStep
 from .protocol.objects import (
     CreateBox,
     SetObjectPlacement,
@@ -152,6 +153,7 @@ class Bridge:
             "through_pocket": True,
             "document_control": True,
             "object_view_control": True,
+            "interchange": True,
         }
         close = False
         try:
@@ -200,6 +202,9 @@ class Bridge:
                 SetSelection,
                 ClearSelection,
                 FitView,
+                ImportStep,
+                ExportStep,
+                ExportStl,
                 OpenDocument,
                 SaveDocument,
                 SaveDocumentAs,

@@ -1,4 +1,5 @@
 mod documents;
+mod interchange;
 mod measurement;
 mod objects;
 mod output;
@@ -26,6 +27,7 @@ impl CadelaServer {
     fn tool_router() -> ToolRouter<Self> {
         Self::session_tools()
             + Self::documents_tools()
+            + Self::interchange_tools()
             + Self::objects_tools()
             + Self::viewport_tools()
             + Self::measurement_tools()

@@ -1,6 +1,15 @@
-from . import document_files, measurement, objects, part_design, sketcher, view
+from . import (
+    document_files,
+    interchange,
+    measurement,
+    objects,
+    part_design,
+    sketcher,
+    view,
+)
 from .native import ObjectIdentity
 from .protocol import Command, Request, documents, viewport
+from .protocol import interchange as interchange_requests
 from .protocol import measurement as measurement_requests
 from .protocol import objects as object_requests
 from .protocol import part_design as part_requests
@@ -21,6 +30,9 @@ Result = (
     | view.FittedView
     | measurement.FaceMeasurement
     | measurement.EdgeMeasurement
+    | interchange.StepImport
+    | interchange.ExportedFile
+    | interchange.StlExport
     | view.Capture
     | measurement.Measurement
     | view.Selection
@@ -75,6 +87,12 @@ def execute(request: Request) -> Result | None:
         return measurement.measure_subelement(request)
     if isinstance(request, measurement_requests.MeasureObject):
         return measurement.measure_object(request)
+    if isinstance(request, interchange_requests.ImportStep):
+        return interchange.import_step(request)
+    if isinstance(request, interchange_requests.ExportStep):
+        return interchange.export_step(request)
+    if isinstance(request, interchange_requests.ExportStl):
+        return interchange.export_stl(request)
     if isinstance(request, viewport.GetSelection):
         return view.get_selection(request)
     if isinstance(request, part_requests.CreateBody):

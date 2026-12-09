@@ -110,6 +110,30 @@ pub(super) struct ObjectIdentity {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct StepImport {
+    #[serde(flatten)]
+    object: ObjectIdentity,
+    path: PathBuf,
+    solid_count: u32,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct ExportedFile {
+    document_id: String,
+    object_id: String,
+    path: PathBuf,
+    size_bytes: u64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct StlExport {
+    #[serde(flatten)]
+    file: ExportedFile,
+    triangle_count: u64,
+    closed: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 struct Dimensions {
     length: f64,
     width: f64,

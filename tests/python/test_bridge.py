@@ -26,6 +26,26 @@ from addon.freecad.cadela.protocol.sketcher import (
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_stl_export_rejects_invalid_tessellation_parameters(self) -> None:
+        for linear, angular in (
+            (b"0", b"15"),
+            (b"0.1", b"0"),
+            (b"0.1", b"181"),
+            (b"0.1", b"true"),
+        ):
+            with (
+                self.subTest(linear=linear, angular=angular),
+                self.assertRaisesRegex(CommandError, "deflection"),
+            ):
+                decode_request(
+                    b'{"protocol":1,"command":"export_stl","params":{"document_id":"Doc",'
+                    b'"object_id":"Box","path":"test.stl","linear_deflection_mm":'
+                    + linear
+                    + b',"angular_deflection_deg":'
+                    + angular
+                    + b"}}"
+                )
+
     def test_view_tools_reject_invalid_placement_and_subelements(self) -> None:
         invalid_requests = (
             (
@@ -231,6 +251,22 @@ class BridgeTests(unittest.TestCase):
         bridge.executing = True
         with self.assertRaisesRegex(CommandError, "already processing"):
             bridge._execute(CreateBox("Doc", 1, 2, 3))
+
+    def test_export_preserves_a_file_created_while_freecad_writes(self) -> None:
+        interchange = self.bridge_module.model.interchange
+        with TemporaryDirectory() as directory:
+            destination = Path(directory) / "part.step"
+            with (
+                self.assertRaisesRegex(CommandError, "requires a new filename"),
+                interchange._export_file(str(destination), (".step",)) as (
+                    staged,
+                    path,
+                ),
+            ):
+                staged.write_bytes(b"new export")
+                path.write_bytes(b"existing data")
+            self.assertEqual(destination.read_bytes(), b"existing data")
+            self.assertEqual(list(destination.parent.iterdir()), [destination])
 
     def test_close_document_replies_before_entering_a_possible_modal_dialog(
         self,
