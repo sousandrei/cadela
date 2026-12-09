@@ -6,6 +6,20 @@ pub(super) fn valid_id(id: &str) -> bool {
     !id.trim().is_empty() && !id.contains('\0')
 }
 
+pub(super) fn absolute_file(path: &str, extensions: &[&str]) -> bool {
+    let file = std::path::Path::new(path);
+    valid_id(path)
+        && file.is_absolute()
+        && file
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| {
+                extensions
+                    .iter()
+                    .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+            })
+}
+
 pub(super) fn identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
     name.len() <= 64

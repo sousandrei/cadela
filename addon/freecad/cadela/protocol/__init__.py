@@ -8,6 +8,7 @@ from . import assembly as assembly
 from . import components as components
 from . import documents as documents
 from . import interchange as interchange
+from . import material as material
 from . import measurement as measurement
 from . import mechanical as mechanical
 from . import objects as objects
@@ -15,6 +16,7 @@ from . import part as part
 from . import part_design as part_design
 from . import sketcher as sketcher
 from . import spreadsheet as spreadsheet
+from . import techdraw as techdraw
 from . import viewport as viewport
 from .arguments import CommandError as CommandError
 from .objects import MAX_PROPERTY_NAMES as MAX_PROPERTY_NAMES
@@ -36,6 +38,8 @@ Request = (
     | advanced_design.Request
     | assembly.Request
     | spreadsheet.Request
+    | material.Request
+    | techdraw.Request
     | mechanical.Request
     | part.Request
     | documents.CreateDocument
@@ -93,6 +97,8 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     **advanced_design.PARSERS,
     **assembly.PARSERS,
     **spreadsheet.PARSERS,
+    **material.PARSERS,
+    **techdraw.PARSERS,
     **part.PARSERS,
     **mechanical.PARSERS,
     "create_document": documents.parse_create_document,

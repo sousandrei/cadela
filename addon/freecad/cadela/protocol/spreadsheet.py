@@ -31,6 +31,28 @@ class SetSpreadsheetCells:
     cells: tuple[CellEdit, ...]
 
 
+@dataclass(frozen=True)
+class ImportSpreadsheetCsv:
+    document_id: str
+    path: str
+    label: str | None = None
+
+
+@dataclass(frozen=True)
+class ExportSpreadsheetCsv:
+    document_id: str
+    sheet_id: str
+    path: str
+
+
+@dataclass(frozen=True)
+class CopyParameterTable:
+    document_id: str
+    sheet_id: str
+    destination_document_id: str
+    label: str | None = None
+
+
 def _address(value: object) -> str:
     match = (
         fullmatch(r"[A-Z]{1,2}([1-9][0-9]{0,4})", value)
@@ -85,8 +107,10 @@ def _edits(value: object) -> tuple[CellEdit, ...]:
     return edits
 
 
-Mutation = CreateSpreadsheet | SetSpreadsheetCells
-Request = Mutation | ReadSpreadsheetCells
+Mutation = (
+    CreateSpreadsheet | SetSpreadsheetCells | ImportSpreadsheetCsv | CopyParameterTable
+)
+Request = Mutation | ReadSpreadsheetCells | ExportSpreadsheetCsv
 
 PARSERS = {
     "create_spreadsheet": request_parser(CreateSpreadsheet, label=label),
@@ -94,4 +118,7 @@ PARSERS = {
         ReadSpreadsheetCells, addresses=_addresses
     ),
     "set_spreadsheet_cells": request_parser(SetSpreadsheetCells, cells=_edits),
+    "import_spreadsheet_csv": request_parser(ImportSpreadsheetCsv, label=label),
+    "export_spreadsheet_csv": request_parser(ExportSpreadsheetCsv),
+    "copy_parameter_table": request_parser(CopyParameterTable, label=label),
 }

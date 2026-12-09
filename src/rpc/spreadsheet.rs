@@ -60,6 +60,52 @@ struct CellEdit {
     alias: Option<String>,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImportSpreadsheetCsv {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(description = "Absolute path to a comma-delimited CSV file.")]
+    path: String,
+    #[schemars(length(min = 1, max = 128))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExportSpreadsheetCsv {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    sheet_id: String,
+    #[schemars(description = "New absolute .csv path.")]
+    path: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CopyParameterTable {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    sheet_id: String,
+    #[schemars(length(min = 1))]
+    destination_document_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+}
+
+fn validate_label(label: Option<&str>) -> Result<()> {
+    ensure!(
+        label
+            .is_none_or(|value| validation::valid_id(value) && value.trim().chars().count() <= 128),
+        "use a spreadsheet label of 1 to 128 characters"
+    );
+    Ok(())
+}
+
 fn cell_address(address: &str) -> bool {
     let columns = address.bytes().take_while(u8::is_ascii_uppercase).count();
     let row = &address[columns..];
@@ -103,13 +149,31 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             (&args.document_id, args.sheet_id.as_ref())
         }
         Command::CreateSpreadsheet(args) => {
-            if let Some(label) = &args.label {
-                ensure!(
-                    validation::valid_id(label) && label.trim().chars().count() <= 128,
-                    "use a spreadsheet label of 1 to 128 characters"
-                );
-            }
+            validate_label(args.label.as_deref())?;
             (&args.document_id, None)
+        }
+        Command::ImportSpreadsheetCsv(args) => {
+            validate_label(args.label.as_deref())?;
+            ensure!(
+                validation::absolute_file(&args.path, &["csv"]),
+                "use an absolute .csv path"
+            );
+            (&args.document_id, None)
+        }
+        Command::ExportSpreadsheetCsv(args) => {
+            ensure!(
+                validation::absolute_file(&args.path, &["csv"]),
+                "use an absolute .csv path"
+            );
+            (&args.document_id, Some(&args.sheet_id))
+        }
+        Command::CopyParameterTable(args) => {
+            validate_label(args.label.as_deref())?;
+            ensure!(
+                validation::valid_id(&args.destination_document_id),
+                "use a nonempty destination document ID"
+            );
+            (&args.document_id, Some(&args.sheet_id))
         }
         Command::ReadSpreadsheetCells(args) => {
             addresses(args.addresses.iter().map(String::as_str))?;

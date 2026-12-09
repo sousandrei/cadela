@@ -2,6 +2,7 @@ mod assembly;
 mod components;
 mod documents;
 mod interchange;
+mod material;
 mod measurement;
 mod mechanical;
 mod objects;
@@ -11,6 +12,7 @@ mod part_design;
 mod session;
 mod sketcher;
 mod spreadsheet;
+mod techdraw;
 mod viewport;
 
 use rmcp::{
@@ -35,6 +37,7 @@ impl CadelaServer {
             + Self::component_tools()
             + Self::assembly_tools()
             + Self::interchange_tools()
+            + Self::material_tools()
             + Self::objects_tools()
             + Self::viewport_tools()
             + Self::measurement_tools()
@@ -43,6 +46,7 @@ impl CadelaServer {
             + Self::sketcher_tools()
             + Self::part_design_tools()
             + Self::spreadsheet_tools()
+            + Self::techdraw_tools()
     }
 }
 

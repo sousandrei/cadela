@@ -245,6 +245,12 @@ class ShapeInspection(TypedDict):
 def inspect_shape(request: requests.InspectShape) -> ShapeInspection:
     document = require_document(request.document_id)
     obj = require_object(document, request.object_id)
+    return inspect_object_shape(obj, request.density_kg_m3)
+
+
+def inspect_object_shape(
+    obj: App.DocumentObject, density_kg_m3: float | None
+) -> ShapeInspection:
     shape = shape_in_document(obj)
     solids = shape.Solids
     center = mass = None
@@ -264,14 +270,14 @@ def inspect_shape(request: requests.InspectShape) -> ShapeInspection:
         ]
         x, y, z = (sum(axis) for axis in zip(*moments, strict=True))
         center = _point(x, y, z)
-        if request.density_kg_m3 is not None:
-            mass = volume * (request.density_kg_m3 / 1e9)
+        if density_kg_m3 is not None:
+            mass = volume * (density_kg_m3 / 1e9)
             if not math.isfinite(mass):
                 raise CommandError(
                     "measurement_failed", "The calculated mass is out of range."
                 )
     return {
-        "document_id": document.Name,
+        "document_id": obj.Document.Name,
         "object_id": obj.Name,
         "shape_type": shape.ShapeType,
         "valid": shape.isValid(),
@@ -281,7 +287,7 @@ def inspect_shape(request: requests.InspectShape) -> ShapeInspection:
         "wires": len(shape.Wires),
         "faces": len(shape.Faces),
         "center_of_mass_mm": center,
-        "density_kg_m3": request.density_kg_m3,
+        "density_kg_m3": density_kg_m3,
         "mass_kg": mass,
     }
 

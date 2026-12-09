@@ -1,11 +1,13 @@
 pub(crate) mod advanced_design;
 pub(crate) mod assembly;
 pub(crate) mod components;
+pub(crate) mod material;
 pub(crate) mod mechanical;
 pub(crate) mod part;
 pub(crate) mod part_design;
 pub(crate) mod sketcher;
 pub(crate) mod spreadsheet;
+pub(crate) mod techdraw;
 mod validation;
 
 use self::sketcher::{
@@ -30,9 +32,23 @@ const MAX_CAPTURE_REPLY: u64 = 1536 * 1024;
 #[derive(Serialize)]
 #[serde(tag = "command", content = "params", rename_all = "snake_case")]
 pub(crate) enum Command {
+    CreateDrawingPage(techdraw::CreateDrawingPage),
+    InspectDrawingPage(techdraw::DrawingPageTarget),
+    SetDrawingTitleBlock(techdraw::SetDrawingTitleBlock),
+    CreateDrawingView(techdraw::CreateDrawingView),
+    InspectDrawingView(techdraw::InspectDrawingView),
+    AddDrawingDimension(techdraw::AddDrawingDimension),
+    AddDrawingAnnotation(techdraw::AddDrawingAnnotation),
+    ExportDrawing(techdraw::ExportDrawing),
+    ListMaterials(material::ListMaterials),
+    AssignMaterial(material::AssignMaterial),
+    InspectMaterial(ObjectTarget),
     CreateSpreadsheet(spreadsheet::CreateSpreadsheet),
     ReadSpreadsheetCells(spreadsheet::ReadSpreadsheetCells),
     SetSpreadsheetCells(spreadsheet::SetSpreadsheetCells),
+    ImportSpreadsheetCsv(spreadsheet::ImportSpreadsheetCsv),
+    ExportSpreadsheetCsv(spreadsheet::ExportSpreadsheetCsv),
+    CopyParameterTable(spreadsheet::CopyParameterTable),
     CreateAssembly(assembly::CreateAssembly),
     InspectAssembly(assembly::InspectAssembly),
     InsertAssemblyComponent(assembly::InsertAssemblyComponent),
@@ -692,6 +708,12 @@ pub(crate) struct Session {
     parametric_advanced: bool,
     #[serde(default)]
     spreadsheet_editing: bool,
+    #[serde(default)]
+    spreadsheet_exchange: bool,
+    #[serde(default)]
+    material_cards: bool,
+    #[serde(default)]
+    techdraw_pages: bool,
 }
 
 #[derive(Deserialize)]
@@ -814,6 +836,42 @@ impl Connection {
             ensure!(
                 self.session.interchange,
                 "The running Cadela add-on does not support STEP or STL interchange. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(
+            &command,
+            Command::CreateDrawingPage(_)
+                | Command::InspectDrawingPage(_)
+                | Command::SetDrawingTitleBlock(_)
+                | Command::CreateDrawingView(_)
+                | Command::InspectDrawingView(_)
+                | Command::AddDrawingDimension(_)
+                | Command::AddDrawingAnnotation(_)
+                | Command::ExportDrawing(_)
+        ) {
+            ensure!(
+                self.session.techdraw_pages,
+                "The running Cadela add-on does not support TechDraw pages. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(
+            &command,
+            Command::ListMaterials(_) | Command::AssignMaterial(_) | Command::InspectMaterial(_)
+        ) {
+            ensure!(
+                self.session.material_cards,
+                "The running Cadela add-on does not support material cards. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(
+            &command,
+            Command::ImportSpreadsheetCsv(_)
+                | Command::ExportSpreadsheetCsv(_)
+                | Command::CopyParameterTable(_)
+        ) {
+            ensure!(
+                self.session.spreadsheet_exchange,
+                "The running Cadela add-on does not support spreadsheet exchange. Install the current add-on and restart FreeCAD."
             );
         }
         if matches!(
@@ -1087,6 +1145,15 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::SetNamedParameter(_)
         | Command::BindParameter(_)
         | Command::SetSpreadsheetCells(_)
+        | Command::ImportSpreadsheetCsv(_)
+        | Command::ExportSpreadsheetCsv(_)
+        | Command::CopyParameterTable(_)
+        | Command::CreateDrawingPage(_)
+        | Command::SetDrawingTitleBlock(_)
+        | Command::CreateDrawingView(_)
+        | Command::AddDrawingDimension(_)
+        | Command::AddDrawingAnnotation(_)
+        | Command::AssignMaterial(_)
         | Command::MoveSketchPoint(_)
         | Command::CreatePartPrimitive(_)
         | Command::CreatePartSketch(_)
@@ -1123,7 +1190,7 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
             120,
             "FreeCAD did not respond in time. Check the target document before retrying the import.",
         ),
-        Command::ExportStep(_) | Command::ExportStl(_) => (
+        Command::ExportStep(_) | Command::ExportStl(_) | Command::ExportDrawing(_) => (
             120,
             "FreeCAD did not respond in time. Check the destination file before retrying the export.",
         ),

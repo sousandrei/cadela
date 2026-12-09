@@ -131,6 +131,14 @@ def close_document(document: App.Document) -> None:
     _ensure_closeable(document)
     document_id = document.Name
     gui_document = Gui.getDocument(document_id)
+    if not gui_document.Modified:
+        # Closing a TechDraw tab first changes visibility and can make a saved document dirty.
+        App.closeDocument(document_id)
+        if App.listDocuments().get(document_id) is not None:
+            raise CommandError(
+                "close_failed", "FreeCAD did not close the saved document."
+            )
+        return
     view_count = len(gui_document.mdiViewsOfType("Gui::MDIView"))
     while True:
         _activate(document)

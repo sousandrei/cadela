@@ -11,6 +11,7 @@ from . import (
     components,
     document_files,
     interchange,
+    material,
     measurement,
     mechanical,
     objects,
@@ -18,6 +19,7 @@ from . import (
     part_design,
     sketcher,
     spreadsheet,
+    techdraw,
     view,
 )
 from .native import ObjectIdentity
@@ -26,6 +28,7 @@ from .protocol import advanced_design as advanced_requests
 from .protocol import assembly as assembly_requests
 from .protocol import components as component_requests
 from .protocol import interchange as interchange_requests
+from .protocol import material as material_requests
 from .protocol import measurement as measurement_requests
 from .protocol import mechanical as mechanical_requests
 from .protocol import objects as object_requests
@@ -33,6 +36,7 @@ from .protocol import part as standalone_requests
 from .protocol import part_design as part_requests
 from .protocol import sketcher as sketch_requests
 from .protocol import spreadsheet as sheet_requests
+from .protocol import techdraw as drawing_requests
 
 
 class Capabilities(TypedDict):
@@ -48,6 +52,7 @@ def _capabilities() -> Capabilities:
         "PartDesign",
         "Sketcher",
         "Spreadsheet",
+        "Materials",
         "Assembly",
         "Path",
         "Fem",
@@ -123,10 +128,44 @@ Result = (
     | assembly.AssemblyMotion
     | advanced_design.FeatureState
     | spreadsheet.Cells
+    | material.MaterialPage
+    | material.ObjectMaterial
+    | techdraw.DrawingPage
+    | techdraw.DrawingView
+    | techdraw.DrawingEdges
+    | techdraw.DrawingDimension
 )
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, drawing_requests.CreateDrawingPage):
+        return techdraw.create_drawing_page(request)
+    if isinstance(request, drawing_requests.SetDrawingTitleBlock):
+        return techdraw.set_drawing_title_block(request)
+    if isinstance(request, drawing_requests.CreateDrawingView):
+        return techdraw.create_drawing_view(request)
+    if isinstance(request, drawing_requests.InspectDrawingView):
+        return techdraw.inspect_drawing_view(request)
+    if isinstance(request, drawing_requests.AddDrawingDimension):
+        return techdraw.add_drawing_dimension(request)
+    if isinstance(request, drawing_requests.AddDrawingAnnotation):
+        return techdraw.add_drawing_annotation(request)
+    if isinstance(request, drawing_requests.ExportDrawing):
+        return techdraw.export_drawing(request)
+    if isinstance(request, drawing_requests.DrawingPageTarget):
+        return techdraw.inspect_drawing_page(request)
+    if isinstance(request, material_requests.ListMaterials):
+        return material.list_materials(request)
+    if isinstance(request, material_requests.AssignMaterial):
+        return material.assign_material(request)
+    if isinstance(request, material_requests.InspectMaterial):
+        return material.inspect_material(request)
+    if isinstance(request, sheet_requests.ImportSpreadsheetCsv):
+        return spreadsheet.import_spreadsheet_csv(request)
+    if isinstance(request, sheet_requests.ExportSpreadsheetCsv):
+        return spreadsheet.export_spreadsheet_csv(request)
+    if isinstance(request, sheet_requests.CopyParameterTable):
+        return spreadsheet.copy_parameter_table(request)
     if isinstance(request, sheet_requests.CreateSpreadsheet):
         return spreadsheet.create_spreadsheet(request)
     if isinstance(request, sheet_requests.ReadSpreadsheetCells):

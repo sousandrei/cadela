@@ -27,9 +27,11 @@ from .protocol import (
     advanced_design,
     assembly,
     decode_request,
+    material,
     mechanical,
     part,
     spreadsheet,
+    techdraw,
 )
 from .protocol.components import CreateLinkedComponent
 from .protocol.documents import (
@@ -202,6 +204,10 @@ class Bridge:
             "native_assembly": self.native_assembly,
             "parametric_advanced": True,
             "spreadsheet_editing": True,
+            "spreadsheet_exchange": True,
+            "material_cards": find_spec("Materials") is not None,
+            "techdraw_pages": find_spec("TechDraw") is not None
+            and find_spec("TechDrawGui") is not None,
         }
         close = False
         try:
@@ -240,6 +246,9 @@ class Bridge:
                 CreateBox,
                 advanced_design.Request,
                 spreadsheet.Mutation,
+                spreadsheet.ExportSpreadsheetCsv,
+                material.AssignMaterial,
+                techdraw.Mutation,
                 mechanical.Request,
                 assembly.Mutation,
                 part.Request,
