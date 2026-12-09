@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
-from .arguments import CommandError, nonempty_string, parameters
+from .arguments import CommandError, element_name, nonempty_string, parameters
+from .documents import DocumentTarget
 
 MAX_CAPTURE_DIMENSION = 1024
 
@@ -44,4 +45,47 @@ def parse_get_selection(params: object) -> GetSelection:
     document_id = args.get("document_id")
     return GetSelection(
         nonempty_string(document_id, "document_id") if document_id is not None else None
+    )
+
+
+@dataclass(frozen=True)
+class SelectionTarget:
+    object_id: str
+    subelement: str | None
+
+
+@dataclass(frozen=True)
+class SetSelection:
+    document_id: str
+    targets: tuple[SelectionTarget, ...]
+
+
+class ClearSelection(DocumentTarget):
+    pass
+
+
+class FitView(DocumentTarget):
+    pass
+
+
+def parse_set_selection(params: object) -> SetSelection:
+    args = parameters(params, "document_id", "targets")
+    raw_targets = args["targets"]
+    if not isinstance(raw_targets, list) or not 1 <= len(raw_targets) <= 16:
+        raise CommandError("invalid_arguments", "Supply 1 to 16 selection targets.")
+    targets: list[SelectionTarget] = []
+    for value in raw_targets:
+        target = parameters(value, "object_id", optional=("subelement",))
+        element = target.get("subelement")
+        targets.append(
+            SelectionTarget(
+                nonempty_string(target["object_id"], "object_id"),
+                element_name(element, allow_vertex=True)
+                if element is not None
+                else None,
+            )
+        )
+    return SetSelection(
+        nonempty_string(args["document_id"], "document_id"),
+        tuple(dict.fromkeys(targets)),
     )

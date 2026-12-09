@@ -4,7 +4,10 @@ use rmcp::{
     tool, tool_router,
 };
 
-use crate::rpc::{Command, CreateBox, InspectObject, ListObjects, SetProperty};
+use crate::rpc::{
+    Command, CreateBox, InspectObject, ListObjects, ObjectTarget, SetObjectPlacement,
+    SetObjectVisibility, SetProperty,
+};
 
 use super::{CadelaServer, output, tool_result};
 
@@ -22,7 +25,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Read a FreeCAD object's identity and box dimensions. Supply property_names for specific scalar properties and their units and editability, or omit it for a bounded preview.",
+        description = "Read a FreeCAD object's identity, box dimensions, parent-relative placement, and visibility. Supply property_names for specific scalar properties and their units and editability, or omit it for a bounded preview.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn inspect_object(
@@ -56,5 +59,50 @@ impl CadelaServer {
         Parameters(args): Parameters<SetProperty>,
     ) -> Result<Json<output::PropertyChange>, CallToolResult> {
         tool_result(self.options.model(Command::SetProperty(args)).await)
+    }
+
+    #[tool(
+        description = "Read up to 50 direct dependencies and 50 direct dependents of an object, including document IDs for links across documents.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_object_dependencies(
+        &self,
+        Parameters(args): Parameters<ObjectTarget>,
+    ) -> Result<Json<output::ObjectDependencies>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::GetObjectDependencies(args))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Set a FreeCAD object's parent-relative position, rotation, or both in one Undo step. Inspect the object for its current placement.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn set_object_placement(
+        &self,
+        Parameters(args): Parameters<SetObjectPlacement>,
+    ) -> Result<Json<output::PlacementChange>, CallToolResult> {
+        tool_result(self.options.model(Command::SetObjectPlacement(args)).await)
+    }
+
+    #[tool(
+        description = "Show or hide an object in its document's 3D view. A hidden parent can still obscure the object.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn set_object_visibility(
+        &self,
+        Parameters(args): Parameters<SetObjectVisibility>,
+    ) -> Result<Json<output::VisibilityChange>, CallToolResult> {
+        tool_result(self.options.model(Command::SetObjectVisibility(args)).await)
     }
 }

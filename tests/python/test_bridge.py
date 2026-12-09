@@ -26,6 +26,32 @@ from addon.freecad.cadela.protocol.sketcher import (
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_view_tools_reject_invalid_placement_and_subelements(self) -> None:
+        invalid_requests = (
+            (
+                b'"command":"set_object_placement","params":{"document_id":"Doc","object_id":"Box"}',
+                "Supply translation",
+            ),
+            (
+                b'"command":"set_object_placement","params":{"document_id":"Doc","object_id":"Box","translation_mm":{"x":true,"y":0,"z":0}}',
+                "x must be finite",
+            ),
+            (
+                b'"command":"measure_subelement","params":{"document_id":"Doc","object_id":"Box","subelement":"Face0"}',
+                "numbered FreeCAD face or edge",
+            ),
+            (
+                b'"command":"set_selection","params":{"document_id":"Doc","targets":[]}',
+                "1 to 16",
+            ),
+        )
+        for request, message in invalid_requests:
+            with (
+                self.subTest(request=request),
+                self.assertRaisesRegex(CommandError, message),
+            ):
+                decode_request(b'{"protocol":1,' + request + b"}")
+
     def test_document_control_requires_an_explicit_target_for_edits(self) -> None:
         self.assertEqual(
             decode_request(b'{"protocol":1,"command":"get_document","params":{}}'),

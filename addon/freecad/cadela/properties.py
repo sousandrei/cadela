@@ -41,7 +41,7 @@ def describe(obj: App.DocumentObject, name: str, type_id: str) -> PropertyInfo:
         "type_id": type_id,
         "value": value,
         "unit": "mm" if type_id == _LENGTH else None,
-        "editable": _editable(obj, name),
+        "editable": is_editable(obj, name),
         "value_truncated": False,
     }
 
@@ -131,7 +131,7 @@ def coerce(obj: App.DocumentObject, info: PropertyInfo, value: Scalar) -> Scalar
     )
 
 
-def _editable(obj: App.DocumentObject, name: str) -> bool:
+def is_editable(obj: App.DocumentObject, name: str) -> bool:
     if {"ReadOnly", "Hidden"}.intersection(obj.getEditorMode(name)):
         return False
     if {"Immutable", "ReadOnly", "Hidden"}.intersection(obj.getPropertyStatus(name)):

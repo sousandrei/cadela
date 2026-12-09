@@ -7,7 +7,7 @@ use rmcp::{
     tool, tool_router,
 };
 
-use crate::rpc::{CaptureView, Command, GetSelection};
+use crate::rpc::{CaptureView, Command, DocumentTarget, GetSelection, SetSelection};
 
 use super::{CadelaServer, output, tool_result};
 
@@ -48,5 +48,50 @@ impl CadelaServer {
         Parameters(args): Parameters<GetSelection>,
     ) -> Result<Json<output::Selection>, CallToolResult> {
         tool_result(self.options.model(Command::GetSelection(args)).await)
+    }
+
+    #[tool(
+        description = "Replace the named document's selection with 1 to 16 whole objects or named faces, edges, or vertices. Other documents keep their selections.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn set_selection(
+        &self,
+        Parameters(args): Parameters<SetSelection>,
+    ) -> Result<Json<output::Selection>, CallToolResult> {
+        tool_result(self.options.model(Command::SetSelection(args)).await)
+    }
+
+    #[tool(
+        description = "Clear the selection in the named FreeCAD document.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn clear_selection(
+        &self,
+        Parameters(args): Parameters<DocumentTarget>,
+    ) -> Result<Json<output::Selection>, CallToolResult> {
+        tool_result(self.options.model(Command::ClearSelection(args)).await)
+    }
+
+    #[tool(
+        description = "Fit all visible geometry in the named FreeCAD document's 3D view.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn fit_view(
+        &self,
+        Parameters(args): Parameters<DocumentTarget>,
+    ) -> Result<Json<output::FittedView>, CallToolResult> {
+        tool_result(self.options.model(Command::FitView(args)).await)
     }
 }

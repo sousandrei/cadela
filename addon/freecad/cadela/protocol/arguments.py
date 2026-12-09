@@ -1,4 +1,5 @@
 import math
+import re
 
 
 class CommandError(Exception):
@@ -50,3 +51,16 @@ def finite_number(value: object, message: str) -> float:
     if not math.isfinite(dimension):
         raise CommandError("invalid_arguments", message)
     return dimension
+
+
+def element_name(value: object, *, allow_vertex: bool = False) -> str:
+    name = nonempty_string(value, "subelement")
+    kinds = "Face|Edge|Vertex" if allow_vertex else "Face|Edge"
+    if re.fullmatch(rf"(?:{kinds})[1-9][0-9]{{0,8}}", name) is None:
+        raise CommandError(
+            "invalid_arguments",
+            "Use a numbered FreeCAD face, edge, or vertex name."
+            if allow_vertex
+            else "Use a numbered FreeCAD face or edge name.",
+        )
+    return name

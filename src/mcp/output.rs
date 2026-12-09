@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use crate::rpc::{Scalar, Session};
+use crate::rpc::{Rotation, Scalar, Session, Translation};
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -131,6 +131,63 @@ pub(super) struct Inspection {
     properties: Vec<Property>,
     #[schemars(description = "True if the default preview left out additional scalar properties.")]
     properties_truncated: bool,
+    placement: Option<Placement>,
+    visible: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Placement {
+    translation_mm: Translation,
+    rotation_deg: Rotation,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct PlacementChange {
+    document_id: String,
+    object_id: String,
+    placement: Placement,
+    changed: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct VisibilityChange {
+    document_id: String,
+    object_id: String,
+    visible: bool,
+    changed: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct ObjectDependencies {
+    document_id: String,
+    object_id: String,
+    #[schemars(length(max = 50))]
+    dependencies: Vec<ObjectIdentity>,
+    dependencies_truncated: bool,
+    #[schemars(length(max = 50))]
+    dependents: Vec<ObjectIdentity>,
+    dependents_truncated: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct FittedView {
+    document_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct SubelementMeasurement {
+    document_id: String,
+    object_id: String,
+    subelement: String,
+    #[serde(flatten)]
+    measurement: SubelementValue,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SubelementValue {
+    Face { area_mm2: f64 },
+    Edge { length_mm: f64 },
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

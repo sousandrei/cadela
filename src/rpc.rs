@@ -30,6 +30,13 @@ pub(crate) enum Command {
     InspectObject(InspectObject),
     ListObjects(ListObjects),
     SetProperty(SetProperty),
+    GetObjectDependencies(ObjectTarget),
+    SetObjectPlacement(SetObjectPlacement),
+    SetObjectVisibility(SetObjectVisibility),
+    SetSelection(SetSelection),
+    ClearSelection(DocumentTarget),
+    FitView(DocumentTarget),
+    MeasureSubelement(MeasureSubelement),
     OpenDocument(OpenDocument),
     SaveDocument(SaveDocument),
     SaveDocumentAs(SaveDocumentAs),
@@ -340,6 +347,96 @@ pub(crate) struct PocketThroughAll {
     reversed: Option<bool>,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ObjectTarget {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    object_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetObjectPlacement {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    object_id: String,
+    #[schemars(
+        description = "Absolute position in the parent coordinate system in millimeters. Omit to keep the current position."
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    translation_mm: Option<Translation>,
+    #[schemars(
+        description = "Absolute yaw (Z), pitch (Y), and roll (X) in degrees in the parent coordinate system. Omit to keep the current rotation."
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotation_deg: Option<Rotation>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Translation {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) z: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Rotation {
+    pub(crate) yaw: f64,
+    pub(crate) pitch: f64,
+    pub(crate) roll: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetObjectVisibility {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    object_id: String,
+    visible: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetSelection {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1, max = 16))]
+    targets: Vec<SelectionTarget>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SelectionTarget {
+    #[schemars(length(min = 1))]
+    object_id: String,
+    #[schemars(
+        description = "Current FreeCAD face, edge, or vertex name such as Face1. Omit to select the whole object.",
+        pattern("^(Face|Edge|Vertex)[1-9][0-9]{0,8}$")
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subelement: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MeasureSubelement {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    object_id: String,
+    #[schemars(
+        description = "Current FreeCAD face or edge name, such as Face1 or Edge2.",
+        pattern("^(Face|Edge)[1-9][0-9]{0,8}$")
+    )]
+    subelement: String,
+}
+
 #[derive(Serialize)]
 struct Request {
     protocol: u8,
@@ -368,6 +465,8 @@ pub(crate) struct Session {
     through_pocket: bool,
     #[serde(default)]
     document_control: bool,
+    #[serde(default)]
+    object_view_control: bool,
 }
 
 #[derive(Deserialize)]
@@ -468,6 +567,21 @@ impl Connection {
                 "The running Cadela add-on does not support circle sketches and through-pockets. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(
+            command,
+            Command::GetObjectDependencies(_)
+                | Command::SetObjectPlacement(_)
+                | Command::SetObjectVisibility(_)
+                | Command::SetSelection(_)
+                | Command::ClearSelection(_)
+                | Command::FitView(_)
+                | Command::MeasureSubelement(_)
+        ) {
+            ensure!(
+                self.session.object_view_control,
+                "The running Cadela add-on does not support object and viewport control. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -546,6 +660,11 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::RedoDocument(_)
         | Command::CreateBox(_)
         | Command::SetProperty(_)
+        | Command::SetObjectPlacement(_)
+        | Command::SetObjectVisibility(_)
+        | Command::SetSelection(_)
+        | Command::ClearSelection(_)
+        | Command::FitView(_)
         | Command::CreateBody(_)
         | Command::CreateRectangleSketch(_)
         | Command::CreatePad(_)

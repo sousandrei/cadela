@@ -35,9 +35,15 @@ from .protocol.documents import (
     SaveDocumentAs,
     UndoDocument,
 )
-from .protocol.objects import CreateBox, SetProperty
+from .protocol.objects import (
+    CreateBox,
+    SetObjectPlacement,
+    SetObjectVisibility,
+    SetProperty,
+)
 from .protocol.part_design import CreateBody, CreatePad, PocketThroughAll
 from .protocol.sketcher import CreateCircleSketch, CreateRectangleSketch
+from .protocol.viewport import ClearSelection, FitView, SetSelection
 
 _bridge: Bridge | None = None
 
@@ -145,6 +151,7 @@ class Bridge:
             "part_design": True,
             "through_pocket": True,
             "document_control": True,
+            "object_view_control": True,
         }
         close = False
         try:
@@ -188,6 +195,11 @@ class Bridge:
                 CreateRectangleSketch,
                 PocketThroughAll,
                 SetProperty,
+                SetObjectPlacement,
+                SetObjectVisibility,
+                SetSelection,
+                ClearSelection,
+                FitView,
                 OpenDocument,
                 SaveDocument,
                 SaveDocumentAs,

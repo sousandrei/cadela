@@ -99,7 +99,7 @@ class Client:
         return reply["structuredContent"]
 
 
-def plate_workflow(client: Client, directory: Path) -> None:
+def plate_workflow(client: Client, directory: Path) -> tuple[str, str]:
     plate = directory / "Smoke Plate.FCStd"
     document = client.call("create_document", label="Smoke Plate")
     document_id = document["document_id"]
@@ -119,6 +119,22 @@ def plate_workflow(client: Client, directory: Path) -> None:
     )
     assert circle["fully_constrained"], circle
     pocket = client.call("pocket_through_all", **args, sketch_id=circle["object_id"])
+    pocket_links = client.call(
+        "get_object_dependencies",
+        document_id=document_id,
+        object_id=pocket["object_id"],
+    )
+    assert circle["object_id"] in {
+        item["object_id"] for item in pocket_links["dependencies"]
+    }, pocket_links
+    circle_links = client.call(
+        "get_object_dependencies",
+        document_id=document_id,
+        object_id=circle["object_id"],
+    )
+    assert pocket["object_id"] in {
+        item["object_id"] for item in circle_links["dependents"]
+    }, circle_links
     measurement = client.call(
         "measure_object", document_id=document_id, object_id=pocket["object_id"]
     )
@@ -127,6 +143,7 @@ def plate_workflow(client: Client, directory: Path) -> None:
     ), measurement
     client.call("save_document_as", document_id=document_id, path=str(plate))
     assert plate.is_file(), plate
+    return document_id, pocket["object_id"]
 
 
 def close_document(client: Client, document_id: str) -> None:
@@ -184,6 +201,97 @@ def document_workflow(client: Client, directory: Path) -> None:
     close_document(client, second)
 
 
+def viewport_workflow(client: Client, directory: Path, plate: tuple[str, str]) -> None:
+    document = client.call("create_document", label="Viewport Checks")["document_id"]
+    box = client.call(
+        "create_box", document_id=document, length_mm=30, width_mm=20, height_mm=5
+    )
+    target = {"document_id": document, "object_id": box["object_id"]}
+    position = {"x": 40, "y": -10, "z": 2}
+    rotation = {"yaw": 90, "pitch": 0, "roll": 0}
+    placement = client.call(
+        "set_object_placement", **target, translation_mm=position, rotation_deg=rotation
+    )
+    assert placement["changed"], placement
+    repeated = client.call(
+        "set_object_placement", **target, translation_mm=position, rotation_deg=rotation
+    )
+    assert not repeated["changed"], repeated
+    client.call("undo_document", document_id=document)
+    original = client.call("inspect_object", **target, property_names=[])
+    assert original["placement"]["translation_mm"] == {"x": 0, "y": 0, "z": 0}, original
+    client.call("redo_document", document_id=document)
+    bounds = client.call("measure_object", **target)["bounds_mm"]
+    assert all(
+        math.isclose(bounds["size"][axis], size)
+        for axis, size in zip("xyz", (20, 30, 5), strict=True)
+    ), bounds
+    assert math.isclose(bounds["minimum"]["x"], 20), bounds
+
+    hidden = client.call("set_object_visibility", **target, visible=False)
+    assert hidden["changed"] and not hidden["visible"], hidden
+    inspection = client.call("inspect_object", **target, property_names=[])
+    assert inspection["visible"] is False, inspection
+    assert inspection["placement"]["translation_mm"] == position, inspection
+    visible = client.call("set_object_visibility", **target, visible=True)
+    assert visible["changed"] and visible["visible"], visible
+
+    plate_document, plate_object = plate
+    plate_selection = client.call(
+        "set_selection",
+        document_id=plate_document,
+        targets=[{"object_id": plate_object}],
+    )
+    picked = client.call(
+        "set_selection",
+        document_id=document,
+        targets=[{"object_id": box["object_id"], "subelement": "Face1"}],
+    )
+    assert picked["selection"][0]["subelements"] == ["Face1"], picked
+    rejected = client.request(
+        "tools/call",
+        {
+            "name": "set_selection",
+            "arguments": {
+                "document_id": document,
+                "targets": [{"object_id": box["object_id"], "subelement": "Face99999"}],
+            },
+        },
+    )
+    assert rejected.get("isError"), rejected
+    assert "subelement_not_found" in rejected["content"][0]["text"], rejected
+    assert client.call("get_selection", document_id=document) == picked
+    face = client.call("measure_subelement", **target, subelement="Face1")
+    assert face["kind"] == "face" and math.isclose(face["area_mm2"], 100), face
+    edge = client.call("measure_subelement", **target, subelement="Edge1")
+    assert edge["kind"] == "edge" and math.isclose(edge["length_mm"], 5), edge
+    cleared = client.call("clear_selection", document_id=document)
+    assert not cleared["selection"], cleared
+    assert client.call("get_selection", document_id=plate_document) == plate_selection
+
+    client.call("fit_view", document_id=document)
+    screenshot = client.request(
+        "tools/call",
+        {
+            "name": "capture_view",
+            "arguments": {"document_id": document, "width": 320, "height": 240},
+        },
+    )
+    assert not screenshot.get("isError"), screenshot
+    metadata = screenshot["structuredContent"]
+    assert (metadata["width"], metadata["height"]) == (320, 240), metadata
+    assert any(
+        item["type"] == "image" and item["mimeType"] == "image/png"
+        for item in screenshot["content"]
+    )
+    client.call(
+        "save_document_as",
+        document_id=document,
+        path=str(directory / "Viewport Checks.FCStd"),
+    )
+    close_document(client, document)
+
+
 def freecad_workflow(client: Client, directory: Path) -> None:
     opened = client.call("open_session")
     session = opened["session"]
@@ -191,8 +299,9 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         assert opened["launched"], opened
         connected = client.call("connect_session")
         assert connected["session"]["pid"] == session["pid"], connected
-        plate_workflow(client, directory)
+        plate = plate_workflow(client, directory)
         document_workflow(client, directory)
+        viewport_workflow(client, directory, plate)
     except Exception:
         # The disposable profile may still contain dirty documents after a failed assertion.
         with suppress(Exception):
@@ -211,7 +320,7 @@ def freecad_workflow(client: Client, directory: Path) -> None:
     closed = client.call("close_session")
     assert closed["state"] == "closed", closed
     print(
-        f"FreeCAD {session['version']}: verified the plate with a through-hole and two-document history, activation, save, and close."
+        f"FreeCAD {session['version']}: verified modeling, document history, placement, visibility, selection, measurements, and PNG capture."
     )
 
 

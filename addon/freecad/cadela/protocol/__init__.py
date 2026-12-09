@@ -41,6 +41,10 @@ Request = (
     | viewport.CaptureView
     | viewport.GetSelection
     | measurement.MeasureObject
+    | objects.ObjectTarget
+    | viewport.SetSelection
+    | viewport.ClearSelection
+    | viewport.FitView
     | sketcher.CreateRectangleSketch
     | sketcher.CreateCircleSketch
     | part_design.CreateBody
@@ -74,6 +78,15 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     "capture_view": viewport.parse_capture_view,
     "get_selection": viewport.parse_get_selection,
     "measure_object": measurement.parse_measure_object,
+    "get_object_dependencies": objects.parse_object_target,
+    "set_object_placement": objects.parse_set_object_placement,
+    "set_object_visibility": objects.parse_set_object_visibility,
+    "set_selection": viewport.parse_set_selection,
+    "clear_selection": partial(
+        documents.parse_document_target, target=viewport.ClearSelection
+    ),
+    "fit_view": partial(documents.parse_document_target, target=viewport.FitView),
+    "measure_subelement": measurement.parse_measure_subelement,
     "create_rectangle_sketch": sketcher.parse_create_rectangle_sketch,
     "create_circle_sketch": sketcher.parse_create_circle_sketch,
     "create_body": part_design.parse_create_body,

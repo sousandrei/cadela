@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from heapq import nsmallest
-from typing import TYPE_CHECKING, TypedDict
+from typing import TypedDict
+
+import FreeCAD as App
 
 from . import properties
 from .native import (
@@ -13,9 +15,6 @@ from .native import (
 )
 from .protocol import CommandError
 from .protocol import objects as requests
-
-if TYPE_CHECKING:
-    import FreeCAD as App
 
 
 class Dimensions(TypedDict):
@@ -31,6 +30,8 @@ class ObjectInfo(ObjectIdentity):
 class ObjectInspection(ObjectInfo):
     properties: list[properties.PropertyInfo]
     properties_truncated: bool
+    placement: Placement | None
+    visible: bool | None
 
 
 class ObjectList(TypedDict):
@@ -133,8 +134,152 @@ def inspect_object(request: requests.InspectObject) -> ObjectInspection:
     document = require_document(request.document_id)
     obj = require_object(document, request.object_id)
     preview, truncated = properties.inspect(obj, request.property_names)
+    view = getattr(obj, "ViewObject", None)
     return {
         **_object_info(document, obj),
         "properties": preview,
         "properties_truncated": truncated,
+        "placement": _placement(obj.Placement) if hasattr(obj, "Placement") else None,
+        "visible": view.Visibility if view is not None else None,
+    }
+
+
+class Translation(TypedDict):
+    x: float
+    y: float
+    z: float
+
+
+class Rotation(TypedDict):
+    yaw: float
+    pitch: float
+    roll: float
+
+
+class Placement(TypedDict):
+    translation_mm: Translation
+    rotation_deg: Rotation
+
+
+class PlacementChange(TypedDict):
+    document_id: str
+    object_id: str
+    placement: Placement
+    changed: bool
+
+
+class VisibilityChange(TypedDict):
+    document_id: str
+    object_id: str
+    visible: bool
+    changed: bool
+
+
+class ObjectDependencies(TypedDict):
+    document_id: str
+    object_id: str
+    dependencies: list[ObjectIdentity]
+    dependencies_truncated: bool
+    dependents: list[ObjectIdentity]
+    dependents_truncated: bool
+
+
+def get_object_dependencies(request: requests.ObjectTarget) -> ObjectDependencies:
+    document = require_document(request.document_id)
+    obj = require_object(document, request.object_id)
+    dependencies = obj.OutList
+    dependents = obj.InList
+    return {
+        "document_id": document.Name,
+        "object_id": obj.Name,
+        "dependencies": [
+            object_identity(other.Document, other) for other in dependencies[:50]
+        ],
+        "dependencies_truncated": len(dependencies) > 50,
+        "dependents": [
+            object_identity(other.Document, other) for other in dependents[:50]
+        ],
+        "dependents_truncated": len(dependents) > 50,
+    }
+
+
+def _placement(value: App.Placement) -> Placement:
+    point = value.Base
+    yaw, pitch, roll = value.Rotation.getYawPitchRoll()
+    return {
+        "translation_mm": {"x": point.x, "y": point.y, "z": point.z},
+        "rotation_deg": {"yaw": yaw, "pitch": pitch, "roll": roll},
+    }
+
+
+def _same_placement(first: App.Placement, second: App.Placement) -> bool:
+    return (first.Base - second.Base).Length <= 1e-9 and first.Rotation.isSame(
+        second.Rotation, 1e-10
+    )
+
+
+def set_object_placement(request: requests.SetObjectPlacement) -> PlacementChange:
+    document = require_document(request.document_id)
+    obj = require_object(document, request.object_id)
+    if not hasattr(obj, "Placement"):
+        raise CommandError(
+            "placement_unavailable", f"Object {obj.Name!r} has no placement."
+        )
+    if (
+        not properties.is_editable(obj, "Placement")
+        or any(path.startswith("Placement.") for path, _ in obj.ExpressionEngine)
+        or getattr(obj, "MapMode", "Deactivated") != "Deactivated"
+    ):
+        raise CommandError(
+            "placement_read_only",
+            f"Object {obj.Name!r} has a driven or read-only placement.",
+        )
+    previous = obj.Placement
+    target = App.Placement(
+        App.Vector(*request.translation_mm)
+        if request.translation_mm is not None
+        else previous.Base,
+        App.Rotation(*request.rotation_deg)
+        if request.rotation_deg is not None
+        else previous.Rotation,
+    )
+    changed = not _same_placement(previous, target)
+    if changed:
+        with transaction(document, "Cadela: Set placement"):
+            obj.Placement = target
+            document.recompute()
+            if not obj.isValid() or not _same_placement(obj.Placement, target):
+                raise CommandError(
+                    "placement_rejected",
+                    f"FreeCAD did not apply the requested placement of {obj.Name!r}.",
+                )
+    return {
+        "document_id": document.Name,
+        "object_id": obj.Name,
+        "placement": _placement(obj.Placement),
+        "changed": changed,
+    }
+
+
+def set_object_visibility(request: requests.SetObjectVisibility) -> VisibilityChange:
+    document = require_document(request.document_id)
+    obj = require_object(document, request.object_id)
+    view = getattr(obj, "ViewObject", None)
+    if view is None:
+        raise CommandError(
+            "view_unavailable", f"Object {obj.Name!r} has no view provider."
+        )
+    changed = view.Visibility != request.visible
+    if changed:
+        view.Visibility = request.visible
+        if view.Visibility != request.visible:
+            raise CommandError(
+                "visibility_rejected",
+                f"FreeCAD did not change the visibility of {obj.Name!r}.",
+            )
+    return {
+        "document_id": document.Name,
+        "object_id": obj.Name,
+        "visible": view.Visibility,
+        "changed": changed,
     }

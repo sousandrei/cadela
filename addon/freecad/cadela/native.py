@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 
 import FreeCAD as App
 
 from .protocol import CommandError
+
+if TYPE_CHECKING:
+    import Part
 
 
 class ObjectIdentity(TypedDict):
@@ -64,3 +67,27 @@ def transaction(document: App.Document, label: str) -> Generator[None, None, Non
         except Exception as error:  # noqa: BLE001 -- Preserve the modeling error if rollback also fails.
             App.Console.PrintError(f"Cadela could not roll back {label}: {error}\n")
         raise
+
+
+def require_shape(obj: App.DocumentObject) -> Part.Shape:
+    shape = getattr(obj, "Shape", None)
+    if shape is None or not hasattr(shape, "isNull") or shape.isNull():
+        raise CommandError(
+            "shape_unavailable", f"Object {obj.Name!r} has no measurable shape."
+        )
+    return shape
+
+
+def require_subelement(obj: App.DocumentObject, name: str) -> Part.Shape:
+    shape = require_shape(obj)
+    try:
+        element = shape.getElement(name)
+    except (AttributeError, IndexError, RuntimeError, ValueError) as error:
+        raise CommandError(
+            "subelement_not_found", f"Object {obj.Name!r} has no {name}."
+        ) from error
+    if element is None or element.isNull():
+        raise CommandError(
+            "subelement_not_found", f"Object {obj.Name!r} has no {name}."
+        )
+    return element

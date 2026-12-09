@@ -9,7 +9,7 @@ from typing import TypedDict
 import FreeCAD as App
 import FreeCADGui as Gui
 
-from .native import require_document
+from .native import require_document, require_object, require_subelement
 from .protocol import CommandError, viewport
 
 _MAX_IMAGE_BYTES = 1024 * 1024
@@ -37,9 +37,16 @@ class Selection(TypedDict):
     truncated: bool
 
 
+def _view(document: App.Document):
+    try:
+        gui_document = Gui.getDocument(document.Name)
+    except NameError:
+        return None
+    return gui_document.activeView() if gui_document is not None else None
+
+
 def capture(document: App.Document, width: int, height: int) -> Capture:
-    gui_document = Gui.getDocument(document.Name)
-    viewport = gui_document.activeView() if gui_document is not None else None
+    viewport = _view(document)
     if viewport is None or not hasattr(viewport, "saveImage"):
         raise CommandError(
             "view_unavailable", "Open a 3D view of the document in FreeCAD and retry."
@@ -97,4 +104,68 @@ def get_selection(request: viewport.GetSelection) -> Selection:
         if request.document_id is not None
         else App.ActiveDocument
     )
+    return selection(document)
+
+
+class FittedView(TypedDict):
+    document_id: str
+
+
+def fit_view(request: viewport.FitView) -> FittedView:
+    document = require_document(request.document_id)
+    active_view = _view(document)
+    if active_view is None or not hasattr(active_view, "fitAll"):
+        raise CommandError(
+            "view_unavailable", "Open a 3D view of the document in FreeCAD and retry."
+        )
+    active_view.fitAll()
+    return {"document_id": document.Name}
+
+
+def clear_selection(request: viewport.ClearSelection) -> Selection:
+    document = require_document(request.document_id)
+    Gui.Selection.clearSelection(document.Name)
+    return selection(document)
+
+
+def _picked_targets(document_id: str, resolve: int) -> list[tuple[str, str]]:
+    return [
+        (item.ObjectName, name)
+        for item in Gui.Selection.getSelectionEx(document_id, resolve)
+        for name in item.SubElementNames or ("",)
+    ]
+
+
+def _replace_selection(document_id: str, targets: list[tuple[str, str]]) -> None:
+    Gui.Selection.clearSelection(document_id)
+    for object_id, subelement in targets:
+        Gui.Selection.addSelection(document_id, object_id, subelement)
+
+
+def set_selection(request: viewport.SetSelection) -> Selection:
+    document = require_document(request.document_id)
+    targets = []
+    for target in request.targets:
+        obj = require_object(document, target.object_id)
+        if target.subelement is not None:
+            require_subelement(obj, target.subelement)
+        targets.append((obj.Name, target.subelement or ""))
+
+    if set(_picked_targets(document.Name, 1)) != set(targets):
+        previous = _picked_targets(document.Name, 0)
+        try:
+            _replace_selection(document.Name, targets)
+            if set(_picked_targets(document.Name, 1)) != set(targets):
+                raise CommandError(
+                    "selection_rejected",
+                    "FreeCAD did not accept the requested selection. Finish the active task and retry.",
+                )
+        except (CommandError, RuntimeError, ValueError):
+            try:
+                _replace_selection(document.Name, previous)
+            except (RuntimeError, ValueError) as error:
+                App.Console.PrintError(
+                    f"Cadela could not restore the previous selection: {error}\n"
+                )
+            raise
     return selection(document)

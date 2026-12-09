@@ -15,6 +15,12 @@ Result = (
     | objects.ObjectList
     | objects.ObjectInspection
     | objects.PropertyChange
+    | objects.ObjectDependencies
+    | objects.PlacementChange
+    | objects.VisibilityChange
+    | view.FittedView
+    | measurement.FaceMeasurement
+    | measurement.EdgeMeasurement
     | view.Capture
     | measurement.Measurement
     | view.Selection
@@ -51,8 +57,22 @@ def execute(request: Request) -> Result | None:
         return objects.inspect_object(request)
     if isinstance(request, object_requests.SetProperty):
         return objects.set_property(request)
+    if isinstance(request, object_requests.SetObjectPlacement):
+        return objects.set_object_placement(request)
+    if isinstance(request, object_requests.SetObjectVisibility):
+        return objects.set_object_visibility(request)
+    if isinstance(request, object_requests.ObjectTarget):
+        return objects.get_object_dependencies(request)
+    if isinstance(request, viewport.SetSelection):
+        return view.set_selection(request)
+    if isinstance(request, viewport.ClearSelection):
+        return view.clear_selection(request)
+    if isinstance(request, viewport.FitView):
+        return view.fit_view(request)
     if isinstance(request, viewport.CaptureView):
         return view.capture_view(request)
+    if isinstance(request, measurement_requests.MeasureSubelement):
+        return measurement.measure_subelement(request)
     if isinstance(request, measurement_requests.MeasureObject):
         return measurement.measure_object(request)
     if isinstance(request, viewport.GetSelection):

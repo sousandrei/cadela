@@ -1,7 +1,13 @@
 import math
 from dataclasses import dataclass
 
-from .arguments import CommandError, dimension, nonempty_string, parameters
+from .arguments import (
+    CommandError,
+    dimension,
+    finite_number,
+    nonempty_string,
+    parameters,
+)
 
 MAX_PROPERTY_NAMES = 24
 
@@ -116,4 +122,69 @@ def parse_set_property(params: object) -> SetProperty:
         nonempty_string(args["object_id"], "object_id"),
         nonempty_string(args["property_name"], "property_name"),
         value,
+    )
+
+
+@dataclass(frozen=True)
+class ObjectTarget:
+    document_id: str
+    object_id: str
+
+
+@dataclass(frozen=True)
+class SetObjectPlacement(ObjectTarget):
+    translation_mm: tuple[float, float, float] | None
+    rotation_deg: tuple[float, float, float] | None
+
+
+@dataclass(frozen=True)
+class SetObjectVisibility(ObjectTarget):
+    visible: bool
+
+
+def parse_object_target(params: object) -> ObjectTarget:
+    args = parameters(params, "document_id", "object_id")
+    return ObjectTarget(
+        nonempty_string(args["document_id"], "document_id"),
+        nonempty_string(args["object_id"], "object_id"),
+    )
+
+
+def _components(
+    value: object, first: str, second: str, third: str
+) -> tuple[float, float, float]:
+    args = parameters(value, first, second, third)
+    return (
+        finite_number(args[first], f"{first} must be finite."),
+        finite_number(args[second], f"{second} must be finite."),
+        finite_number(args[third], f"{third} must be finite."),
+    )
+
+
+def parse_set_object_placement(params: object) -> SetObjectPlacement:
+    args = parameters(
+        params, "document_id", "object_id", optional=("translation_mm", "rotation_deg")
+    )
+    translation, rotation = args.get("translation_mm"), args.get("rotation_deg")
+    if translation is None and rotation is None:
+        raise CommandError(
+            "invalid_arguments", "Supply translation_mm, rotation_deg, or both."
+        )
+    return SetObjectPlacement(
+        nonempty_string(args["document_id"], "document_id"),
+        nonempty_string(args["object_id"], "object_id"),
+        _components(translation, "x", "y", "z") if translation is not None else None,
+        _components(rotation, "yaw", "pitch", "roll") if rotation is not None else None,
+    )
+
+
+def parse_set_object_visibility(params: object) -> SetObjectVisibility:
+    args = parameters(params, "document_id", "object_id", "visible")
+    visible = args["visible"]
+    if not isinstance(visible, bool):
+        raise CommandError("invalid_arguments", "visible must be a Boolean.")
+    return SetObjectVisibility(
+        nonempty_string(args["document_id"], "document_id"),
+        nonempty_string(args["object_id"], "object_id"),
+        visible,
     )
