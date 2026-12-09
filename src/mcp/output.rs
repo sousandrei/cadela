@@ -226,6 +226,12 @@ pub(super) struct FittedView {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct OrientedView {
+    document_id: String,
+    orientation: crate::rpc::ViewOrientation,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct SubelementMeasurement {
     document_id: String,
     object_id: String,

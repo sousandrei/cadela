@@ -65,7 +65,7 @@ from .protocol.sketcher import (
     RemoveSketchGeometry,
     SetSketchConstraint,
 )
-from .protocol.viewport import ClearSelection, FitView, SetSelection
+from .protocol.viewport import ClearSelection, FitView, SetSelection, SetViewOrientation
 
 _bridge: Bridge | None = None
 
@@ -139,10 +139,11 @@ class Bridge:
         while self.server.hasPendingConnections():
             peer = self.server.nextPendingConnection()
             peer.setReadBufferSize(MAX_REQUEST_BYTES)
-            peer.disconnected.connect(peer.deleteLater)
+            # PySide may not have a Python wrapper for the accepted socket's Qt slots.
+            peer.disconnected.connect(lambda peer=peer: peer.deleteLater())
             deadline = QTimer(peer)
             deadline.setSingleShot(True)
-            deadline.timeout.connect(peer.abort)
+            deadline.timeout.connect(lambda peer=peer: peer.abort())
             peer.readyRead.connect(
                 lambda peer=peer, deadline=deadline: self.read(peer, deadline)
             )
@@ -180,6 +181,7 @@ class Bridge:
             "advanced_part_design": True,
             "model_refinement": True,
             "linked_components": True,
+            "view_orientation": True,
         }
         close = False
         try:
@@ -242,6 +244,7 @@ class Bridge:
                 SetSelection,
                 ClearSelection,
                 FitView,
+                SetViewOrientation,
                 ImportStep,
                 ExportStep,
                 ExportStl,

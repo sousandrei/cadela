@@ -7,7 +7,9 @@ use rmcp::{
     tool, tool_router,
 };
 
-use crate::rpc::{CaptureView, Command, DocumentTarget, GetSelection, SetSelection};
+use crate::rpc::{
+    CaptureView, Command, DocumentTarget, GetSelection, SetSelection, SetViewOrientation,
+};
 
 use super::{CadelaServer, output, tool_result};
 
@@ -93,5 +95,20 @@ impl CadelaServer {
         Parameters(args): Parameters<DocumentTarget>,
     ) -> Result<Json<output::FittedView>, CallToolResult> {
         tool_result(self.options.model(Command::FitView(args)).await)
+    }
+
+    #[tool(
+        description = "Set the named document's 3D camera to an isometric or orthographic view. Use fit_view for framing and capture_view to get a PNG.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn set_view_orientation(
+        &self,
+        Parameters(args): Parameters<SetViewOrientation>,
+    ) -> Result<Json<output::OrientedView>, CallToolResult> {
+        tool_result(self.options.model(Command::SetViewOrientation(args)).await)
     }
 }

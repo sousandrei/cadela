@@ -43,6 +43,7 @@ pub(crate) enum Command {
     SetSelection(SetSelection),
     ClearSelection(DocumentTarget),
     FitView(DocumentTarget),
+    SetViewOrientation(SetViewOrientation),
     MeasureSubelement(MeasureSubelement),
     ListSubelements(ListSubelements),
     ImportStep(ImportStep),
@@ -234,6 +235,27 @@ pub(crate) struct SaveDocumentAs {
         length(min = 1)
     )]
     path: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ViewOrientation {
+    Isometric,
+    Top,
+    Bottom,
+    Front,
+    Rear,
+    Left,
+    Right,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetViewOrientation {
+    #[schemars(description = "Internal document ID.", length(min = 1))]
+    document_id: String,
+    #[schemars(description = "Named FreeCAD 3D camera orientation.")]
+    orientation: ViewOrientation,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -568,6 +590,8 @@ pub(crate) struct Session {
     model_refinement: bool,
     #[serde(default)]
     linked_components: bool,
+    #[serde(default)]
+    view_orientation: bool,
 }
 
 #[derive(Deserialize)]
@@ -752,6 +776,12 @@ impl Connection {
                 "The running Cadela add-on does not support linked components. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(&command, Command::SetViewOrientation(_)) {
+            ensure!(
+                self.session.view_orientation,
+                "The running Cadela add-on does not support camera orientation. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -855,6 +885,7 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::SetSelection(_)
         | Command::ClearSelection(_)
         | Command::FitView(_)
+        | Command::SetViewOrientation(_)
         | Command::CreateBody(_)
         | Command::CreateRectangleSketch(_)
         | Command::CreatePad(_)

@@ -49,6 +49,7 @@ Request = (
     | viewport.SetSelection
     | viewport.ClearSelection
     | viewport.FitView
+    | viewport.SetViewOrientation
     | interchange.ImportStep
     | interchange.ExportStep
     | interchange.ExportStl
@@ -107,6 +108,7 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
         documents.parse_document_target, target=viewport.ClearSelection
     ),
     "fit_view": partial(documents.parse_document_target, target=viewport.FitView),
+    "set_view_orientation": viewport.parse_set_view_orientation,
     "measure_subelement": measurement.parse_measure_subelement,
     "list_subelements": measurement.parse_list_subelements,
     "remove_sketch_geometry": sketcher.parse_remove_geometry,

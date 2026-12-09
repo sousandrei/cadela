@@ -31,6 +31,7 @@ Result = (
     | objects.PlacementChange
     | objects.VisibilityChange
     | view.FittedView
+    | view.OrientedView
     | measurement.FaceMeasurement
     | measurement.EdgeMeasurement
     | interchange.StepImport
@@ -102,6 +103,8 @@ def execute(request: Request) -> Result | None:
         return view.clear_selection(request)
     if isinstance(request, viewport.FitView):
         return view.fit_view(request)
+    if isinstance(request, viewport.SetViewOrientation):
+        return view.set_view_orientation(request)
     if isinstance(request, viewport.CaptureView):
         return view.capture_view(request)
     if isinstance(request, measurement_requests.MeasureSubelement):

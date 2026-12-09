@@ -271,21 +271,32 @@ def viewport_workflow(client: Client, directory: Path, plate: tuple[str, str]) -
     assert not cleared["selection"], cleared
     assert client.call("get_selection", document_id=plate_document) == plate_selection
 
+    top = client.call("set_view_orientation", document_id=document, orientation="top")
+    assert top == {"document_id": document, "orientation": "top"}, top
+    capture = {
+        "name": "capture_view",
+        "arguments": {"document_id": document, "width": 320, "height": 240},
+    }
     client.call("fit_view", document_id=document)
-    screenshot = client.request(
-        "tools/call",
-        {
-            "name": "capture_view",
-            "arguments": {"document_id": document, "width": 320, "height": 240},
-        },
+    top_view = client.request("tools/call", capture)
+    isometric = client.call(
+        "set_view_orientation", document_id=document, orientation="isometric"
     )
+    assert isometric == {"document_id": document, "orientation": "isometric"}, isometric
+    client.call("fit_view", document_id=document)
+    screenshot = client.request("tools/call", capture)
     assert not screenshot.get("isError"), screenshot
     metadata = screenshot["structuredContent"]
     assert (metadata["width"], metadata["height"]) == (320, 240), metadata
-    assert any(
-        item["type"] == "image" and item["mimeType"] == "image/png"
-        for item in screenshot["content"]
+    top_png, isometric_png = (
+        next(
+            item["data"]
+            for item in reply["content"]
+            if item["type"] == "image" and item["mimeType"] == "image/png"
+        )
+        for reply in (top_view, screenshot)
     )
+    assert top_png != isometric_png
     client.call(
         "save_document_as",
         document_id=document,

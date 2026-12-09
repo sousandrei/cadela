@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from enum import Enum
 
 from .arguments import CommandError, element_name, nonempty_string, parameters
 from .documents import DocumentTarget
@@ -66,6 +67,35 @@ class ClearSelection(DocumentTarget):
 
 class FitView(DocumentTarget):
     pass
+
+
+class ViewOrientation(str, Enum):
+    ISOMETRIC = "isometric"
+    TOP = "top"
+    BOTTOM = "bottom"
+    FRONT = "front"
+    REAR = "rear"
+    LEFT = "left"
+    RIGHT = "right"
+
+
+@dataclass(frozen=True)
+class SetViewOrientation(DocumentTarget):
+    orientation: ViewOrientation
+
+
+def parse_set_view_orientation(params: object) -> SetViewOrientation:
+    args = parameters(params, "document_id", "orientation")
+    try:
+        orientation = ViewOrientation(args["orientation"])
+    except ValueError as error:
+        choices = ", ".join(item.value for item in ViewOrientation)
+        raise CommandError(
+            "invalid_arguments", f"orientation must be one of {choices}."
+        ) from error
+    return SetViewOrientation(
+        nonempty_string(args["document_id"], "document_id"), orientation
+    )
 
 
 def parse_set_selection(params: object) -> SetSelection:

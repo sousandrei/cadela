@@ -16,6 +16,15 @@ _MAX_IMAGE_BYTES = 1024 * 1024
 _MAX_SELECTION_ITEMS = 50
 _MAX_SUBELEMENTS = 50
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_ORIENTATION_METHODS = {
+    viewport.ViewOrientation.ISOMETRIC: "viewAxonometric",
+    viewport.ViewOrientation.TOP: "viewTop",
+    viewport.ViewOrientation.BOTTOM: "viewBottom",
+    viewport.ViewOrientation.FRONT: "viewFront",
+    viewport.ViewOrientation.REAR: "viewRear",
+    viewport.ViewOrientation.LEFT: "viewLeft",
+    viewport.ViewOrientation.RIGHT: "viewRight",
+}
 
 
 class Capture(TypedDict):
@@ -109,6 +118,21 @@ def get_selection(request: viewport.GetSelection) -> Selection:
 
 class FittedView(TypedDict):
     document_id: str
+
+
+class OrientedView(FittedView):
+    orientation: viewport.ViewOrientation
+
+
+def set_view_orientation(request: viewport.SetViewOrientation) -> OrientedView:
+    document = require_document(request.document_id)
+    orient = getattr(_view(document), _ORIENTATION_METHODS[request.orientation], None)
+    if orient is None:
+        raise CommandError(
+            "view_unavailable", "Open a 3D view of the document in FreeCAD and retry."
+        )
+    orient()
+    return {"document_id": document.Name, "orientation": request.orientation}
 
 
 def fit_view(request: viewport.FitView) -> FittedView:
