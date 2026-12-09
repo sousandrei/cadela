@@ -22,6 +22,7 @@ Result = (
     | document_files.DocumentInfo
     | document_files.DocumentState
     | document_files.DocumentClose
+    | document_files.DiscardedDocument
     | document_files.RecomputeReport
     | objects.ObjectInfo
     | objects.ObjectList
@@ -69,6 +70,8 @@ def execute(request: Request) -> Result | None:
         return document_files.get_document(request)
     if isinstance(request, documents.ActivateDocument):
         return document_files.activate_document(request)
+    if isinstance(request, documents.DiscardDocument):
+        return document_files.discard_document(request)
     if isinstance(request, (documents.UndoDocument, documents.RedoDocument)):
         return document_files.change_history(request)
     if isinstance(request, documents.RecomputeDocument):

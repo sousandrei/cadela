@@ -59,6 +59,17 @@ impl CadelaServer {
     }
 
     #[tool(
+        description = "Close one named FreeCAD document immediately and discard all its unsaved changes. Use only when the user explicitly authorizes discarding that document. Use close_document for the normal save prompt.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn discard_document(
+        &self,
+        Parameters(args): Parameters<DocumentTarget>,
+    ) -> Result<Json<output::DiscardedDocument>, CallToolResult> {
+        tool_result(self.options.model(Command::DiscardDocument(args)).await)
+    }
+
+    #[tool(
         description = "Undo the most recent transaction in the named FreeCAD document and report remaining Undo and Redo steps. The active document stays selected.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]

@@ -117,6 +117,18 @@ pub(super) struct DocumentClose {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum DiscardedDocumentState {
+    Closed,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct DiscardedDocument {
+    document_id: String,
+    state: DiscardedDocumentState,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct ObjectIdentity {
     document_id: String,
     object_id: String,

@@ -31,6 +31,7 @@ pub(crate) enum Command {
     GetDocument(GetDocument),
     ActivateDocument(DocumentTarget),
     CloseDocument(DocumentTarget),
+    DiscardDocument(DocumentTarget),
     UndoDocument(DocumentTarget),
     RedoDocument(DocumentTarget),
     CreateBox(CreateBox),
@@ -592,6 +593,8 @@ pub(crate) struct Session {
     linked_components: bool,
     #[serde(default)]
     view_orientation: bool,
+    #[serde(default)]
+    document_discard: bool,
 }
 
 #[derive(Deserialize)]
@@ -782,6 +785,12 @@ impl Connection {
                 "The running Cadela add-on does not support camera orientation. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(&command, Command::DiscardDocument(_)) {
+            ensure!(
+                self.session.document_discard,
+                "The running Cadela add-on does not support discarding documents. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -876,6 +885,7 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         Command::CreateDocument(_)
         | Command::ActivateDocument(_)
         | Command::CloseDocument(_)
+        | Command::DiscardDocument(_)
         | Command::UndoDocument(_)
         | Command::RedoDocument(_)
         | Command::CreateBox(_)

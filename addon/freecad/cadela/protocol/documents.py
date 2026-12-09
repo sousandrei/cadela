@@ -43,6 +43,10 @@ class CloseDocument(DocumentTarget):
     pass
 
 
+class DiscardDocument(DocumentTarget):
+    pass
+
+
 class UndoDocument(DocumentTarget):
     pass
 

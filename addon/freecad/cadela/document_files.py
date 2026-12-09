@@ -30,6 +30,11 @@ class DocumentClose(TypedDict):
     state: Literal["close_requested"]
 
 
+class DiscardedDocument(TypedDict):
+    document_id: str
+    state: Literal["closed"]
+
+
 def info(document: App.Document) -> DocumentInfo:
     return {
         "document_id": document.Name,
@@ -110,6 +115,16 @@ def prepare_close(request: documents.CloseDocument) -> App.Document:
     document = require_document(request.document_id)
     _ensure_closeable(document)
     return document
+
+
+def discard_document(request: documents.DiscardDocument) -> DiscardedDocument:
+    document = require_document(request.document_id)
+    _ensure_closeable(document)
+    document_id = document.Name
+    App.closeDocument(document_id)
+    if App.listDocuments().get(document_id) is not None:
+        raise CommandError("close_failed", "FreeCAD did not close the document.")
+    return {"document_id": document_id, "state": "closed"}
 
 
 def close_document(document: App.Document) -> None:

@@ -34,6 +34,7 @@ Request = (
     | documents.GetDocument
     | documents.ActivateDocument
     | documents.CloseDocument
+    | documents.DiscardDocument
     | documents.UndoDocument
     | documents.RedoDocument
     | documents.RecomputeDocument
@@ -82,6 +83,9 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     ),
     "close_document": partial(
         documents.parse_document_target, target=documents.CloseDocument
+    ),
+    "discard_document": partial(
+        documents.parse_document_target, target=documents.DiscardDocument
     ),
     "undo_document": partial(
         documents.parse_document_target, target=documents.UndoDocument

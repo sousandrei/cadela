@@ -197,6 +197,19 @@ def document_workflow(client: Client, directory: Path) -> None:
     client.call("save_document", document_id=first)
     close_document(client, first)
     assert client.call("list_objects", document_id=second) == unchanged
+    first_path = str(directory / "History A.FCStd")
+    reopened = client.call("open_document", path=first_path)["document_id"]
+    client.call(
+        "create_box", document_id=reopened, length_mm=9, width_mm=9, height_mm=9
+    )
+    assert client.call("get_document", document_id=reopened)["modified"]
+    closed = client.call("discard_document", document_id=reopened)
+    assert closed == {"document_id": reopened, "state": "closed"}, closed
+    assert client.call("get_document", document_id=second)["modified"]
+    assert client.call("list_objects", document_id=second) == unchanged
+    reopened = client.call("open_document", path=first_path)["document_id"]
+    assert len(client.call("list_objects", document_id=reopened)["objects"]) == 1
+    close_document(client, reopened)
     client.call(
         "save_document_as", document_id=second, path=str(directory / "History B.FCStd")
     )

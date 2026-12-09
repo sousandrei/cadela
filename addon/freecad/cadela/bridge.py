@@ -30,6 +30,7 @@ from .protocol.documents import (
     ActivateDocument,
     CloseDocument,
     CreateDocument,
+    DiscardDocument,
     OpenDocument,
     RecomputeDocument,
     RedoDocument,
@@ -182,6 +183,7 @@ class Bridge:
             "model_refinement": True,
             "linked_components": True,
             "view_orientation": True,
+            "document_discard": True,
         }
         close = False
         try:
@@ -253,6 +255,7 @@ class Bridge:
                 SaveDocumentAs,
                 ActivateDocument,
                 CloseDocument,
+                DiscardDocument,
                 UndoDocument,
                 RedoDocument,
             ),
