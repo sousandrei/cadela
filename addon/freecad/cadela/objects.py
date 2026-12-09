@@ -12,6 +12,7 @@ from .native import (
     require_document,
     require_object,
     transaction,
+    undoable_transaction,
 )
 from .protocol import CommandError
 from .protocol import objects as requests
@@ -283,3 +284,55 @@ def set_object_visibility(request: requests.SetObjectVisibility) -> VisibilityCh
         "visible": view.Visibility,
         "changed": changed,
     }
+
+
+def delete_object(request: requests.DeleteObject) -> ObjectIdentity:
+    document = require_document(request.document_id)
+    obj = require_object(document, request.object_id)
+    if getattr(obj, "Group", ()) or getattr(obj, "ElementList", ()):
+        raise CommandError(
+            "object_has_members",
+            "Remove or move the object's members before deleting the container.",
+        )
+
+    owners = []
+    blockers = []
+    for dependent in obj.InList:
+        containment = dependent.TypeId in (
+            "App::DocumentObjectGroup",
+            "App::Part",
+            "PartDesign::Body",
+        )
+        if (
+            containment
+            and obj in dependent.Group
+            and getattr(dependent, "BaseFeature", None) != obj
+        ):
+            owners.append(dependent)
+            if getattr(dependent, "Tip", None) == obj:
+                blockers.extend(
+                    user
+                    for user in dependent.InList
+                    if user.TypeId not in ("App::DocumentObjectGroup", "App::Part")
+                    or dependent not in user.Group
+                )
+        else:
+            blockers.append(dependent)
+    if blockers:
+        names = ", ".join(
+            sorted({f"{item.Document.Name}/{item.Name}" for item in blockers})[:10]
+        )
+        raise CommandError(
+            "object_in_use",
+            f"Other objects depend on {obj.Name!r}: {names}. Inspect dependencies before deleting it.",
+        )
+
+    identity = object_identity(document, obj)
+    with undoable_transaction(document, "Cadela: Delete object"):
+        for owner in owners:
+            owner.removeObject(obj)
+        document.removeObject(identity["object_id"])
+        document.recompute()
+        if document.getObject(identity["object_id"]) is not None:
+            raise CommandError("delete_failed", "FreeCAD did not remove the object.")
+    return identity

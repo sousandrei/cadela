@@ -10,8 +10,8 @@ use rmcp::{
 use crate::rpc::{
     Command, CreateCircleSketch, CreateRectangleSketch,
     sketcher::{
-        AddSketchConstraints, AddSketchGeometry, CreateSketch, DimensionUnit, SetSketchConstraint,
-        SketchRemoval, SketchTarget,
+        AddSketchConstraints, AddSketchGeometry, CreateSketch, DimensionUnit, ExternalProjection,
+        SetSketchConstraint, SketchRemoval, SketchTarget,
     },
 };
 
@@ -34,7 +34,7 @@ struct SketchPoint {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct SketchGeometry {
-    index: u32,
+    index: i32,
     type_id: String,
     construction: bool,
     start: Option<SketchPoint>,
@@ -67,6 +67,10 @@ struct SketchState {
     geometry: Vec<SketchGeometry>,
     #[schemars(length(max = 40))]
     constraints: Vec<SketchConstraint>,
+    #[serde(default)]
+    external_geometry: Vec<SketchGeometry>,
+    #[serde(default)]
+    external_geometry_count: u32,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -91,6 +95,12 @@ struct ConstraintChange {
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct SketchRemovalResult {
     removed_indices: Vec<u32>,
+    sketch: SketchState,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ExternalAddition {
+    external_indices: Vec<i32>,
     sketch: SketchState,
 }
 
@@ -211,6 +221,21 @@ impl CadelaServer {
         tool_result(
             self.options
                 .model(Command::RemoveSketchConstraints(args))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Project an edge or vertex from another object in the same document onto the sketch as linked reference geometry. Returns the negative indices used by sketch constraints.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn add_sketch_external_geometry(
+        &self,
+        Parameters(args): Parameters<ExternalProjection>,
+    ) -> Result<Json<ExternalAddition>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::AddSketchExternalGeometry(args))
                 .await,
         )
     }

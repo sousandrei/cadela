@@ -39,6 +39,7 @@ from .protocol.documents import (
 from .protocol.interchange import ExportStep, ExportStl, ImportStep
 from .protocol.objects import (
     CreateBox,
+    DeleteObject,
     SetObjectPlacement,
     SetObjectVisibility,
     SetProperty,
@@ -58,6 +59,7 @@ from .protocol.sketcher import (
     CreateCircleSketch,
     CreateRectangleSketch,
     CreateSketch,
+    ExternalProjection,
     RemoveSketchConstraints,
     RemoveSketchGeometry,
     SetSketchConstraint,
@@ -175,6 +177,7 @@ class Bridge:
             "sketch_editing": True,
             "sketch_refinement": True,
             "advanced_part_design": True,
+            "model_refinement": True,
         }
         close = False
         try:
@@ -211,6 +214,8 @@ class Bridge:
             request,
             (
                 CreateBox,
+                DeleteObject,
+                ExternalProjection,
                 CreateBody,
                 CreateCircleSketch,
                 CreateDocument,

@@ -188,3 +188,12 @@ def parse_set_object_visibility(params: object) -> SetObjectVisibility:
         nonempty_string(args["object_id"], "object_id"),
         visible,
     )
+
+
+class DeleteObject(ObjectTarget):
+    pass
+
+
+def parse_delete_object(params: object) -> DeleteObject:
+    target = parse_object_target(params)
+    return DeleteObject(target.document_id, target.object_id)

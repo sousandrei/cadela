@@ -46,6 +46,7 @@ Result = (
     | sketcher.ConstraintAddition
     | sketcher.ConstraintChange
     | sketcher.SketchRemoval
+    | sketcher.ExternalAddition
     | measurement.SubelementPage
     | part_design.Pocket
     | part_design.BodyState
@@ -87,6 +88,8 @@ def execute(request: Request) -> Result | None:
         return objects.set_object_placement(request)
     if isinstance(request, object_requests.SetObjectVisibility):
         return objects.set_object_visibility(request)
+    if isinstance(request, object_requests.DeleteObject):
+        return objects.delete_object(request)
     if isinstance(request, object_requests.ObjectTarget):
         return objects.get_object_dependencies(request)
     if isinstance(request, viewport.SetSelection):
@@ -132,6 +135,8 @@ def execute(request: Request) -> Result | None:
         (sketch_requests.RemoveSketchGeometry, sketch_requests.RemoveSketchConstraints),
     ):
         return sketcher.remove_entries(request)
+    if isinstance(request, sketch_requests.ExternalProjection):
+        return sketcher.add_external_geometry(request)
     if isinstance(request, sketch_requests.SketchTarget):
         return sketcher.inspect_sketch(request)
     if isinstance(request, part_requests.PocketThroughAll):

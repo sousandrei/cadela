@@ -221,6 +221,12 @@ def _index(value: object) -> int:
     return value
 
 
+def _geometry_ref_index(value: object) -> int:
+    if type(value) is int and -(2**31) <= value <= -3:
+        return value
+    return _index(value)
+
+
 def _point_ref(value: object) -> tuple[int, int]:
     args = parameters(value, "point", optional=("geometry_index",))
     kind = args["point"]
@@ -228,7 +234,7 @@ def _point_ref(value: object) -> tuple[int, int]:
         return -1, 1
     positions = {"start": 1, "end": 2, "center": 3}
     if isinstance(kind, str) and kind in positions:
-        return _index(args.get("geometry_index")), positions[kind]
+        return _geometry_ref_index(args.get("geometry_index")), positions[kind]
     raise CommandError(
         "invalid_arguments", "Use a start, end, center, or origin point reference."
     )
@@ -272,6 +278,14 @@ def _constraint(value: object) -> ConstraintSpec:
         return ConstraintSpec(
             kind,
             (_index(args["geometry_index"]),),
+            label(args["name"]),
+            dimension(args["value_mm"], "value_mm"),
+        )
+    if kind == "distance_to_line":
+        args = parameters(value, "kind", "point", "line_index", "name", "value_mm")
+        return ConstraintSpec(
+            kind,
+            (*_point_ref(args["point"]), _geometry_ref_index(args["line_index"])),
             label(args["name"]),
             dimension(args["value_mm"], "value_mm"),
         )
@@ -340,4 +354,22 @@ def parse_remove_constraints(params: object) -> RemoveSketchConstraints:
                 _index(i) for i in _batch(args["indices"], "constraint index")
             )
         ),
+    )
+
+
+@dataclass(frozen=True)
+class ExternalProjection(SketchTarget):
+    source_id: str
+    subelement: str
+
+
+def parse_external_projection(params: object) -> ExternalProjection:
+    args = parameters(params, "document_id", "sketch_id", "source_id", "subelement")
+    element = element_name(args["subelement"], allow_vertex=True)
+    if element.startswith("Face"):
+        raise CommandError(
+            "invalid_arguments", "Choose a numbered edge or vertex to project."
+        )
+    return ExternalProjection(
+        *_target(args), nonempty_string(args["source_id"], "source_id"), element
     )

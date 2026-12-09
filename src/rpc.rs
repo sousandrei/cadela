@@ -71,6 +71,8 @@ pub(crate) enum Command {
     ChamferEdges(part_design::ChamferEdges),
     FilletEdges(part_design::FilletEdges),
     RecomputeDocument(DocumentTarget),
+    DeleteObject(ObjectTarget),
+    AddSketchExternalGeometry(sketcher::ExternalProjection),
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -558,6 +560,8 @@ pub(crate) struct Session {
     sketch_refinement: bool,
     #[serde(default)]
     advanced_part_design: bool,
+    #[serde(default)]
+    model_refinement: bool,
 }
 
 #[derive(Deserialize)]
@@ -722,6 +726,15 @@ impl Connection {
                 "The running Cadela add-on does not support the expanded Part Design tools. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(
+            command,
+            Command::DeleteObject(_) | Command::AddSketchExternalGeometry(_)
+        ) {
+            ensure!(
+                self.session.model_refinement,
+                "The running Cadela add-on does not support deletion and external projection. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -831,6 +844,8 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::SetSketchConstraint(_)
         | Command::RemoveSketchGeometry(_)
         | Command::RemoveSketchConstraints(_)
+        | Command::DeleteObject(_)
+        | Command::AddSketchExternalGeometry(_)
         | Command::PocketThroughAll(_) => (
             10,
             "FreeCAD did not respond in time. The edit outcome is unknown. Check the document before retrying.",

@@ -105,4 +105,15 @@ impl CadelaServer {
     ) -> Result<Json<output::VisibilityChange>, CallToolResult> {
         tool_result(self.options.model(Command::SetObjectVisibility(args)).await)
     }
+
+    #[tool(
+        description = "Delete one object in an undoable transaction. Objects with dependent features and containers with members are rejected. Inspect dependencies before deleting.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn delete_object(
+        &self,
+        Parameters(args): Parameters<ObjectTarget>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::DeleteObject(args)).await)
+    }
 }

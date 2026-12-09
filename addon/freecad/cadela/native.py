@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from typing import TYPE_CHECKING, TypedDict
 
 import FreeCAD as App
@@ -101,3 +101,14 @@ def shape_in_document(obj: App.DocumentObject) -> Part.Shape:
             obj.getGlobalPlacement() * obj.Placement.inverse() * shape.Placement
         )
     return shape
+
+
+def undoable_transaction(
+    document: App.Document, label: str
+) -> AbstractContextManager[None]:
+    if not document.UndoMode:
+        raise CommandError(
+            "undo_disabled",
+            "Enable Undo in FreeCAD to apply edits that can be rolled back.",
+        )
+    return transaction(document, label)

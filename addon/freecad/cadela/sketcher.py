@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
 from math import isclose, isfinite, radians
 from typing import TYPE_CHECKING, Literal, TypedDict
 
@@ -13,6 +12,7 @@ from .native import (
     require_object,
     require_subelement,
     transaction,
+    undoable_transaction,
 )
 from .part_design import require_body
 from .protocol import CommandError
@@ -238,6 +238,8 @@ class SketchState(ObjectIdentity):
     solver_status: _SolverStatus
     geometry: list[SketchGeometry]
     constraints: list[SketchConstraint]
+    external_geometry: list[SketchGeometry]
+    external_geometry_count: int
 
 
 class GeometryAddition(TypedDict):
@@ -268,6 +270,7 @@ _CONSTRAINT_TYPES = {
     "length": "Distance",
     "distance_x": "DistanceX",
     "distance_y": "DistanceY",
+    "distance_to_line": "Distance",
     "radius": "Radius",
     "diameter": "Diameter",
     "angle": "Angle",
@@ -300,8 +303,8 @@ def _geometry_info(
     return {
         "index": index,
         "type_id": getattr(curve, "TypeId", type(curve).__name__),
-        "construction": sketch.getConstruction(index),
-        "start": _xy(getattr(curve, "StartPoint", None)),
+        "construction": index < 0 or sketch.getConstruction(index),
+        "start": _xy(getattr(curve, "StartPoint", getattr(curve, "Point", None))),
         "through": _xy(through),
         "end": _xy(getattr(curve, "EndPoint", None)),
         "center": _xy(getattr(curve, "Center", None)),
@@ -337,6 +340,7 @@ def _constraint_info(
 
 def _state(document: App.Document, sketch: App.DocumentObject) -> SketchState:
     geometry_count, constraint_count = sketch.GeometryCount, sketch.ConstraintCount
+    external = getattr(sketch, "ExternalGeo", ())
     freedom = sketch.DoF
     if not geometry_count:
         status: _SolverStatus = "empty"
@@ -354,6 +358,11 @@ def _state(document: App.Document, sketch: App.DocumentObject) -> SketchState:
         "geometry": [
             _geometry_info(sketch, index, curve)
             for index, curve in enumerate(sketch.Geometry[:_PREVIEW])
+        ],
+        "external_geometry_count": max(0, len(external) - 2),
+        "external_geometry": [
+            _geometry_info(sketch, -index - 1, curve)
+            for index, curve in enumerate(external[2 : 2 + _PREVIEW], start=2)
         ],
         "constraints": [
             _constraint_info(sketch, index, constraint)
@@ -376,21 +385,10 @@ def _recompute_edit(document: App.Document, sketch: App.DocumentObject) -> None:
         )
 
 
-def _editing_transaction(
-    document: App.Document, label: str
-) -> AbstractContextManager[None]:
-    if not document.UndoMode:
-        raise CommandError(
-            "undo_disabled",
-            "Enable Undo in FreeCAD to apply sketch edits that can be rolled back.",
-        )
-    return transaction(document, label)
-
-
 def create_sketch(request: requests.CreateSketch) -> SketchState:
     document = require_document(request.document_id)
     body = require_body(document, request.body_id)
-    with _editing_transaction(document, "Cadela: Create sketch"):
+    with undoable_transaction(document, "Cadela: Create sketch"):
         if request.support is not None:
             sketch = _face_sketch(document, body, request.support)
         else:
@@ -432,7 +430,7 @@ def add_sketch_geometry(request: requests.AddSketchGeometry) -> GeometryAddition
     document = require_document(request.document_id)
     sketch = _require_sketch(document, request.sketch_id)
     geometries = [_native_geometry(spec) for spec in request.geometry]
-    with _editing_transaction(document, "Cadela: Add sketch geometry"):
+    with undoable_transaction(document, "Cadela: Add sketch geometry"):
         indices = list(sketch.addGeometry(geometries, False))
         for index, spec in zip(indices, request.geometry, strict=True):
             if spec.construction:
@@ -441,31 +439,53 @@ def add_sketch_geometry(request: requests.AddSketchGeometry) -> GeometryAddition
         return {"geometry_indices": indices, "sketch": _state(document, sketch)}
 
 
+def _geometry_at(
+    geometry: list[Part.Geometry], external: list[Part.Geometry], index: int
+) -> Part.Geometry:
+    curves = external if index < 0 else geometry
+    position = -index - 1 if index < 0 else index
+    if position >= len(curves):
+        raise CommandError(
+            "geometry_not_found", f"Geometry index {index} is outside the sketch."
+        )
+    return curves[position]
+
+
 def _native_constraint(
-    geometry: list[Part.Geometry], spec: requests.ConstraintSpec
+    geometry: list[Part.Geometry],
+    external: list[Part.Geometry],
+    spec: requests.ConstraintSpec,
 ) -> Sketcher.Constraint:
+    import Part
     import Sketcher
 
-    point_constraint = spec.kind in (
-        "coincident",
-        "tangent",
-        "distance_x",
-        "distance_y",
-    )
-    geometries = spec.indices[::2] if point_constraint else spec.indices
-    if any(index >= len(geometry) for index in geometries):
-        raise CommandError(
-            "geometry_not_found",
-            "The constraint refers to a geometry index outside the sketch.",
-        )
-    if point_constraint:
-        for index, position in zip(geometries, spec.indices[1::2], strict=True):
-            attribute = {1: "StartPoint", 2: "EndPoint", 3: "Center"}[position]
-            if index >= 0 and not hasattr(geometry[index], attribute):
-                raise CommandError(
-                    "invalid_geometry_point",
-                    f"Geometry {index} does not expose that point.",
-                )
+    indices = spec.indices
+    point_refs: tuple[int, ...] = ()
+    if spec.kind in ("coincident", "tangent", "distance_x", "distance_y"):
+        point_refs, indices = indices, ()
+    elif spec.kind == "distance_to_line":
+        point_refs, indices = indices[:2], indices[2:]
+        if not isinstance(
+            _geometry_at(geometry, external, indices[0]), Part.LineSegment
+        ):
+            raise CommandError(
+                "invalid_geometry", "The distance target must be a straight line."
+            )
+
+    for index in indices:
+        _geometry_at(geometry, external, index)
+    for index, position in zip(point_refs[::2], point_refs[1::2], strict=True):
+        if index == -1:
+            continue
+        curve = _geometry_at(geometry, external, index)
+        attribute = {1: "StartPoint", 2: "EndPoint", 3: "Center"}[position]
+        if not hasattr(curve, attribute) and not (
+            position == 1 and isinstance(curve, Part.Point)
+        ):
+            raise CommandError(
+                "invalid_geometry_point",
+                f"Geometry {index} does not expose that point.",
+            )
     kind = _CONSTRAINT_TYPES[spec.kind]
     if spec.value is None:
         return Sketcher.Constraint(kind, *spec.indices)
@@ -488,8 +508,11 @@ def add_sketch_constraints(
                 )
             names.add(spec.name)
     geometry = sketch.Geometry
-    constraints = [_native_constraint(geometry, spec) for spec in request.constraints]
-    with _editing_transaction(document, "Cadela: Add sketch constraints"):
+    external = getattr(sketch, "ExternalGeo", [])
+    constraints = [
+        _native_constraint(geometry, external, spec) for spec in request.constraints
+    ]
+    with undoable_transaction(document, "Cadela: Add sketch constraints"):
         indices = list(sketch.addConstraint(constraints))
         for index, spec in zip(indices, request.constraints, strict=True):
             if spec.name is not None:
@@ -534,7 +557,7 @@ def set_sketch_constraint(request: requests.SetSketchConstraint) -> ConstraintCh
             "changed": False,
             "sketch": _state(document, sketch),
         }
-    with _editing_transaction(document, f"Cadela: Set {request.name}"):
+    with undoable_transaction(document, f"Cadela: Set {request.name}"):
         try:
             sketch.setDatum(
                 index, App.Units.Quantity(f"{request.value} {request.unit}")
@@ -591,7 +614,7 @@ def remove_entries(
             "sketch_index_not_found",
             f"One or more {label} indices are outside the sketch.",
         )
-    with _editing_transaction(document, f"Cadela: Remove sketch {label}"):
+    with undoable_transaction(document, f"Cadela: Remove sketch {label}"):
         indices = sorted(request.indices, reverse=True)
         for index in indices:
             if geometry:
@@ -600,3 +623,46 @@ def remove_entries(
                 sketch.delConstraint(index)
         _recompute_edit(document, sketch)
         return {"removed_indices": sorted(indices), "sketch": _state(document, sketch)}
+
+
+class ExternalAddition(TypedDict):
+    external_indices: list[int]
+    sketch: SketchState
+
+
+def add_external_geometry(request: requests.ExternalProjection) -> ExternalAddition:
+    document = require_document(request.document_id)
+    sketch = _require_sketch(document, request.sketch_id)
+    source = require_object(document, request.source_id)
+    if source == sketch or sketch in source.OutListRecursive:
+        raise CommandError(
+            "invalid_external_reference",
+            "Choose a source that does not depend on the sketch.",
+        )
+    if not hasattr(sketch, "ExternalGeo"):
+        raise CommandError(
+            "external_geometry_unavailable",
+            "This FreeCAD version does not expose projected sketch geometry.",
+        )
+    require_subelement(source, request.subelement)
+    before = len(sketch.ExternalGeo)
+    with undoable_transaction(document, "Cadela: Project external sketch geometry"):
+        try:
+            sketch.addExternal(source.Name, request.subelement)
+        except (RuntimeError, ValueError) as error:
+            raise CommandError(
+                "external_projection_failed",
+                f"FreeCAD could not project the reference: {error}",
+            ) from error
+        _recompute_edit(document, sketch)
+        end = len(sketch.ExternalGeo)
+        if end <= before:
+            raise CommandError(
+                "external_projection_failed",
+                "FreeCAD did not add any projected geometry.",
+            )
+        # FreeCAD reserves -1 and -2 for the sketch axes.
+        return {
+            "external_indices": [-index - 1 for index in range(before, end)],
+            "sketch": _state(document, sketch),
+        }

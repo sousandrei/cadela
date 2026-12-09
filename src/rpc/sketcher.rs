@@ -51,6 +51,19 @@ pub(crate) struct SketchRemoval {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct ExternalProjection {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    sketch_id: String,
+    #[schemars(length(min = 1))]
+    source_id: String,
+    #[schemars(pattern("^(Edge|Vertex)[1-9][0-9]{0,8}$"))]
+    subelement: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SketchTarget {
     #[schemars(length(min = 1))]
     document_id: String,
@@ -104,9 +117,9 @@ pub(crate) struct AddSketchGeometry {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "point", rename_all = "snake_case", deny_unknown_fields)]
 enum PointRef {
-    Start { geometry_index: u32 },
-    End { geometry_index: u32 },
-    Center { geometry_index: u32 },
+    Start { geometry_index: i32 },
+    End { geometry_index: i32 },
+    Center { geometry_index: i32 },
     Origin,
 }
 
@@ -174,6 +187,16 @@ enum Constraint {
         first: PointRef,
         second: PointRef,
         name: String,
+        value_mm: f64,
+    },
+    DistanceToLine {
+        point: PointRef,
+        #[schemars(
+            description = "Line geometry index, including a negative index returned for projected external geometry."
+        )]
+        line_index: i32,
+        name: String,
+        #[schemars(transform = super::positive_dimension)]
         value_mm: f64,
     },
     Angle {
