@@ -8,7 +8,10 @@ use rmcp::{
 
 use crate::{
     freecad::{Action, Options},
-    rpc::{Command, CreateBox, CreateDocument, InspectObject, ListObjects, SetProperty},
+    rpc::{
+        Command, CreateBox, CreateDocument, InspectObject, ListObjects, OpenDocument, SaveDocument,
+        SaveDocumentAs, SetProperty,
+    },
 };
 
 struct CadelaServer {
@@ -90,6 +93,43 @@ impl CadelaServer {
         Parameters(args): Parameters<CreateDocument>,
     ) -> CallToolResult {
         tool_result(self.options.model(Command::CreateDocument(args)).await)
+    }
+
+    #[tool(
+        description = "Open a local .FCStd file and return its document ID and path. Reuse an already open document for the same file.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn freecad_open_document(
+        &self,
+        Parameters(args): Parameters<OpenDocument>,
+    ) -> CallToolResult {
+        tool_result(self.options.model(Command::OpenDocument(args)).await)
+    }
+
+    #[tool(
+        description = "Save an open FreeCAD document to its current .FCStd file. Use freecad_save_document_as when the document has no filename.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn freecad_save_document(
+        &self,
+        Parameters(args): Parameters<SaveDocument>,
+    ) -> CallToolResult {
+        tool_result(self.options.model(Command::SaveDocument(args)).await)
+    }
+
+    #[tool(
+        description = "Save an open FreeCAD document under a new absolute .FCStd path. The document adopts the new path and existing files are rejected.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn freecad_save_document_as(
+        &self,
+        Parameters(args): Parameters<SaveDocumentAs>,
+    ) -> CallToolResult {
+        tool_result(self.options.model(Command::SaveDocumentAs(args)).await)
     }
 
     #[tool(

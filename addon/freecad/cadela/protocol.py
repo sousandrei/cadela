@@ -54,8 +54,32 @@ class SetProperty:
     value: Scalar
 
 
+@dataclass(frozen=True)
+class OpenDocument:
+    path: str
+
+
+@dataclass(frozen=True)
+class SaveDocument:
+    document_id: str
+
+
+@dataclass(frozen=True)
+class SaveDocumentAs:
+    document_id: str
+    path: str
+
+
 Request = (
-    Command | CreateDocument | CreateBox | InspectObject | ListObjects | SetProperty
+    Command
+    | CreateDocument
+    | CreateBox
+    | InspectObject
+    | ListObjects
+    | SetProperty
+    | OpenDocument
+    | SaveDocument
+    | SaveDocumentAs
 )
 
 
@@ -120,6 +144,18 @@ def decode_request(line: bytes) -> Request:
             _nonempty_string(args["object_id"], "object_id"),
             _nonempty_string(args["property_name"], "property_name"),
             value,
+        )
+    if command == "open_document":
+        args = _parameters(payload.get("params"), "path")
+        return OpenDocument(_nonempty_string(args["path"], "path"))
+    if command == "save_document":
+        args = _parameters(payload.get("params"), "document_id")
+        return SaveDocument(_nonempty_string(args["document_id"], "document_id"))
+    if command == "save_document_as":
+        args = _parameters(payload.get("params"), "document_id", "path")
+        return SaveDocumentAs(
+            _nonempty_string(args["document_id"], "document_id"),
+            _nonempty_string(args["path"], "path"),
         )
     raise CommandError(
         "unknown_command", "The FreeCAD bridge does not support this command."

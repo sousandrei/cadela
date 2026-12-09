@@ -6,7 +6,7 @@ from typing import TypedDict
 
 import FreeCAD as App
 
-from . import properties
+from . import document_files, properties
 from .protocol import (
     Command,
     CommandError,
@@ -14,18 +14,16 @@ from .protocol import (
     CreateDocument,
     InspectObject,
     ListObjects,
+    OpenDocument,
     Request,
+    SaveDocument,
+    SaveDocumentAs,
     SetProperty,
 )
 
 
-class DocumentInfo(TypedDict):
-    document_id: str
-    label: str
-
-
 class DocumentList(TypedDict):
-    documents: list[DocumentInfo]
+    documents: list[document_files.DocumentInfo]
 
 
 class Dimensions(TypedDict):
@@ -61,7 +59,7 @@ class PropertyChange(TypedDict):
 
 
 Result = (
-    DocumentInfo
+    document_files.DocumentInfo
     | DocumentList
     | ObjectInfo
     | ObjectInspection
@@ -73,10 +71,18 @@ Result = (
 def execute(request: Request) -> Result | None:
     if request is Command.LIST_DOCUMENTS:
         return {
-            "documents": [_document_info(doc) for doc in App.listDocuments().values()]
+            "documents": [
+                document_files.info(doc) for doc in App.listDocuments().values()
+            ]
         }
     if isinstance(request, CreateDocument):
-        return _document_info(App.newDocument(request.label))
+        return document_files.info(App.newDocument(request.label))
+    if isinstance(request, OpenDocument):
+        return document_files.open_document(request.path)
+    if isinstance(request, SaveDocument):
+        return document_files.save(_document(request.document_id))
+    if isinstance(request, SaveDocumentAs):
+        return document_files.save_as(_document(request.document_id), request.path)
     if isinstance(request, CreateBox):
         return _create_box(request)
     if isinstance(request, ListObjects):
@@ -100,10 +106,6 @@ def _document(document_id: str) -> App.Document:
             "document_not_found", f"Document {document_id!r} is not open."
         )
     return document
-
-
-def _document_info(document: App.Document) -> DocumentInfo:
-    return {"document_id": document.Name, "label": document.Label}
 
 
 def _object(document: App.Document, object_id: str) -> App.DocumentObject:

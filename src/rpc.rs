@@ -24,6 +24,9 @@ pub(crate) enum Command {
     InspectObject(InspectObject),
     ListObjects(ListObjects),
     SetProperty(SetProperty),
+    OpenDocument(OpenDocument),
+    SaveDocument(SaveDocument),
+    SaveDocumentAs(SaveDocumentAs),
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -81,6 +84,27 @@ enum Scalar {
     String(String),
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OpenDocument {
+    #[schemars(description = "Absolute path to an existing .FCStd file on the FreeCAD machine.")]
+    path: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SaveDocument {
+    document_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SaveDocumentAs {
+    document_id: String,
+    #[schemars(description = "Absolute path for a new .FCStd file on the FreeCAD machine.")]
+    path: String,
+}
+
 #[derive(Serialize)]
 struct Request {
     protocol: u8,
@@ -97,6 +121,8 @@ pub(crate) struct Session {
     modeling: bool,
     #[serde(default)]
     property_editing: bool,
+    #[serde(default)]
+    document_files: bool,
 }
 
 #[derive(Deserialize)]
@@ -142,10 +168,19 @@ impl Connection {
                 "The running Cadela add-on does not support object listing and property editing. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(
+            command,
+            Command::OpenDocument(_) | Command::SaveDocument(_) | Command::SaveDocumentAs(_)
+        ) {
+            ensure!(
+                self.session.document_files,
+                "The running Cadela add-on does not support document file operations. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
-            .context("FreeCAD did not return a modeling result")
+            .context("FreeCAD did not return a result")
     }
 }
 
@@ -186,21 +221,28 @@ pub(crate) async fn connections(runtime: &Path, generation: &str) -> Result<Vec<
 }
 
 async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
-    let deadline = match command {
-        Command::Ping | Command::Close => Duration::from_secs(2),
-        _ => Duration::from_secs(10),
+    let (seconds, timeout_description) = match command {
+        Command::Ping | Command::Close => (2, "FreeCAD bridge did not respond"),
+        Command::OpenDocument(_) => (
+            30,
+            "FreeCAD did not respond in time. Check open documents before retrying.",
+        ),
+        Command::SaveDocument(_) | Command::SaveDocumentAs(_) => (
+            30,
+            "FreeCAD did not respond in time. Check the document and destination file before retrying.",
+        ),
+        Command::CreateDocument(_) | Command::CreateBox(_) | Command::SetProperty(_) => (
+            10,
+            "FreeCAD did not respond in time. The edit outcome is unknown. Check the document before retrying.",
+        ),
+        _ => (10, "FreeCAD bridge did not respond"),
     };
-    let changed_model = matches!(
-        command,
-        Command::CreateDocument(_) | Command::CreateBox(_) | Command::SetProperty(_)
-    );
-    let outcome = timeout(deadline, exchange(address, pid, command))
-        .await
-        .with_context(|| if changed_model {
-            "FreeCAD did not respond in time. The edit outcome is unknown. Check the document before retrying."
-        } else {
-            "FreeCAD bridge did not respond"
-        })??;
+    let outcome = timeout(
+        Duration::from_secs(seconds),
+        exchange(address, pid, command),
+    )
+    .await
+    .context(timeout_description)??;
     if let Some(error) = &outcome.error {
         bail!("{}: {}", error.code, error.message);
     }

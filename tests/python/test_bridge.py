@@ -1,6 +1,8 @@
 import sys
 import unittest
 from importlib import import_module
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import ModuleType
 from unittest.mock import Mock, patch
 
@@ -155,3 +157,55 @@ class BridgeTests(unittest.TestCase):
             )
         document.abortTransaction.assert_called_once()
         document.commitTransaction.assert_not_called()
+
+    def test_save_as_rejects_an_existing_destination(self) -> None:
+        files = self.bridge_module.model.document_files
+        document = Mock(HasPendingTransaction=False, Partial=False)
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "existing.FCStd"
+            path.write_bytes(b"existing file")
+            with self.assertRaisesRegex(CommandError, "requires a new filename"):
+                files.save_as(document, str(path))
+            self.assertEqual(path.read_bytes(), b"existing file")
+        document.saveAs.assert_not_called()
+
+    def test_failed_save_as_restores_the_document_identity(self) -> None:
+        files = self.bridge_module.model.document_files
+        document = Mock(
+            FileName="Original.FCStd",
+            Label="Original",
+            HasPendingTransaction=False,
+            Partial=False,
+        )
+
+        def fail_save(path: str) -> None:
+            document.FileName = path
+            document.Label = "Copy"
+            raise OSError("disk full")
+
+        document.saveAs.side_effect = fail_save
+        with (
+            TemporaryDirectory() as temporary,
+            patch.object(files.App, "listDocuments", return_value={"Doc": document}),
+            self.assertRaisesRegex(CommandError, "disk full"),
+        ):
+            files.save_as(document, str(Path(temporary) / "Copy.FCStd"))
+        self.assertEqual(document.FileName, "Original.FCStd")
+        self.assertEqual(document.Label, "Original")
+
+    def test_open_reuses_an_existing_document_for_the_same_file(self) -> None:
+        files = self.bridge_module.model.document_files
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "Open.FCStd"
+            path.touch()
+            document = Mock(Name="AlreadyOpen", FileName=str(path), Label="Open")
+            with (
+                patch.object(
+                    files.App, "listDocuments", return_value={"AlreadyOpen": document}
+                ),
+                patch.object(files.App, "openDocument") as open_document,
+            ):
+                self.assertEqual(
+                    files.open_document(str(path))["document_id"], "AlreadyOpen"
+                )
+                open_document.assert_not_called()
