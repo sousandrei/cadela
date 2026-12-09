@@ -42,6 +42,7 @@ pub(crate) enum Command {
     ClearSelection(DocumentTarget),
     FitView(DocumentTarget),
     MeasureSubelement(MeasureSubelement),
+    ListSubelements(ListSubelements),
     ImportStep(ImportStep),
     ExportStep(ExportStep),
     ExportStl(ExportStl),
@@ -60,6 +61,8 @@ pub(crate) enum Command {
     AddSketchGeometry(AddSketchGeometry),
     AddSketchConstraints(AddSketchConstraints),
     SetSketchConstraint(SetSketchConstraint),
+    RemoveSketchGeometry(sketcher::SketchRemoval),
+    RemoveSketchConstraints(sketcher::SketchRemoval),
     PocketThroughAll(PocketThroughAll),
 }
 
@@ -488,6 +491,28 @@ pub(crate) struct ExportStl {
     angular_deflection_deg: f64,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListSubelements {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    object_id: String,
+    kind: SubelementKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset: Option<u32>,
+    #[schemars(range(min = 1, max = 50))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum SubelementKind {
+    Face,
+    Edge,
+}
+
 #[derive(Serialize)]
 struct Request {
     protocol: u8,
@@ -522,6 +547,8 @@ pub(crate) struct Session {
     interchange: bool,
     #[serde(default)]
     sketch_editing: bool,
+    #[serde(default)]
+    sketch_refinement: bool,
 }
 
 #[derive(Deserialize)]
@@ -659,6 +686,19 @@ impl Connection {
                 "The running Cadela add-on does not support editable sketches. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(&command, Command::CreateSketch(args) if args.support.is_some())
+            || matches!(
+                command,
+                Command::ListSubelements(_)
+                    | Command::RemoveSketchGeometry(_)
+                    | Command::RemoveSketchConstraints(_)
+            )
+        {
+            ensure!(
+                self.session.sketch_refinement,
+                "The running Cadela add-on does not support face discovery and sketch refinement. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -758,6 +798,8 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::AddSketchGeometry(_)
         | Command::AddSketchConstraints(_)
         | Command::SetSketchConstraint(_)
+        | Command::RemoveSketchGeometry(_)
+        | Command::RemoveSketchConstraints(_)
         | Command::PocketThroughAll(_) => (
             10,
             "FreeCAD did not respond in time. The edit outcome is unknown. Check the document before retrying.",

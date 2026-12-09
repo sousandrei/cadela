@@ -91,3 +91,13 @@ def require_subelement(obj: App.DocumentObject, name: str) -> Part.Shape:
             "subelement_not_found", f"Object {obj.Name!r} has no {name}."
         )
     return element
+
+
+def shape_in_document(obj: App.DocumentObject) -> Part.Shape:
+    shape = require_shape(obj).copy()
+    if hasattr(obj, "getGlobalPlacement") and hasattr(obj, "Placement"):
+        # Preserve the shape's own placement while lifting it out of its parent container.
+        shape.Placement = (
+            obj.getGlobalPlacement() * obj.Placement.inverse() * shape.Placement
+        )
+    return shape

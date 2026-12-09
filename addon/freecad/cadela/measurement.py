@@ -3,7 +3,13 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Literal, TypedDict
 
-from .native import require_document, require_object, require_shape, require_subelement
+from .native import (
+    require_document,
+    require_object,
+    require_shape,
+    require_subelement,
+    shape_in_document,
+)
 from .protocol import CommandError
 from .protocol import measurement as requests
 
@@ -103,3 +109,72 @@ def measure_subelement(
     raise CommandError(
         "measurement_failed", f"{request.subelement} has invalid geometry measurements."
     )
+
+
+class FaceDescription(TypedDict):
+    kind: Literal["face"]
+    name: str
+    center_mm: Point
+    area_mm2: float
+    planar: bool
+    normal: Point | None
+
+
+class EdgeDescription(TypedDict):
+    kind: Literal["edge"]
+    name: str
+    center_mm: Point
+    length_mm: float
+
+
+class SubelementPage(TypedDict):
+    document_id: str
+    object_id: str
+    total: int
+    next_offset: int | None
+    subelements: list[FaceDescription | EdgeDescription]
+
+
+def list_subelements(request: requests.ListSubelements) -> SubelementPage:
+    import Part
+
+    document = require_document(request.document_id)
+    obj = require_object(document, request.object_id)
+    shape = shape_in_document(obj)
+    elements = shape.Faces if request.kind == "face" else shape.Edges
+    end = request.offset + request.limit
+    result: list[FaceDescription | EdgeDescription] = []
+    for index, element in enumerate(elements[request.offset : end], request.offset + 1):
+        center = element.CenterOfMass
+        location = _point(center.x, center.y, center.z)
+        if request.kind == "face":
+            planar = isinstance(element.Surface, Part.Plane)
+            normal = element.normalAt(0, 0) if planar else None
+            result.append(
+                {
+                    "kind": "face",
+                    "name": f"Face{index}",
+                    "center_mm": location,
+                    "area_mm2": element.Area,
+                    "planar": planar,
+                    "normal": _point(normal.x, normal.y, normal.z)
+                    if normal is not None
+                    else None,
+                }
+            )
+        else:
+            result.append(
+                {
+                    "kind": "edge",
+                    "name": f"Edge{index}",
+                    "center_mm": location,
+                    "length_mm": element.Length,
+                }
+            )
+    return {
+        "document_id": document.Name,
+        "object_id": obj.Name,
+        "total": len(elements),
+        "next_offset": end if end < len(elements) else None,
+        "subelements": result,
+    }

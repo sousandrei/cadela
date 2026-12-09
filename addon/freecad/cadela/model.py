@@ -44,6 +44,8 @@ Result = (
     | sketcher.GeometryAddition
     | sketcher.ConstraintAddition
     | sketcher.ConstraintChange
+    | sketcher.SketchRemoval
+    | measurement.SubelementPage
     | part_design.Pocket
 )
 
@@ -89,6 +91,8 @@ def execute(request: Request) -> Result | None:
         return view.capture_view(request)
     if isinstance(request, measurement_requests.MeasureSubelement):
         return measurement.measure_subelement(request)
+    if isinstance(request, measurement_requests.ListSubelements):
+        return measurement.list_subelements(request)
     if isinstance(request, measurement_requests.MeasureObject):
         return measurement.measure_object(request)
     if isinstance(request, interchange_requests.ImportStep):
@@ -115,6 +119,11 @@ def execute(request: Request) -> Result | None:
         return sketcher.add_sketch_constraints(request)
     if isinstance(request, sketch_requests.SetSketchConstraint):
         return sketcher.set_sketch_constraint(request)
+    if isinstance(
+        request,
+        (sketch_requests.RemoveSketchGeometry, sketch_requests.RemoveSketchConstraints),
+    ):
+        return sketcher.remove_entries(request)
     if isinstance(request, sketch_requests.SketchTarget):
         return sketcher.inspect_sketch(request)
     if isinstance(request, part_requests.PocketThroughAll):

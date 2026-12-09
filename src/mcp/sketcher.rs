@@ -11,7 +11,7 @@ use crate::rpc::{
     Command, CreateCircleSketch, CreateRectangleSketch,
     sketcher::{
         AddSketchConstraints, AddSketchGeometry, CreateSketch, DimensionUnit, SetSketchConstraint,
-        SketchTarget,
+        SketchRemoval, SketchTarget,
     },
 };
 
@@ -88,6 +88,12 @@ struct ConstraintChange {
     sketch: SketchState,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct SketchRemovalResult {
+    removed_indices: Vec<u32>,
+    sketch: SketchState,
+}
+
 #[tool_router(router = sketcher_tools, vis = "pub(super)")]
 impl CadelaServer {
     #[tool(
@@ -117,7 +123,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Create an empty Sketcher sketch on the named Part Design body's XY, XZ, or YZ plane. Sketch coordinates are local to that plane in millimeters.",
+        description = "Create an empty sketch on a Body origin plane or on a planar face of an earlier feature in that Body. Supply exactly one of plane or support. Sketch coordinates are local to the support in millimeters.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn create_sketch(
@@ -177,5 +183,35 @@ impl CadelaServer {
         Parameters(args): Parameters<SetSketchConstraint>,
     ) -> Result<Json<ConstraintChange>, CallToolResult> {
         tool_result(self.options.model(Command::SetSketchConstraint(args)).await)
+    }
+
+    #[tool(
+        description = "Remove selected zero-based geometry indices from a sketch in one Undo step. Inspect the returned sketch before reusing indices.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn remove_sketch_geometry(
+        &self,
+        Parameters(args): Parameters<SketchRemoval>,
+    ) -> Result<Json<SketchRemovalResult>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::RemoveSketchGeometry(args))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Remove selected zero-based constraint indices from a sketch in one Undo step. Inspect the returned sketch before reusing indices.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn remove_sketch_constraints(
+        &self,
+        Parameters(args): Parameters<SketchRemoval>,
+    ) -> Result<Json<SketchRemovalResult>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::RemoveSketchConstraints(args))
+                .await,
+        )
     }
 }

@@ -49,6 +49,8 @@ from .protocol.sketcher import (
     CreateCircleSketch,
     CreateRectangleSketch,
     CreateSketch,
+    RemoveSketchConstraints,
+    RemoveSketchGeometry,
     SetSketchConstraint,
 )
 from .protocol.viewport import ClearSelection, FitView, SetSelection
@@ -162,6 +164,7 @@ class Bridge:
             "object_view_control": True,
             "interchange": True,
             "sketch_editing": True,
+            "sketch_refinement": True,
         }
         close = False
         try:
@@ -207,6 +210,8 @@ class Bridge:
                 AddSketchGeometry,
                 AddSketchConstraints,
                 SetSketchConstraint,
+                RemoveSketchGeometry,
+                RemoveSketchConstraints,
                 PocketThroughAll,
                 SetProperty,
                 SetObjectPlacement,

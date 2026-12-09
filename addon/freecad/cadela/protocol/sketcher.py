@@ -4,6 +4,7 @@ from typing import Literal, cast
 from .arguments import (
     CommandError,
     dimension,
+    element_name,
     finite_number,
     label,
     nonempty_string,
@@ -66,11 +67,18 @@ Unit = Literal["mm", "deg"]
 
 
 @dataclass(frozen=True)
+class FaceSupport:
+    object_id: str
+    face: str
+
+
+@dataclass(frozen=True)
 class CreateSketch:
     document_id: str
     body_id: str
-    plane: Plane
+    plane: Plane | None
     label: str | None
+    support: FaceSupport | None
 
 
 @dataclass(frozen=True)
@@ -113,16 +121,35 @@ class SetSketchConstraint(SketchTarget):
 
 
 def parse_create_sketch(params: object) -> CreateSketch:
-    args = parameters(params, "document_id", "body_id", "plane", optional=("label",))
-    plane = args["plane"]
-    if plane not in ("xy", "xz", "yz"):
+    args = parameters(
+        params, "document_id", "body_id", optional=("plane", "support", "label")
+    )
+    plane = args.get("plane")
+    support = args.get("support")
+    if (plane is None) == (support is None):
+        raise CommandError(
+            "invalid_arguments", "Supply exactly one of plane or support."
+        )
+    if plane is not None and plane not in ("xy", "xz", "yz"):
         raise CommandError("invalid_arguments", "plane must be xy, xz, or yz.")
+    attachment = None
+    if support is not None:
+        source = parameters(support, "object_id", "face")
+        face = element_name(source["face"])
+        if not face.startswith("Face"):
+            raise CommandError(
+                "invalid_arguments", "Sketch support must be a numbered face."
+            )
+        attachment = FaceSupport(
+            nonempty_string(source["object_id"], "object_id"), face
+        )
     sketch_label = args.get("label")
     return CreateSketch(
         nonempty_string(args["document_id"], "document_id"),
         nonempty_string(args["body_id"], "body_id"),
-        cast(Plane, plane),
+        cast(Plane | None, plane),
         label(sketch_label) if sketch_label is not None else None,
+        attachment,
     )
 
 
@@ -281,4 +308,36 @@ def parse_set_sketch_constraint(params: object) -> SetSketchConstraint:
         nonempty_string(args["name"], "name"),
         finite_number(args["value"], "The constraint value must be finite."),
         cast(Unit, unit),
+    )
+
+
+@dataclass(frozen=True)
+class RemoveSketchGeometry(SketchTarget):
+    indices: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class RemoveSketchConstraints(SketchTarget):
+    indices: tuple[int, ...]
+
+
+def parse_remove_geometry(params: object) -> RemoveSketchGeometry:
+    args = parameters(params, "document_id", "sketch_id", "indices")
+    return RemoveSketchGeometry(
+        *_target(args),
+        tuple(
+            dict.fromkeys(_index(i) for i in _batch(args["indices"], "geometry index"))
+        ),
+    )
+
+
+def parse_remove_constraints(params: object) -> RemoveSketchConstraints:
+    args = parameters(params, "document_id", "sketch_id", "indices")
+    return RemoveSketchConstraints(
+        *_target(args),
+        tuple(
+            dict.fromkeys(
+                _index(i) for i in _batch(args["indices"], "constraint index")
+            )
+        ),
     )

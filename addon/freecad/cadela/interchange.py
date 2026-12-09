@@ -9,22 +9,18 @@ from pathlib import Path
 from shutil import copyfileobj
 from stat import S_ISREG
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, TypedDict
+from typing import TypedDict
 
 from .native import (
     ObjectIdentity,
     object_identity,
     require_document,
     require_object,
-    require_shape,
+    shape_in_document,
     transaction,
 )
 from .protocol import CommandError
 from .protocol import interchange as requests
-
-if TYPE_CHECKING:
-    import FreeCAD as App
-    import Part
 
 _STEP_SUFFIXES = (".step", ".stp")
 _STL_SUFFIXES = (".stl",)
@@ -102,16 +98,6 @@ def import_step(request: requests.ImportStep) -> StepImport:
         }
 
 
-def _export_shape(obj: App.DocumentObject) -> Part.Shape:
-    shape = require_shape(obj).copy()
-    if hasattr(obj, "getGlobalPlacement") and hasattr(obj, "Placement"):
-        # Preserve the shape's own placement while lifting it out of its parent container.
-        shape.Placement = (
-            obj.getGlobalPlacement() * obj.Placement.inverse() * shape.Placement
-        )
-    return shape
-
-
 def _publish(source: Path, destination: Path) -> None:
     if os.name == "nt":
         source.rename(destination)
@@ -168,7 +154,7 @@ def export_step(request: requests.ExportStep) -> ExportedFile:
     obj = require_object(document, request.object_id)
     with _export_file(request.path, _STEP_SUFFIXES) as (staged, destination):
         try:
-            _export_shape(obj).exportStep(str(staged))
+            shape_in_document(obj).exportStep(str(staged))
         except (RuntimeError, ValueError, Part.OCCError) as error:
             raise CommandError(
                 "export_failed", f"FreeCAD could not export STEP: {error}"
@@ -197,7 +183,7 @@ def export_stl(request: requests.ExportStl) -> StlExport:
     with _export_file(request.path, _STL_SUFFIXES) as (staged, destination):
         try:
             mesh = MeshPart.meshFromShape(
-                Shape=_export_shape(obj),
+                Shape=shape_in_document(obj),
                 LinearDeflection=request.linear_deflection_mm,
                 AngularDeflection=radians(request.angular_deflection_deg),
                 Relative=False,

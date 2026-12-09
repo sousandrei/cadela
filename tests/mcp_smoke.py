@@ -569,6 +569,65 @@ def sketch_workflow(client: Client, directory: Path) -> None:
     close_document(client, document)
 
 
+def sketch_refinement_workflow(client: Client, directory: Path) -> None:
+    document = client.call("create_document", label="Face Attachment")["document_id"]
+    body = client.call("create_body", document_id=document)["object_id"]
+    args = {"document_id": document, "body_id": body}
+    profile = client.call("create_rectangle_sketch", **args, width_mm=40, height_mm=24)
+    pad = client.call(
+        "pad_sketch", **args, sketch_id=profile["object_id"], thickness_mm=8
+    )
+    pad_target = {"document_id": document, "object_id": pad["object_id"]}
+    faces = client.call("list_subelements", **pad_target, kind="face", limit=2)
+    assert faces["total"] == 6 and faces["next_offset"] == 2, faces
+    rest = client.call("list_subelements", **pad_target, kind="face", offset=2)
+    top = next(
+        face
+        for face in faces["subelements"] + rest["subelements"]
+        if face["planar"] and face["normal"]["z"] > 0.99
+    )
+    assert math.isclose(top["center_mm"]["z"], 8), top
+    edges = client.call("list_subelements", **pad_target, kind="edge")
+    assert edges["total"] == 12 and edges["subelements"][0]["length_mm"] > 0, edges
+
+    attached = client.call(
+        "create_sketch",
+        **args,
+        support={"object_id": pad["object_id"], "face": top["name"]},
+    )
+    target = {"document_id": document, "sketch_id": attached["object_id"]}
+    client.call(
+        "add_sketch_geometry",
+        **target,
+        geometry=[{"kind": "line", "start": {"x": 1, "y": 1}, "end": {"x": 4, "y": 1}}],
+    )
+    added = client.call(
+        "add_sketch_constraints",
+        **target,
+        constraints=[{"kind": "horizontal", "geometry_index": 0}],
+    )
+    client.call("set_property", **pad_target, property_name="Length", value=11)
+    placed = client.call(
+        "measure_object", document_id=document, object_id=attached["object_id"]
+    )
+    assert math.isclose(placed["bounds_mm"]["minimum"]["z"], 11), placed
+
+    removed = client.call(
+        "remove_sketch_constraints", **target, indices=added["constraint_indices"]
+    )
+    assert removed["sketch"]["constraint_count"] == 0, removed
+    removed = client.call("remove_sketch_geometry", **target, indices=[0])
+    assert removed["sketch"]["geometry_count"] == 0, removed
+    client.call("undo_document", document_id=document)
+    assert client.call("inspect_sketch", **target)["geometry_count"] == 1
+    client.call(
+        "save_document_as",
+        document_id=document,
+        path=str(directory / "Face Attachment.FCStd"),
+    )
+    close_document(client, document)
+
+
 def freecad_workflow(client: Client, directory: Path) -> None:
     opened = client.call("open_session")
     session = opened["session"]
@@ -581,6 +640,7 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         viewport_workflow(client, directory, plate)
         interchange_workflow(client, directory, plate)
         sketch_workflow(client, directory)
+        sketch_refinement_workflow(client, directory)
     except Exception:
         # The disposable profile may still contain dirty documents after a failed assertion.
         with suppress(Exception):

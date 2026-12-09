@@ -42,6 +42,7 @@ Request = (
     | viewport.CaptureView
     | viewport.GetSelection
     | measurement.MeasureObject
+    | measurement.ListSubelements
     | objects.ObjectTarget
     | viewport.SetSelection
     | viewport.ClearSelection
@@ -93,6 +94,9 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     ),
     "fit_view": partial(documents.parse_document_target, target=viewport.FitView),
     "measure_subelement": measurement.parse_measure_subelement,
+    "list_subelements": measurement.parse_list_subelements,
+    "remove_sketch_geometry": sketcher.parse_remove_geometry,
+    "remove_sketch_constraints": sketcher.parse_remove_constraints,
     "import_step": interchange.parse_import_step,
     "export_step": interchange.parse_export_step,
     "export_stl": interchange.parse_export_stl,

@@ -4,7 +4,7 @@ use rmcp::{
     tool, tool_router,
 };
 
-use crate::rpc::{Command, MeasureObject, MeasureSubelement};
+use crate::rpc::{Command, ListSubelements, MeasureObject, MeasureSubelement};
 
 use super::{CadelaServer, output, tool_result};
 
@@ -30,5 +30,16 @@ impl CadelaServer {
         Parameters(args): Parameters<MeasureSubelement>,
     ) -> Result<Json<output::SubelementMeasurement>, CallToolResult> {
         tool_result(self.options.model(Command::MeasureSubelement(args)).await)
+    }
+
+    #[tool(
+        description = "List a page of numbered faces or edges in document coordinates. Faces report area, center, and a normal when planar. Edges report length and center. Use next_offset for the next page.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_subelements(
+        &self,
+        Parameters(args): Parameters<ListSubelements>,
+    ) -> Result<Json<output::SubelementPage>, CallToolResult> {
+        tool_result(self.options.model(Command::ListSubelements(args)).await)
     }
 }

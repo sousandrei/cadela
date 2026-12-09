@@ -11,6 +11,7 @@ from .native import (
     object_identity,
     require_document,
     require_object,
+    require_subelement,
     transaction,
 )
 from .part_design import require_body
@@ -137,8 +138,14 @@ def _plane_sketch(
             "plane_unavailable",
             f"Body {body.Name!r} has no {plane.upper()} origin plane.",
         )
+    return _attached_sketch(body, support, "")
+
+
+def _attached_sketch(
+    body: App.DocumentObject, support: App.DocumentObject, subelement: str
+) -> App.DocumentObject:
     sketch = body.newObject("Sketcher::SketchObject", "Sketch")
-    sketch.AttachmentSupport = [(support, "")]
+    sketch.AttachmentSupport = [(support, subelement)]
     sketch.MapMode = "FlatFace"
     return sketch
 
@@ -384,7 +391,11 @@ def create_sketch(request: requests.CreateSketch) -> SketchState:
     document = require_document(request.document_id)
     body = require_body(document, request.body_id)
     with _editing_transaction(document, "Cadela: Create sketch"):
-        sketch = _plane_sketch(body, request.plane)
+        if request.support is not None:
+            sketch = _face_sketch(document, body, request.support)
+        else:
+            assert request.plane is not None
+            sketch = _plane_sketch(body, request.plane)
         if request.label is not None:
             sketch.Label = request.label
         document.recompute()
@@ -539,3 +550,53 @@ def set_sketch_constraint(request: requests.SetSketchConstraint) -> ConstraintCh
             "changed": True,
             "sketch": _state(document, sketch),
         }
+
+
+def _face_sketch(
+    document: App.Document, body: App.DocumentObject, reference: requests.FaceSupport
+) -> App.DocumentObject:
+    import Part
+
+    support = require_object(document, reference.object_id)
+    members = list(body.Group)
+    if support not in members or not support.isDerivedFrom("PartDesign::Feature"):
+        raise CommandError(
+            "invalid_support", "Use a face on an earlier feature in the same Body."
+        )
+    if body.Tip in members and members.index(support) > members.index(body.Tip):
+        raise CommandError(
+            "invalid_support", "Choose a support at or before the Body's current tip."
+        )
+    face = require_subelement(support, reference.face)
+    if not isinstance(face.Surface, Part.Plane):
+        raise CommandError("invalid_support", "Sketch support must be a planar face.")
+    return _attached_sketch(body, support, reference.face)
+
+
+class SketchRemoval(TypedDict):
+    removed_indices: list[int]
+    sketch: SketchState
+
+
+def remove_entries(
+    request: requests.RemoveSketchGeometry | requests.RemoveSketchConstraints,
+) -> SketchRemoval:
+    document = require_document(request.document_id)
+    sketch = _require_sketch(document, request.sketch_id)
+    geometry = isinstance(request, requests.RemoveSketchGeometry)
+    count = sketch.GeometryCount if geometry else sketch.ConstraintCount
+    label = "geometry" if geometry else "constraints"
+    if any(index >= count for index in request.indices):
+        raise CommandError(
+            "sketch_index_not_found",
+            f"One or more {label} indices are outside the sketch.",
+        )
+    with _editing_transaction(document, f"Cadela: Remove sketch {label}"):
+        indices = sorted(request.indices, reverse=True)
+        for index in indices:
+            if geometry:
+                sketch.delGeometry(index)
+            else:
+                sketch.delConstraint(index)
+        _recompute_edit(document, sketch)
+        return {"removed_indices": sorted(indices), "sketch": _state(document, sketch)}

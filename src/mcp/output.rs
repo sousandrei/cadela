@@ -283,6 +283,32 @@ pub(super) struct Measurement {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SubelementDescription {
+    Face {
+        name: String,
+        center_mm: Point,
+        area_mm2: f64,
+        planar: bool,
+        normal: Option<Point>,
+    },
+    Edge {
+        name: String,
+        center_mm: Point,
+        length_mm: f64,
+    },
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct SubelementPage {
+    document_id: String,
+    object_id: String,
+    total: u32,
+    next_offset: Option<u32>,
+    subelements: Vec<SubelementDescription>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 struct SelectionItem {
     document_id: String,
     object_id: String,

@@ -16,10 +16,37 @@ pub(crate) struct CreateSketch {
     document_id: String,
     #[schemars(length(min = 1))]
     body_id: String,
-    plane: Plane,
+    #[schemars(description = "Body origin plane. Supply exactly one of plane or support.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plane: Option<Plane>,
+    #[schemars(
+        description = "Planar face on an earlier feature in the same Body. Supply exactly one of plane or support."
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) support: Option<FaceSupport>,
     #[schemars(length(min = 1, max = 128))]
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FaceSupport {
+    #[schemars(length(min = 1))]
+    object_id: String,
+    #[schemars(pattern("^Face[1-9][0-9]{0,8}$"))]
+    face: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SketchRemoval {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    sketch_id: String,
+    #[schemars(length(min = 1, max = 16))]
+    indices: Vec<u32>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
