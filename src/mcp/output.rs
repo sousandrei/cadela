@@ -41,6 +41,8 @@ pub(super) struct Capabilities {
     dependency_executables: std::collections::BTreeMap<String, Option<PathBuf>>,
     #[serde(default)]
     static_fem: bool,
+    #[serde(default)]
+    cam_milling: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

@@ -32,6 +32,16 @@ from addon.freecad.cadela.protocol.sketcher import (
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_cam_origin_requires_three_numeric_coordinates(self) -> None:
+        message = (
+            b'{"protocol":1,"command":"create_cam_job","params":'
+            b'{"document_id":"Doc","object_id":"Box","origin_mm":[0,true,12],'
+            b'"stock_side_mm":1,"stock_top_mm":1,"safe_above_stock_mm":3,'
+            b'"clearance_above_stock_mm":5}}'
+        )
+        with self.assertRaisesRegex(CommandError, "Y must be a finite number"):
+            decode_request(message)
+
     def test_fem_run_targets_decode_and_reject_invalid_uuids(self) -> None:
         prefix = (
             b'{"protocol":1,"command":"read_fem_results","params":'

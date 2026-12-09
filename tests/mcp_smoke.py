@@ -2,6 +2,7 @@ import argparse
 import json
 import math
 import os
+import re
 import subprocess
 from collections import Counter
 from contextlib import suppress
@@ -1269,7 +1270,7 @@ def rotational_workflow(client: Client, directory: Path) -> None:
 
 
 def clamp_jaw_workflow(
-    client: Client, directory: Path, *, analyze: bool = False
+    client: Client, directory: Path, *, analyze: bool = False, machine: bool = False
 ) -> None:
     document = client.call("create_document", label="Guided Clamp Jaw")["document_id"]
     doc = {"document_id": document}
@@ -1416,7 +1417,25 @@ def clamp_jaw_workflow(
             ],
         )
         fem_run = start_fem_run(client, doc, setup["analysis_id"])
+    cam_job = clamp_cam_workflow(client, directory, doc, mirror) if machine else None
     client.call("set_named_parameter", **doc, alias="JawWidth", value=46, unit="mm")
+    if cam_job is not None:
+        assert client.call("inspect_cam_job", **cam_job)["stale"]
+        response = client.request(
+            "tools/call",
+            {
+                "name": "postprocess_cam_job",
+                "arguments": {
+                    **cam_job,
+                    "postprocessor": "linuxcnc",
+                    "units": "mm",
+                    "path": str(directory / "Stale Clamp.ngc"),
+                },
+            },
+        )
+        assert response["isError"] and not (directory / "Stale Clamp.ngc").exists(), (
+            response
+        )
     if fem_run is not None:
         assert client.call("inspect_fem_run", **doc, run_id=fem_run["run_id"])["stale"]
     client.call("set_named_parameter", **doc, alias="FirstHole", value=10, unit="mm")
@@ -1436,6 +1455,177 @@ def clamp_jaw_workflow(
     reopened = client.call("open_document", path=path)["document_id"]
     assert client.call("recompute_document", document_id=reopened)["failure_count"] == 0
     close_document(client, reopened)
+
+
+def clamp_cam_workflow(
+    client: Client, directory: Path, doc: dict[str, str], object_id: str
+) -> dict[str, str]:
+    faces = client.call("list_subelements", **doc, object_id=object_id, kind="face")[
+        "subelements"
+    ]
+    top = max(
+        (face for face in faces if face["normal"] and face["normal"]["z"] > 0.99),
+        key=lambda face: face["center_mm"]["z"],
+    )
+    pockets = [
+        face
+        for face in faces
+        if face["normal"]
+        and face["normal"]["z"] > 0.99
+        and math.isclose(face["center_mm"]["z"], 9, abs_tol=0.01)
+    ]
+    drills = [
+        face
+        for face in faces
+        if not face["planar"]
+        and face["axis"]
+        and abs(face["axis"]["z"]) > 0.99
+        and math.isclose(face["center_mm"]["z"], 4.5, abs_tol=0.01)
+    ]
+    assert len(pockets) == len(drills) == 2, faces
+    origin = [2, 3, 12]
+    rotation = 10
+    job = client.call(
+        "create_cam_job",
+        **doc,
+        object_id=object_id,
+        origin_mm=origin,
+        rotation_deg=rotation,
+        stock_side_mm=1,
+        stock_top_mm=1,
+        safe_above_stock_mm=3,
+        clearance_above_stock_mm=5,
+    )
+    target = {**doc, "job_id": job["job_id"]}
+    assert job["origin_mm"] == origin and job["rotation_deg"] == rotation, job
+    stock = job["stock_bounds_mm"]
+    assert math.isclose(stock["minimum"][2], -12) and math.isclose(
+        stock["maximum"][2], 1
+    ), stock
+    theta = math.radians(rotation)
+    assert math.isclose(
+        stock["maximum"][0] - stock["minimum"][0],
+        40 * math.cos(theta) + 24 * math.sin(theta) + 2,
+    ), stock
+
+    def tool(kind: str, number: int, diameter: float) -> str:
+        report = client.call(
+            "add_cam_tool",
+            **target,
+            kind=kind,
+            tool_number=number,
+            diameter_mm=diameter,
+            cut_length_mm=15,
+            length_mm=45,
+            feed_mm_min=200,
+            plunge_mm_min=80,
+            rapid_mm_min=1000,
+            spindle_rpm=4000,
+        )
+        assert report["feed_mm_min"] == 200 and report["plunge_mm_min"] == 80, report
+        return report["tool_id"]
+
+    mill, drill = tool("end_mill", 1, 1.5), tool("drill", 2, 4)
+    operations: dict[str, str] = {}
+    for kind, cutter, geometry, start, finish, step in (
+        ("face", mill, [], 1, 0, 1),
+        ("pocket", mill, pockets, 0, -3, 1),
+        ("drill", drill, drills, 0, -12, None),
+        ("profile", mill, [top], 0, -12, 2),
+    ):
+        settings = {"step_down_mm": step} if step is not None else {}
+        op = client.call(
+            "set_cam_operation",
+            **target,
+            tool_id=cutter,
+            kind=kind,
+            faces=[face["name"] for face in geometry],
+            start_z_mm=start,
+            final_z_mm=finish,
+            **settings,
+        )
+        operations[kind] = op["operation_id"]
+    order = [operations[kind] for kind in ("face", "drill", "pocket", "profile")]
+    client.call("order_cam_operations", **target, operation_ids=order)
+    current = client.call("generate_cam_paths", **target)
+    assert (
+        not current["stale"]
+        and [op["operation_id"] for op in current["operations"]] == order
+    ), current
+    for operation in current["operations"]:
+        preview = client.call(
+            "inspect_cam_path", **target, operation_id=operation["operation_id"]
+        )
+        assert (
+            preview["total"] > 4
+            and preview["bounds_mm"]
+            and not preview["operation"]["stale"]
+        ), preview
+        assert preview["moves"][0]["coordinates_mm"]["Z"] == 6, preview
+        assert preview["bounds_mm"]["minimum"][2] <= operation["final_z_mm"] + 1e-4, (
+            preview
+        )
+        if operation["kind"] == "drill":
+            assert all(
+                math.isclose(move["feed_mm_min"], 80)
+                for move in preview["moves"]
+                if move["code"] == "G81"
+            ), preview
+            holes = [
+                move["coordinates_mm"]
+                for move in preview["moves"]
+                if move["code"] == "G81"
+            ]
+            expected = []
+            for face in drills:
+                x = face["center_mm"]["x"] - origin[0]
+                y = face["center_mm"]["y"] - origin[1]
+                expected.append(
+                    (
+                        x * math.cos(theta) + y * math.sin(theta),
+                        -x * math.sin(theta) + y * math.cos(theta),
+                    )
+                )
+            assert len(holes) == 2 and all(hole["R"] == 4 for hole in holes), holes
+            for hole, (x, y) in zip(
+                sorted(holes, key=lambda hole: hole["X"]), sorted(expected), strict=True
+            ):
+                assert math.dist((hole["X"], hole["Y"]), (x, y)) < 0.001, holes
+
+    for units, code, name in (("mm", "G21", "Metric"), ("inch", "G20", "Imperial")):
+        path = directory / f"Clamp {name}.ngc"
+        program = client.call(
+            "postprocess_cam_job",
+            **target,
+            postprocessor="linuxcnc",
+            units=units,
+            path=str(path),
+        )
+        gcode = path.read_text(encoding="utf-8")
+        lines = gcode.splitlines()
+        moves = [line for line in lines if not line.startswith("(")]
+        assert code in moves and any("M6 T2" in line for line in moves), gcode[:1000]
+        assert (
+            program["size_bytes"] == path.stat().st_size
+            and program["operation_count"] == 4
+        )
+        operation_order = [
+            next(
+                index
+                for index, line in enumerate(lines)
+                if re.fullmatch(rf"\({kind}\d*\)", line)
+            )
+            for kind in ("Face", "Drill", "Pocket", "Profile")
+        ]
+        assert operation_order == sorted(operation_order), gcode[:1000]
+        if units == "mm":
+            assert any(re.search(r"\bF200(?:\.0+)?\b", line) for line in moves), gcode[
+                :1000
+            ]
+    print(
+        "CAM: four clamp operations, rotated G54 setup, drill positions, safe moves, and both post units verified."
+    )
+    return target
 
 
 FEM_STEEL = {
@@ -2824,7 +3014,9 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         )
         if run_fem:
             fem_workflow(client, directory)
-        clamp_jaw_workflow(client, directory, analyze=run_fem)
+        clamp_jaw_workflow(
+            client, directory, analyze=run_fem, machine=capabilities["cam_milling"]
+        )
         standalone_part_workflow(client, directory)
         native_assembly_workflow(client, directory)
         advanced_design_workflow(client, directory)

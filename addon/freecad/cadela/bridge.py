@@ -17,6 +17,7 @@ except ImportError:
     from PySide2.QtCore import QCoreApplication, QTimer
     from PySide2.QtNetwork import QLocalServer, QLocalSocket
 
+from . import cam as cam_runtime
 from . import document_files, model
 from . import fem as fem_runtime
 from .protocol import (
@@ -28,6 +29,7 @@ from .protocol import (
     advanced_design,
     assembly,
     assembly_workflows,
+    cam,
     decode_request,
     fem,
     material,
@@ -101,6 +103,7 @@ class Bridge:
         self.executing = False
         self.native_assembly = find_spec("Assembly") is not None
         self.fem_static = fem_runtime.available()
+        self.cam_milling = cam_runtime.available()
 
     def start(self) -> None:
         if os.name == "nt":
@@ -227,6 +230,7 @@ class Bridge:
             "spreadsheet_exchange": True,
             "material_cards": find_spec("Materials") is not None,
             "fem_static": self.fem_static,
+            "cam_milling": self.cam_milling,
             "techdraw_pages": find_spec("TechDraw") is not None
             and find_spec("TechDrawGui") is not None,
         }
@@ -272,6 +276,12 @@ class Bridge:
                 fem.CreateFemAnalysis,
                 fem.StartFemAnalysis,
                 fem.ExportFemResults,
+                cam.CreateCamJob,
+                cam.AddCamTool,
+                cam.SetCamOperation,
+                cam.OrderCamOperations,
+                cam.GenerateCamPaths,
+                cam.PostprocessCamJob,
                 techdraw.Mutation,
                 mechanical.Request,
                 assembly.Mutation,

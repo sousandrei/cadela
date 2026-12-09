@@ -1,5 +1,6 @@
 mod assembly;
 mod assembly_workflows;
+mod cam;
 mod components;
 mod documents;
 mod fem;
@@ -39,6 +40,7 @@ impl CadelaServer {
             + Self::component_tools()
             + Self::assembly_tools()
             + Self::assembly_workflow_tools()
+            + Self::cam_tools()
             + Self::interchange_tools()
             + Self::material_tools()
             + Self::fem_tools()

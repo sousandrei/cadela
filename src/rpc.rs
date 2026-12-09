@@ -1,6 +1,7 @@
 pub(crate) mod advanced_design;
 pub(crate) mod assembly;
 pub(crate) mod assembly_workflows;
+pub(crate) mod cam;
 pub(crate) mod components;
 pub(crate) mod fem;
 pub(crate) mod material;
@@ -34,6 +35,14 @@ const MAX_CAPTURE_REPLY: u64 = 1536 * 1024;
 #[derive(Serialize)]
 #[serde(tag = "command", content = "params", rename_all = "snake_case")]
 pub(crate) enum Command {
+    CreateCamJob(cam::CreateCamJob),
+    InspectCamJob(cam::CamJobTarget),
+    AddCamTool(cam::AddCamTool),
+    SetCamOperation(cam::SetCamOperation),
+    OrderCamOperations(cam::OrderCamOperations),
+    GenerateCamPaths(cam::CamJobTarget),
+    InspectCamPath(cam::InspectCamPath),
+    PostprocessCamJob(cam::PostprocessCamJob),
     CreateFemAnalysis(fem::CreateFemAnalysis),
     StartFemAnalysis(fem::StartFemAnalysis),
     InspectFemRun(fem::FemRunTarget),
@@ -733,6 +742,8 @@ pub(crate) struct Session {
     techdraw_pages: bool,
     #[serde(default)]
     fem_static: bool,
+    #[serde(default)]
+    cam_milling: bool,
 }
 
 #[derive(Deserialize)]
@@ -855,6 +866,12 @@ impl Connection {
             ensure!(
                 self.session.interchange,
                 "The running Cadela add-on does not support STEP or STL interchange. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if cam::applies(&command) {
+            ensure!(
+                self.session.cam_milling,
+                "The running FreeCAD add-on does not support milling jobs. Check the CAM workbench and add-on installation."
             );
         }
         if fem::is_fem(&command) {
@@ -1198,6 +1215,12 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::MaterializeAssemblyExplodedView(_)
         | Command::ExportAssemblyBom(_)
         | Command::CreateFemAnalysis(_)
+        | Command::CreateCamJob(_)
+        | Command::AddCamTool(_)
+        | Command::SetCamOperation(_)
+        | Command::OrderCamOperations(_)
+        | Command::GenerateCamPaths(_)
+        | Command::PostprocessCamJob(_)
         | Command::StartFemAnalysis(_)
         | Command::ExportFemResults(_)
         | Command::CreateDrawingPage(_)

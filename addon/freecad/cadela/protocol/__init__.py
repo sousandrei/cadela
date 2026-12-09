@@ -6,6 +6,7 @@ from functools import partial
 from . import advanced_design as advanced_design
 from . import assembly as assembly
 from . import assembly_workflows as assembly_workflows
+from . import cam as cam
 from . import components as components
 from . import documents as documents
 from . import fem as fem
@@ -43,6 +44,7 @@ Request = (
     | spreadsheet.Request
     | material.Request
     | fem.Request
+    | cam.Request
     | techdraw.Request
     | mechanical.Request
     | part.Request
@@ -104,6 +106,7 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     **spreadsheet.PARSERS,
     **material.PARSERS,
     **fem.PARSERS,
+    **cam.PARSERS,
     **techdraw.PARSERS,
     **part.PARSERS,
     **mechanical.PARSERS,

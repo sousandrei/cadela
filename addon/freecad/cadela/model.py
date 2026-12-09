@@ -9,6 +9,7 @@ from . import (
     advanced_design,
     assembly,
     assembly_workflows,
+    cam,
     components,
     document_files,
     fem,
@@ -29,6 +30,7 @@ from .protocol import Command, Request, documents, viewport
 from .protocol import advanced_design as advanced_requests
 from .protocol import assembly as assembly_requests
 from .protocol import assembly_workflows as workflow_requests
+from .protocol import cam as cam_requests
 from .protocol import components as component_requests
 from .protocol import fem as fem_requests
 from .protocol import interchange as interchange_requests
@@ -48,6 +50,7 @@ class Capabilities(TypedDict):
     available_modules: list[str]
     dependency_executables: dict[str, str | None]
     static_fem: bool
+    cam_milling: bool
 
 
 def _capabilities() -> Capabilities:
@@ -74,6 +77,7 @@ def _capabilities() -> Capabilities:
             or which("ElmerSolver"),
         },
         "static_fem": fem.available(),
+        "cam_milling": cam.available(),
     }
 
 
@@ -144,6 +148,11 @@ Result = (
     | fem.Run
     | fem.Results
     | fem.ResultsFile
+    | cam.Job
+    | cam.Tool
+    | cam.Operation
+    | cam.PathPage
+    | cam.Program
     | techdraw.DrawingPage
     | techdraw.DrawingView
     | techdraw.DrawingEdges
@@ -152,6 +161,22 @@ Result = (
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, cam_requests.CreateCamJob):
+        return cam.create_job(request)
+    if isinstance(request, cam_requests.InspectCamJob):
+        return cam.inspect_job(request)
+    if isinstance(request, cam_requests.AddCamTool):
+        return cam.add_tool(request)
+    if isinstance(request, cam_requests.SetCamOperation):
+        return cam.set_operation(request)
+    if isinstance(request, cam_requests.OrderCamOperations):
+        return cam.order_operations(request)
+    if isinstance(request, cam_requests.GenerateCamPaths):
+        return cam.generate_paths(request)
+    if isinstance(request, cam_requests.InspectCamPath):
+        return cam.inspect_path(request)
+    if isinstance(request, cam_requests.PostprocessCamJob):
+        return cam.postprocess(request)
     if isinstance(request, fem_requests.CreateFemAnalysis):
         return fem.create_analysis(request)
     if isinstance(request, fem_requests.StartFemAnalysis):
