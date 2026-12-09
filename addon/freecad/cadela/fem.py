@@ -1,0 +1,735 @@
+from __future__ import annotations
+
+import csv
+import re
+import subprocess
+from dataclasses import dataclass, field
+from hashlib import sha256
+from importlib.util import find_spec
+from math import hypot, isfinite
+from pathlib import Path
+from shutil import which
+from tempfile import TemporaryDirectory
+from time import monotonic
+from typing import Any, Literal, TypedDict
+from uuid import uuid4
+
+import FreeCAD as App
+
+from . import document_files
+from .interchange import _export_file
+from .native import (
+    private_documents,
+    require_document,
+    require_object,
+    require_shape,
+    require_subelement,
+    undoable_transaction,
+)
+from .protocol import CommandError, fem
+
+State = Literal["running", "completed", "failed", "canceled"]
+Phase = Literal["meshing", "solving"]
+Vector = tuple[float, float, float]
+MAX_NODES = 150_000
+MAX_RETAINED_RUNS = 4
+PHASE_TIMEOUT_SECONDS = 600
+
+
+class Analysis(TypedDict):
+    document_id: str
+    analysis_id: str
+    mesh_id: str
+    solver_id: str
+
+
+class MeshSummary(TypedDict):
+    nodes: int
+    volume_elements: int
+    min_tetra_mean_ratio: float
+
+
+class Reaction(TypedDict):
+    node_set: str
+    force_n: Vector
+
+
+class Summary(TypedDict):
+    max_displacement_mm: float
+    max_von_mises_mpa: float
+    reactions: list[Reaction]
+
+
+class Run(TypedDict):
+    document_id: str
+    analysis_id: str
+    run_id: str
+    input_revision: str
+    max_element_size_mm: float
+    state: State
+    phase: Phase
+    stale: bool
+    gmsh_version: str
+    calculix_version: str
+    mesh: MeshSummary | None
+    result: Summary | None
+    diagnostic: str | None
+    log_tail: str
+
+
+class Node(TypedDict):
+    node_id: int
+    position_mm: Vector
+    displacement_mm: Vector
+    von_mises_mpa: float
+
+
+class Results(TypedDict):
+    stale: bool
+    total: int
+    next_offset: int | None
+    nodes: list[Node]
+
+
+class ResultsFile(TypedDict):
+    path: str
+    size_bytes: int
+    stale: bool
+
+
+@dataclass
+class Setup:
+    analysis: App.DocumentObject
+    mesh: App.DocumentObject
+    solver: App.DocumentObject
+    source: App.DocumentObject
+
+
+@dataclass
+class Job:
+    run_id: str
+    document: App.Document
+    document_id: str
+    analysis_id: str
+    analysis_token: str
+    revision: str
+    max_element_size_mm: float
+    snapshot_id: str
+    directory: TemporaryDirectory[str]
+    mesh_driver: Any
+    ccx: str
+    gmsh_version: str
+    calculix_version: str
+    state: State = "running"
+    phase: Phase = "meshing"
+    process: subprocess.Popen[bytes] | None = None
+    log_path: Path | None = None
+    started: float = 0.0
+    deck: Path | None = None
+    mesh: MeshSummary | None = None
+    summary: Summary | None = None
+    diagnostic: str | None = None
+    log_tail: str = ""
+    nodes: list[Node] = field(default_factory=list)
+
+
+_jobs: dict[str, Job] = {}
+
+
+def available() -> bool:
+    return find_spec("Fem") is not None and find_spec("ObjectsFem") is not None
+
+
+def _validate_solid(obj: App.DocumentObject) -> None:
+    shape = require_shape(obj)
+    if len(shape.Solids) != 1 or not shape.isValid():
+        raise CommandError("invalid_fem_geometry", "Choose one valid, closed solid.")
+
+
+def _boundary_member(
+    document: App.Document,
+    source: App.DocumentObject,
+    args: fem.Boundary,
+    factories: Any,
+) -> App.DocumentObject:
+    require_subelement(source, args.face)
+    if isinstance(args, fem.Displacement):
+        member = factories.makeConstraintDisplacement(document)
+        for axis, value in zip("xyz", (args.x_mm, args.y_mm, args.z_mm), strict=True):
+            setattr(member, f"{axis}Free", value is None)
+            if value is not None:
+                setattr(member, f"{axis}Displacement", f"{value} mm")
+    elif isinstance(args, fem.Force):
+        import Part
+
+        direction = require_subelement(source, args.direction_element)
+        if not (
+            isinstance(getattr(direction, "Surface", None), Part.Plane)
+            or isinstance(getattr(direction, "Curve", None), Part.Line)
+        ):
+            raise CommandError(
+                "invalid_fem_direction",
+                "Choose a planar face or straight edge for force direction.",
+            )
+        member = factories.makeConstraintForce(document)
+        member.References = [(source, (args.face,))]
+        member.Direction = (source, [args.direction_element])
+        member.Reversed = args.reversed
+        member.Force = f"{args.force_n} N"
+        return member
+    elif isinstance(args, fem.Pressure):
+        member = factories.makeConstraintPressure(document)
+        member.Pressure = f"{args.pressure_mpa} MPa"
+        member.Reversed = args.reversed
+    else:
+        member = factories.makeConstraintFixed(document)
+    member.References = [(source, (args.face,))]
+    return member
+
+
+def create_analysis(args: fem.CreateFemAnalysis) -> Analysis:
+    import ObjectsFem
+
+    document = require_document(args.document_id)
+    source = require_object(document, args.object_id)
+    document_files._ensure_idle(document)
+    _validate_solid(source)
+    with undoable_transaction(document, "Create static FEM analysis"):
+        analysis = ObjectsFem.makeAnalysis(document, "StaticAnalysis")
+        analysis.addProperty("App::PropertyString", "CadelaFemId", "Cadela")
+        analysis.CadelaFemId = str(uuid4())
+        analysis.setEditorMode("CadelaFemId", 1)
+        solver = ObjectsFem.makeSolverCalculiXCcxTools(document)
+        solver.AnalysisType = "static"
+        solver.GeometricalNonlinearity = False
+        solver.MaterialNonlinearity = False
+        solver.SplitInputWriter = False
+        mesh = ObjectsFem.makeMeshGmsh(document)
+        mesh.Shape = source
+        mesh.ElementDimension = "3D"
+        mesh.ElementOrder = "2nd"
+        mesh.SecondOrderLinear = False
+        mesh.CharacteristicLengthMax = f"{args.max_element_size_mm} mm"
+        material = ObjectsFem.makeMaterialSolid(document)
+        material.Material = {
+            "Name": args.material.name,
+            "Density": f"{args.material.density_kg_m3} kg/m^3",
+            "YoungsModulus": f"{args.material.youngs_modulus_mpa} MPa",
+            "PoissonRatio": str(args.material.poisson_ratio),
+        }
+        for member in (solver, mesh, material):
+            analysis.addObject(member)
+        for boundary in args.boundaries:
+            analysis.addObject(_boundary_member(document, source, boundary, ObjectsFem))
+        document.recompute()
+    return {
+        "document_id": document.Name,
+        "analysis_id": analysis.Name,
+        "mesh_id": mesh.Name,
+        "solver_id": solver.Name,
+    }
+
+
+def _setup(analysis: App.DocumentObject) -> Setup:
+    if analysis.TypeId not in (
+        "Fem::FemAnalysis",
+        "Fem::FemAnalysisPython",
+    ) or not getattr(analysis, "CadelaFemId", ""):
+        raise CommandError(
+            "invalid_fem_analysis", "Choose an analysis created by create_fem_analysis."
+        )
+    group = analysis.Group
+    meshes = [
+        obj
+        for obj in group
+        if getattr(getattr(obj, "Proxy", None), "Type", "") == "Fem::FemMeshGmsh"
+    ]
+    solvers = [
+        obj
+        for obj in group
+        if getattr(getattr(obj, "Proxy", None), "Type", "") == "Fem::SolverCcxTools"
+    ]
+    if len(meshes) != 1 or len(solvers) != 1 or meshes[0].Shape is None:
+        raise CommandError(
+            "invalid_fem_analysis", "Keep one native Gmsh mesh and one CalculiX solver."
+        )
+    mesh, solver = meshes[0], solvers[0]
+    if (
+        solver.AnalysisType != "static"
+        or solver.GeometricalNonlinearity
+        or solver.MaterialNonlinearity
+    ):
+        raise CommandError(
+            "invalid_fem_analysis", "Use linear static settings for this analysis."
+        )
+    return Setup(analysis, mesh, solver, mesh.Shape)
+
+
+def _revision(setup: Setup) -> str:
+    signature = sha256(require_shape(setup.source).exportBrepToString().encode())
+    signature.update(setup.source.Name.encode())
+    for obj in sorted(setup.analysis.Group, key=lambda member: member.Name):
+        signature.update(repr((obj.Name, obj.TypeId)).encode())
+        for name in sorted(obj.PropertiesList):
+            if name in {
+                "FemMesh",
+                "Label",
+                "Label2",
+                "Normals",
+                "Points",
+                "Proxy",
+                "Results",
+                "Tool",
+                "Visibility",
+                "WorkingDir",
+                "WorkingDirectory",
+                "_ElementMapVersion",
+            }:
+                continue
+            signature.update(repr((name, getattr(obj, name))).encode())
+    return signature.hexdigest()
+
+
+def dependency_path(module: str, name: str) -> str | None:
+    configured: str = App.ParamGet(
+        f"User parameter:BaseApp/Preferences/Mod/Fem/{module}"
+    ).GetString(f"{name}BinaryPath", "")
+    return (
+        which(configured)
+        if configured
+        else which(name, path=str(Path(App.getHomePath()) / "bin")) or which(name)
+    )
+
+
+def _binary(module: str, name: str) -> str:
+    binary = dependency_path(module, name)
+    if binary is None:
+        raise CommandError(
+            "fem_dependency_unavailable",
+            f"Install {module} or select its executable in FreeCAD FEM preferences.",
+        )
+    return binary
+
+
+def _version(binary: str, flag: str, product: str) -> str:
+    try:
+        version = subprocess.run(
+            [binary, flag],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=5,
+            check=False,
+            text=True,
+            errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise CommandError(
+            "fem_dependency_unavailable", f"Could not run {product}: {error}"
+        ) from error
+    match = re.search(r"\b(\d+\.\d+(?:\.\d+)?)\b", version.stdout)
+    if (
+        match is None
+        or (product == "Gmsh" and version.returncode != 0)
+        or (
+            product == "CalculiX"
+            and not any(
+                text in version.stdout for text in ("CalculiX", "This is Version")
+            )
+        )
+    ):
+        raise CommandError(
+            "fem_dependency_unavailable", f"Could not verify the {product} version."
+        )
+    return match[1]
+
+
+def _launch(job: Job, binary: str, arguments: list[str]) -> None:
+    work = Path(job.directory.name)
+    job.log_path = work / f"{job.phase}.log"
+    with job.log_path.open("wb") as stream:
+        job.process = subprocess.Popen(
+            [binary, *arguments],
+            cwd=work,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    job.started = monotonic()
+
+
+def start_analysis(args: fem.StartFemAnalysis) -> Run:
+    from femmesh.gmshtools import GmshTools
+
+    document = require_document(args.document_id)
+    document_files._ensure_idle(document)
+    setup = _setup(require_object(document, args.analysis_id))
+    _validate_solid(setup.source)
+    if any(job.state == "running" for job in _jobs.values()):
+        raise CommandError(
+            "fem_busy", "Wait for the current FEM run or cancel it first."
+        )
+    gmsh, ccx = _binary("Gmsh", "gmsh"), _binary("Ccx", "ccx")
+    gmsh_version = _version(gmsh, "--version", "Gmsh")
+    ccx_version = _version(ccx, "-v", "CalculiX")
+    revision = _revision(setup)
+    run_id = str(uuid4())
+    work = TemporaryDirectory(prefix="cadela-fem-")
+    previous = App.ActiveDocument
+    snapshot_id = None
+    try:
+        snapshot = App.newDocument(
+            f"CadelaFem{run_id.replace('-', '')}", hidden=True, temp=True
+        )
+        snapshot_id = snapshot.Name
+        private_documents.add(snapshot_id)
+        cloned = _setup(snapshot.copyObject(setup.analysis, True))
+        if cloned.source.Document != snapshot:
+            raise CommandError(
+                "invalid_fem_geometry",
+                "The FEM source could not be copied into the snapshot.",
+            )
+        cloned.mesh.WorkingDirectory = work.name
+        cloned.solver.SplitInputWriter = False
+        if args.max_element_size_mm is not None:
+            cloned.mesh.CharacteristicLengthMax = f"{args.max_element_size_mm} mm"
+        snapshot.recompute()
+        driver = GmshTools(cloned.mesh)
+        driver.load_properties()
+        driver.update_mesh_data()
+        driver.get_tmp_file_paths()
+        driver.write_gmsh_input_files()
+        element_size = cloned.mesh.getPropertyByName("CharacteristicLengthMax")
+        job = Job(
+            run_id,
+            document,
+            document.Name,
+            setup.analysis.Name,
+            setup.analysis.CadelaFemId,
+            revision,
+            element_size.Value,
+            snapshot_id,
+            work,
+            driver,
+            ccx,
+            gmsh_version,
+            ccx_version,
+        )
+        _launch(job, gmsh, ["-v", "3", "-", driver.model_file])
+    except Exception:
+        try:
+            if snapshot_id is not None:
+                _close_snapshot(snapshot_id)
+        finally:
+            work.cleanup()
+        raise
+    finally:
+        if previous is not None:
+            App.setActiveDocument(previous.Name)
+    _jobs[run_id] = job
+    while len(_jobs) > MAX_RETAINED_RUNS:
+        del _jobs[next(iter(_jobs))]
+    return _report(job)
+
+
+def _mesh_summary(mesh: Any) -> MeshSummary:
+    nodes, volumes = mesh.NodeCount, mesh.VolumeCount
+    if not 0 < nodes <= MAX_NODES or not volumes or volumes != mesh.TetraCount:
+        raise RuntimeError(
+            f"Expected a tetrahedral mesh with 1 to {MAX_NODES} nodes; "
+            f"got {nodes} nodes and {volumes} volume elements."
+        )
+    positions = mesh.Nodes
+    minimum = 1.0
+    for element in mesh.Volumes:
+        a, b, c, d = (positions[node] for node in mesh.getElementNodes(element)[:4])
+        ab, ac, ad, bc, bd, cd = b - a, c - a, d - a, c - b, d - b, d - c
+        volume_times_six = abs(ab.dot(ac.cross(ad)))
+        edge_squares = sum(edge.dot(edge) for edge in (ab, ac, ad, bc, bd, cd))
+        if (
+            volume_times_six <= 0
+            or not isfinite(volume_times_six)
+            or not isfinite(edge_squares)
+            or edge_squares <= 0
+        ):
+            raise RuntimeError(
+                f"Gmsh produced a degenerate tetrahedron at element {element}."
+            )
+        # Tetrahedral mean ratio from the four corner nodes, with 1 for a regular tetrahedron.
+        ratio = 12 * (volume_times_six / 2) ** (2 / 3) / edge_squares
+        minimum = min(minimum, ratio)
+    return {
+        "nodes": nodes,
+        "volume_elements": volumes,
+        "min_tetra_mean_ratio": minimum,
+    }
+
+
+def _start_solver(job: Job) -> None:
+    from femtools.ccxtools import FemToolsCcx
+
+    driver = job.mesh_driver
+    driver.update_properties()
+    snapshot = App.getDocument(job.snapshot_id)
+    snapshot.recompute()
+    job.mesh = _mesh_summary(driver.obj.FemMesh)
+    analysis = snapshot.getObject(job.analysis_id)
+    setup = _setup(analysis)
+    solver = FemToolsCcx(analysis, setup.solver)
+    solver.setup_working_dir(job.directory.name)
+    solver.update_objects()
+    if diagnostic := solver.check_prerequisites():
+        raise RuntimeError(diagnostic)
+    solver.write_inp_file()
+    deck = Path(solver.inp_file_name)
+    if not deck.is_file() or deck.stat().st_size == 0:
+        raise RuntimeError("FreeCAD did not produce a CalculiX input deck.")
+    job.deck = deck
+    job.phase = "solving"
+    _launch(job, job.ccx, ["-i", deck.stem])
+
+
+def _vector(value: Any) -> Vector:
+    return (value.x, value.y, value.z)
+
+
+def _reactions(path: Path) -> list[Reaction]:
+    if not path.is_file():
+        return []
+    reactions: dict[str, Vector] = {}
+    pending = None
+    with path.open(encoding="ascii", errors="replace") as stream:
+        for line in stream:
+            if match := re.search(
+                r"total force \(fx,fy,fz\) for set (\S+) and time", line
+            ):
+                pending = match[1]
+            elif pending is not None and line.strip():
+                values = line.split()
+                if len(values) == 3:
+                    x, y, z = (float(value) for value in values)
+                    if all(isfinite(value) for value in (x, y, z)):
+                        reactions[pending] = (x, y, z)
+                pending = None
+    return [{"node_set": name, "force_n": vector} for name, vector in reactions.items()]
+
+
+def _read_solution(job: Job) -> None:
+    from feminout.importCcxFrdResults import read_frd_result
+    from femresult.resulttools import calculate_von_mises
+
+    deck = job.deck
+    if (
+        deck is None
+        or not deck.with_suffix(".frd").is_file()
+        or "Job finished" not in job.log_tail
+        or "*ERROR" in job.log_tail
+    ):
+        raise RuntimeError(
+            "CalculiX did not complete successfully. See the solver log."
+        )
+    parsed = read_frd_result(str(deck.with_suffix(".frd")))
+    positions = parsed["Nodes"]
+    if not parsed["Results"] or not 0 < len(positions) <= MAX_NODES:
+        raise RuntimeError("CalculiX did not produce a usable nodal result.")
+    result = parsed["Results"][-1]
+    displacements = result.get("disp", {})
+    stresses = result.get("stress", {})
+    if positions.keys() != displacements.keys() or positions.keys() != stresses.keys():
+        raise RuntimeError(
+            "CalculiX returned incomplete nodal displacements or stresses."
+        )
+    job.nodes = [
+        {
+            "node_id": node,
+            "position_mm": _vector(positions[node]),
+            "displacement_mm": _vector(displacements[node]),
+            "von_mises_mpa": float(calculate_von_mises(stresses[node])),
+        }
+        for node in sorted(positions)
+    ]
+    if not job.nodes or any(
+        not all(
+            isfinite(value)
+            for value in (*node["displacement_mm"], node["von_mises_mpa"])
+        )
+        for node in job.nodes
+    ):
+        raise RuntimeError(
+            "CalculiX did not produce finite displacement and stress results."
+        )
+    job.summary = {
+        "max_displacement_mm": max(
+            hypot(*node["displacement_mm"]) for node in job.nodes
+        ),
+        "max_von_mises_mpa": max(node["von_mises_mpa"] for node in job.nodes),
+        "reactions": _reactions(deck.with_suffix(".dat")),
+    }
+
+
+def _tail(path: Path | None) -> str:
+    if path is None or not path.is_file():
+        return ""
+    with path.open("rb") as stream:
+        stream.seek(max(0, path.stat().st_size - 4096))
+        return stream.read(4096).decode("utf-8", errors="replace")
+
+
+def _close_snapshot(name: str) -> None:
+    try:
+        if name in App.listDocuments():
+            App.closeDocument(name)
+    finally:
+        private_documents.discard(name)
+
+
+def _finish(job: Job, state: State) -> None:
+    if job.process is not None and job.process.poll() is None:
+        job.process.kill()
+        job.process.wait(timeout=5)
+    job.log_tail = _tail(job.log_path)
+    job.state = state
+    job.mesh_driver = None
+    try:
+        _close_snapshot(job.snapshot_id)
+    finally:
+        job.directory.cleanup()
+
+
+def advance_runs() -> None:
+    for job in _jobs.values():
+        if job.state != "running" or job.process is None:
+            continue
+        try:
+            if App.listDocuments().get(job.document_id) != job.document:
+                _finish(job, "canceled")
+                continue
+            code = job.process.poll()
+            if code is None:
+                if monotonic() - job.started > PHASE_TIMEOUT_SECONDS:
+                    raise RuntimeError(f"FEM {job.phase} exceeded its time limit.")
+                continue
+            job.log_tail = _tail(job.log_path)
+            if code != 0:
+                raise RuntimeError(
+                    f"FEM {job.phase} exited with code {code}. See the job log."
+                )
+            if job.phase == "meshing":
+                _start_solver(job)
+            else:
+                _read_solution(job)
+                _finish(job, "completed")
+        except Exception as error:  # noqa: BLE001 -- Isolate native and process errors to the job.
+            job.diagnostic = str(error)[:2048]
+            job.nodes.clear()
+            job.summary = None
+            _finish(job, "failed")
+
+
+def stop_runs() -> None:
+    for job in _jobs.values():
+        if job.state == "running":
+            _finish(job, "canceled")
+    _jobs.clear()
+
+
+def _stale(job: Job) -> bool:
+    document = App.listDocuments().get(job.document_id)
+    if document != job.document or document is None:
+        return True
+    analysis = document.getObject(job.analysis_id)
+    if getattr(analysis, "CadelaFemId", None) != job.analysis_token:
+        return True
+    try:
+        return _revision(_setup(analysis)) != job.revision
+    except (CommandError, RuntimeError):
+        return True
+
+
+def _report(job: Job) -> Run:
+    return {
+        "document_id": job.document_id,
+        "analysis_id": job.analysis_id,
+        "run_id": job.run_id,
+        "input_revision": job.revision,
+        "max_element_size_mm": job.max_element_size_mm,
+        "state": job.state,
+        "phase": job.phase,
+        "stale": _stale(job),
+        "gmsh_version": job.gmsh_version,
+        "calculix_version": job.calculix_version,
+        "mesh": job.mesh,
+        "result": job.summary,
+        "diagnostic": job.diagnostic,
+        "log_tail": _tail(job.log_path) if job.state == "running" else job.log_tail,
+    }
+
+
+def _job(args: fem.RunTarget) -> Job:
+    job = _jobs.get(args.run_id)
+    if job is None or job.document_id != args.document_id:
+        raise CommandError(
+            "fem_run_not_found", "No retained FEM run matches that document and run ID."
+        )
+    return job
+
+
+def inspect_run(args: fem.InspectFemRun) -> Run:
+    return _report(_job(args))
+
+
+def cancel_run(args: fem.CancelFemRun) -> Run:
+    job = _job(args)
+    if job.state == "running":
+        _finish(job, "canceled")
+    return _report(job)
+
+
+def _completed(args: fem.RunTarget) -> Job:
+    job = _job(args)
+    if job.state != "completed":
+        raise CommandError("fem_results_unavailable", "Wait for a completed FEM run.")
+    return job
+
+
+def read_results(args: fem.ReadFemResults) -> Results:
+    job = _completed(args)
+    end = args.offset + min(100, max(1, args.limit))
+    return {
+        "stale": _stale(job),
+        "total": len(job.nodes),
+        "next_offset": end if end < len(job.nodes) else None,
+        "nodes": job.nodes[args.offset : end],
+    }
+
+
+def export_results(args: fem.ExportFemResults) -> ResultsFile:
+    job = _completed(args)
+    with (
+        _export_file(args.path, (".csv",)) as (staged, path),
+        staged.open("w", encoding="utf-8", newline="") as stream,
+    ):
+        writer = csv.writer(stream)
+        writer.writerow(
+            (
+                "node_id",
+                "x_mm",
+                "y_mm",
+                "z_mm",
+                "ux_mm",
+                "uy_mm",
+                "uz_mm",
+                "von_mises_mpa",
+            )
+        )
+        for node in job.nodes:
+            writer.writerow(
+                (
+                    node["node_id"],
+                    *node["position_mm"],
+                    *node["displacement_mm"],
+                    node["von_mises_mpa"],
+                )
+            )
+    return {"path": str(path), "size_bytes": path.stat().st_size, "stale": _stale(job)}

@@ -7,7 +7,7 @@ from typing import Literal, TypedDict
 import FreeCAD as App
 import FreeCADGui as Gui
 
-from .native import ObjectIdentity, object_identity, require_document
+from .native import ObjectIdentity, object_identity, private_documents, require_document
 from .protocol import CommandError, documents
 
 
@@ -306,7 +306,13 @@ class DocumentList(TypedDict):
 
 
 def list_documents() -> DocumentList:
-    return {"documents": [info(doc) for doc in App.listDocuments().values()]}
+    return {
+        "documents": [
+            info(doc)
+            for name, doc in App.listDocuments().items()
+            if name not in private_documents
+        ]
+    }
 
 
 def create_document(request: documents.CreateDocument) -> DocumentInfo:

@@ -36,6 +36,7 @@ impl Options {
         rpc::advanced_design::validate(&command)?;
         rpc::spreadsheet::validate(&command)?;
         rpc::material::validate(&command)?;
+        rpc::fem::validate(&command)?;
         rpc::techdraw::validate(&command)?;
         let executable = discovery::executable(self.executable.as_deref())?;
         let profile = discovery::profile(self, executable.as_deref()).await?;

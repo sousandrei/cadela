@@ -11,6 +11,7 @@ from . import (
     assembly_workflows,
     components,
     document_files,
+    fem,
     interchange,
     material,
     measurement,
@@ -29,6 +30,7 @@ from .protocol import advanced_design as advanced_requests
 from .protocol import assembly as assembly_requests
 from .protocol import assembly_workflows as workflow_requests
 from .protocol import components as component_requests
+from .protocol import fem as fem_requests
 from .protocol import interchange as interchange_requests
 from .protocol import material as material_requests
 from .protocol import measurement as measurement_requests
@@ -45,6 +47,7 @@ class Capabilities(TypedDict):
     freecad_build: list[str]
     available_modules: list[str]
     dependency_executables: dict[str, str | None]
+    static_fem: bool
 
 
 def _capabilities() -> Capabilities:
@@ -65,9 +68,12 @@ def _capabilities() -> Capabilities:
         "freecad_build": App.Version(),
         "available_modules": [name for name in modules if find_spec(name) is not None],
         "dependency_executables": {
-            name: which(name, path=str(bin_dir)) or which(name)
-            for name in ("gmsh", "ccx", "ElmerSolver")
+            "gmsh": fem.dependency_path("Gmsh", "gmsh"),
+            "ccx": fem.dependency_path("Ccx", "ccx"),
+            "ElmerSolver": which("ElmerSolver", path=str(bin_dir))
+            or which("ElmerSolver"),
         },
+        "static_fem": fem.available(),
     }
 
 
@@ -134,6 +140,10 @@ Result = (
     | spreadsheet.Cells
     | material.MaterialPage
     | material.ObjectMaterial
+    | fem.Analysis
+    | fem.Run
+    | fem.Results
+    | fem.ResultsFile
     | techdraw.DrawingPage
     | techdraw.DrawingView
     | techdraw.DrawingEdges
@@ -142,6 +152,18 @@ Result = (
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, fem_requests.CreateFemAnalysis):
+        return fem.create_analysis(request)
+    if isinstance(request, fem_requests.StartFemAnalysis):
+        return fem.start_analysis(request)
+    if isinstance(request, fem_requests.InspectFemRun):
+        return fem.inspect_run(request)
+    if isinstance(request, fem_requests.CancelFemRun):
+        return fem.cancel_run(request)
+    if isinstance(request, fem_requests.ReadFemResults):
+        return fem.read_results(request)
+    if isinstance(request, fem_requests.ExportFemResults):
+        return fem.export_results(request)
     if isinstance(request, workflow_requests.SampleAssemblyMotion):
         return assembly_workflows.sample_assembly_motion(request)
     if isinstance(request, workflow_requests.CreateAssemblySnapshot):

@@ -11,6 +11,8 @@ from .protocol import CommandError
 if TYPE_CHECKING:
     import Part
 
+private_documents: set[str] = set()
+
 
 class ObjectIdentity(TypedDict):
     document_id: str
@@ -22,7 +24,7 @@ class ObjectIdentity(TypedDict):
 
 def require_document(document_id: str) -> App.Document:
     document = App.listDocuments().get(document_id)
-    if document is None:
+    if document is None or document_id in private_documents:
         raise CommandError(
             "document_not_found", f"Document {document_id!r} is not open."
         )

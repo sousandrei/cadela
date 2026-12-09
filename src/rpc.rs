@@ -2,6 +2,7 @@ pub(crate) mod advanced_design;
 pub(crate) mod assembly;
 pub(crate) mod assembly_workflows;
 pub(crate) mod components;
+pub(crate) mod fem;
 pub(crate) mod material;
 pub(crate) mod mechanical;
 pub(crate) mod part;
@@ -33,6 +34,12 @@ const MAX_CAPTURE_REPLY: u64 = 1536 * 1024;
 #[derive(Serialize)]
 #[serde(tag = "command", content = "params", rename_all = "snake_case")]
 pub(crate) enum Command {
+    CreateFemAnalysis(fem::CreateFemAnalysis),
+    StartFemAnalysis(fem::StartFemAnalysis),
+    InspectFemRun(fem::FemRunTarget),
+    CancelFemRun(fem::FemRunTarget),
+    ReadFemResults(fem::ReadFemResults),
+    ExportFemResults(fem::ExportFemResults),
     SampleAssemblyMotion(assembly_workflows::SampleAssemblyMotion),
     CreateAssemblySnapshot(assembly_workflows::CreateAssemblySnapshot),
     RestoreAssemblySnapshot(assembly_workflows::AssemblyArtifactTarget),
@@ -724,6 +731,8 @@ pub(crate) struct Session {
     material_cards: bool,
     #[serde(default)]
     techdraw_pages: bool,
+    #[serde(default)]
+    fem_static: bool,
 }
 
 #[derive(Deserialize)]
@@ -846,6 +855,12 @@ impl Connection {
             ensure!(
                 self.session.interchange,
                 "The running Cadela add-on does not support STEP or STL interchange. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if fem::is_fem(&command) {
+            ensure!(
+                self.session.fem_static,
+                "The running FreeCAD add-on does not support static FEM. Check the FEM workbench and add-on installation."
             );
         }
         if matches!(
@@ -1182,6 +1197,9 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::CreateAssemblyExplodedView(_)
         | Command::MaterializeAssemblyExplodedView(_)
         | Command::ExportAssemblyBom(_)
+        | Command::CreateFemAnalysis(_)
+        | Command::StartFemAnalysis(_)
+        | Command::ExportFemResults(_)
         | Command::CreateDrawingPage(_)
         | Command::SetDrawingTitleBlock(_)
         | Command::CreateDrawingView(_)

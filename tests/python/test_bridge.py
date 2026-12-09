@@ -14,6 +14,7 @@ from addon.freecad.cadela.protocol.documents import (
     RecomputeDocument,
     UndoDocument,
 )
+from addon.freecad.cadela.protocol.fem import ReadFemResults
 from addon.freecad.cadela.protocol.mechanical import CreateDatumPlane
 from addon.freecad.cadela.protocol.objects import (
     CreateBox,
@@ -31,6 +32,19 @@ from addon.freecad.cadela.protocol.sketcher import (
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_fem_run_targets_decode_and_reject_invalid_uuids(self) -> None:
+        prefix = (
+            b'{"protocol":1,"command":"read_fem_results","params":'
+            b'{"document_id":"Doc","run_id":'
+        )
+        run_id = "11111111-2222-4333-8444-555555555555"
+        self.assertEqual(
+            decode_request(prefix + f'"{run_id}"}}}}'.encode()),
+            ReadFemResults("Doc", run_id),
+        )
+        with self.assertRaisesRegex(CommandError, "run UUID"):
+            decode_request(prefix + b'"invalid"}}')
+
     def test_part_requests_decode_defaults_and_checked_vectors(self) -> None:
         self.assertEqual(
             decode_request(

@@ -8,6 +8,7 @@ from . import assembly as assembly
 from . import assembly_workflows as assembly_workflows
 from . import components as components
 from . import documents as documents
+from . import fem as fem
 from . import interchange as interchange
 from . import material as material
 from . import measurement as measurement
@@ -41,6 +42,7 @@ Request = (
     | assembly_workflows.Request
     | spreadsheet.Request
     | material.Request
+    | fem.Request
     | techdraw.Request
     | mechanical.Request
     | part.Request
@@ -101,6 +103,7 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     **assembly_workflows.PARSERS,
     **spreadsheet.PARSERS,
     **material.PARSERS,
+    **fem.PARSERS,
     **techdraw.PARSERS,
     **part.PARSERS,
     **mechanical.PARSERS,

@@ -39,6 +39,8 @@ pub(super) struct Capabilities {
     freecad_build: Vec<String>,
     available_modules: Vec<String>,
     dependency_executables: std::collections::BTreeMap<String, Option<PathBuf>>,
+    #[serde(default)]
+    static_fem: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

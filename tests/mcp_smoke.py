@@ -1268,7 +1268,9 @@ def rotational_workflow(client: Client, directory: Path) -> None:
     close_document(client, document)
 
 
-def clamp_jaw_workflow(client: Client, directory: Path) -> None:
+def clamp_jaw_workflow(
+    client: Client, directory: Path, *, analyze: bool = False
+) -> None:
     document = client.call("create_document", label="Guided Clamp Jaw")["document_id"]
     doc = {"document_id": document}
     body = client.call("create_body", **doc, label="Clamp Jaw")["object_id"]
@@ -1392,7 +1394,31 @@ def clamp_jaw_workflow(client: Client, directory: Path) -> None:
         **guide_target,
         mode={"kind": "construction", "geometry_index": 0, "enabled": True},
     )
+    fem_run = None
+    if analyze:
+        faces = client.call("list_subelements", **doc, object_id=mirror, kind="face")[
+            "subelements"
+        ]
+        end_faces = [
+            face for face in faces if face["normal"] and abs(face["normal"]["x"]) > 0.99
+        ]
+        fixed = min(end_faces, key=lambda face: face["center_mm"]["x"])
+        loaded = max(end_faces, key=lambda face: face["center_mm"]["x"])
+        setup = client.call(
+            "create_fem_analysis",
+            **doc,
+            object_id=mirror,
+            material=FEM_STEEL,
+            max_element_size_mm=5,
+            boundaries=[
+                {"kind": "fixed", "face": fixed["name"]},
+                {"kind": "pressure", "face": loaded["name"], "pressure_mpa": 1},
+            ],
+        )
+        fem_run = start_fem_run(client, doc, setup["analysis_id"])
     client.call("set_named_parameter", **doc, alias="JawWidth", value=46, unit="mm")
+    if fem_run is not None:
+        assert client.call("inspect_fem_run", **doc, run_id=fem_run["run_id"])["stale"]
     client.call("set_named_parameter", **doc, alias="FirstHole", value=10, unit="mm")
     resized = client.call("measure_object", **doc, object_id=mirror)
     assert math.isclose(resized["bounds_mm"]["size"]["x"], 46), resized
@@ -1410,6 +1436,105 @@ def clamp_jaw_workflow(client: Client, directory: Path) -> None:
     reopened = client.call("open_document", path=path)["document_id"]
     assert client.call("recompute_document", document_id=reopened)["failure_count"] == 0
     close_document(client, reopened)
+
+
+FEM_STEEL = {
+    "name": "Steel",
+    "density_kg_m3": 7850,
+    "youngs_modulus_mpa": 210_000,
+    "poisson_ratio": 0.3,
+}
+
+
+def start_fem_run(
+    client: Client, doc: dict[str, str], analysis_id: str, **settings: Any
+) -> dict[str, Any]:
+    run = client.call("start_fem_analysis", **doc, analysis_id=analysis_id, **settings)
+    assert run["state"] == "running" and run["phase"] == "meshing", run
+    assert all(
+        not entry["document_id"].startswith("CadelaFem")
+        for entry in client.call("list_documents")["documents"]
+    )
+    deadline = monotonic() + 60
+    while run["state"] == "running" and monotonic() < deadline:
+        sleep(0.25)
+        run = client.call("inspect_fem_run", **doc, run_id=run["run_id"])
+    assert run["state"] == "completed" and not run["stale"], run
+    return run
+
+
+def fem_workflow(client: Client, directory: Path) -> None:
+    doc = {
+        "document_id": client.call("create_document", label="FEM Cantilever")[
+            "document_id"
+        ]
+    }
+    beam = client.call("create_box", **doc, length_mm=100, width_mm=10, height_mm=10)[
+        "object_id"
+    ]
+    setup = client.call(
+        "create_fem_analysis",
+        **doc,
+        object_id=beam,
+        material=FEM_STEEL,
+        max_element_size_mm=5,
+        boundaries=[
+            {"kind": "fixed", "face": "Face1"},
+            {
+                "kind": "force",
+                "face": "Face2",
+                "direction_element": "Face6",
+                "reversed": True,
+                "force_n": 100,
+            },
+        ],
+    )
+    analysis_id = setup["analysis_id"]
+    coarse = start_fem_run(client, doc, analysis_id)
+    fine = start_fem_run(client, doc, analysis_id, max_element_size_mm=3)
+    assert fine["mesh"]["volume_elements"] > coarse["mesh"]["volume_elements"], fine
+    expected_mm = 100 * 100**3 / (3 * 210_000 * (10**4 / 12))
+    for run in (coarse, fine):
+        assert 0 < run["mesh"]["min_tetra_mean_ratio"] <= 1, run
+        assert math.isclose(
+            run["result"]["max_displacement_mm"], expected_mm, rel_tol=0.03
+        ), run
+        (reaction,) = run["result"]["reactions"]
+        assert math.isclose(reaction["force_n"][2], 100, rel_tol=1e-5), reaction
+        assert math.hypot(*reaction["force_n"][:2]) < 0.001, reaction
+    assert math.isclose(
+        fine["result"]["max_displacement_mm"],
+        coarse["result"]["max_displacement_mm"],
+        rel_tol=0.01,
+    )
+    run_id = fine["run_id"]
+    page = client.call("read_fem_results", **doc, run_id=run_id, limit=3)
+    assert page["total"] == fine["mesh"]["nodes"] and page["next_offset"] == 3, page
+    assert len(page["nodes"]) == 3 and not page["stale"], page
+    csv_path = directory / "Cantilever Results.csv"
+    exported = client.call(
+        "export_fem_results", **doc, run_id=run_id, path=str(csv_path)
+    )
+    assert exported["size_bytes"] == csv_path.stat().st_size and not exported["stale"]
+    assert len(csv_path.read_text(encoding="utf-8").splitlines()) == page["total"] + 1
+    canceled = client.call(
+        "start_fem_analysis", **doc, analysis_id=analysis_id, max_element_size_mm=1
+    )
+    assert (
+        client.call("cancel_fem_run", **doc, run_id=canceled["run_id"])["state"]
+        == "canceled"
+    )
+    path = str(directory / "FEM Cantilever.FCStd")
+    client.call("save_document_as", **doc, path=path)
+    close_document(client, doc["document_id"])
+    reopened = client.call("open_document", path=path)["document_id"]
+    assert start_fem_run(client, {"document_id": reopened}, analysis_id)["result"]
+    close_document(client, reopened)
+    print(
+        f"Static FEM: cantilever target {expected_mm:.6f} mm, "
+        f"coarse {coarse['result']['max_displacement_mm']:.6f} mm, "
+        f"fine {fine['result']['max_displacement_mm']:.6f} mm, support reaction 100 N."
+    )
 
 
 def standalone_part_workflow(client: Client, directory: Path) -> None:
@@ -2691,7 +2816,15 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         projection_and_deletion_workflow(client, directory)
         components_workflow(client, directory)
         rotational_workflow(client, directory)
-        clamp_jaw_workflow(client, directory)
+        fem_dependencies = capabilities["dependency_executables"]
+        run_fem = bool(
+            capabilities["static_fem"]
+            and fem_dependencies["gmsh"]
+            and fem_dependencies["ccx"]
+        )
+        if run_fem:
+            fem_workflow(client, directory)
+        clamp_jaw_workflow(client, directory, analyze=run_fem)
         standalone_part_workflow(client, directory)
         native_assembly_workflow(client, directory)
         advanced_design_workflow(client, directory)

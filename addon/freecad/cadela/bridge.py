@@ -18,6 +18,7 @@ except ImportError:
     from PySide2.QtNetwork import QLocalServer, QLocalSocket
 
 from . import document_files, model
+from . import fem as fem_runtime
 from .protocol import (
     MAX_REQUEST_BYTES,
     PROTOCOL,
@@ -28,6 +29,7 @@ from .protocol import (
     assembly,
     assembly_workflows,
     decode_request,
+    fem,
     material,
     mechanical,
     part,
@@ -98,6 +100,7 @@ class Bridge:
         self.closing = False
         self.executing = False
         self.native_assembly = find_spec("Assembly") is not None
+        self.fem_static = fem_runtime.available()
 
     def start(self) -> None:
         if os.name == "nt":
@@ -121,7 +124,7 @@ class Bridge:
         temporary.replace(self.record)
         QCoreApplication.instance().aboutToQuit.connect(self.stop)
         self.watch = QTimer(self.server)
-        self.watch.timeout.connect(self.check_installation)
+        self.watch.timeout.connect(self.maintain)
         self.watch.start(1000)
 
     def installation_current(self) -> bool | None:
@@ -136,10 +139,25 @@ class Bridge:
         if self.installation_current() is False:
             self.stop()
 
+    def maintain(self) -> None:
+        self.check_installation()
+        if (
+            self.watch is not None
+            and self.watch.isActive()
+            and not self.executing
+            and not self.closing
+        ):
+            self.executing = True
+            try:
+                fem_runtime.advance_runs()
+            finally:
+                self.executing = False
+
     def stop(self) -> None:
         if self.watch is not None:
             self.watch.stop()
         self.server.close()
+        fem_runtime.stop_runs()
         for path in (self.record, self.record.with_suffix(".tmp")):
             try:
                 path.unlink(missing_ok=True)
@@ -208,6 +226,7 @@ class Bridge:
             "spreadsheet_editing": True,
             "spreadsheet_exchange": True,
             "material_cards": find_spec("Materials") is not None,
+            "fem_static": self.fem_static,
             "techdraw_pages": find_spec("TechDraw") is not None
             and find_spec("TechDrawGui") is not None,
         }
@@ -250,6 +269,9 @@ class Bridge:
                 spreadsheet.Mutation,
                 spreadsheet.ExportSpreadsheetCsv,
                 material.AssignMaterial,
+                fem.CreateFemAnalysis,
+                fem.StartFemAnalysis,
+                fem.ExportFemResults,
                 techdraw.Mutation,
                 mechanical.Request,
                 assembly.Mutation,
