@@ -156,7 +156,7 @@ fn distinct_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
     let mut seen = HashSet::new();
     ensure!(
         ids.into_iter()
-            .all(|id| !id.trim().is_empty() && !id.contains('\0') && seen.insert(id)),
+            .all(|id| validation::valid_id(id) && seen.insert(id)),
         "references must be nonempty and distinct"
     );
     Ok(())
@@ -268,7 +268,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
         [Some(document.as_str()), Some(body.as_str()), feature]
             .into_iter()
             .flatten()
-            .all(|id| !id.trim().is_empty() && !id.contains('\0')),
+            .all(validation::valid_id),
         "use nonempty document, Body, and feature IDs"
     );
     Ok(())

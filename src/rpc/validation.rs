@@ -2,6 +2,19 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Deserializer, de::Error};
 
+pub(super) fn valid_id(id: &str) -> bool {
+    !id.trim().is_empty() && !id.contains('\0')
+}
+
+pub(super) fn identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= 64
+        && bytes
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
 pub(super) fn positive<'de, D: Deserializer<'de>>(input: D) -> Result<f64, D::Error> {
     positive_number(f64::deserialize(input)?)
 }
@@ -55,10 +68,7 @@ pub(super) fn object_ids<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<Stri
         return Err(D::Error::custom("supply 1 to 32 object IDs"));
     }
     let mut seen = HashSet::with_capacity(ids.len());
-    if ids
-        .iter()
-        .any(|id| id.trim().is_empty() || id.contains('\0') || !seen.insert(id))
-    {
+    if ids.iter().any(|id| !valid_id(id) || !seen.insert(id)) {
         return Err(D::Error::custom("object IDs must be nonempty and distinct"));
     }
     Ok(ids)

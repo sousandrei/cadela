@@ -7,6 +7,7 @@ from types import ModuleType
 from unittest.mock import Mock, patch
 
 from addon.freecad.cadela.protocol import CommandError, decode_request
+from addon.freecad.cadela.protocol.advanced_design import LoftProfiles
 from addon.freecad.cadela.protocol.documents import (
     CloseDocument,
     GetDocument,
@@ -25,6 +26,7 @@ from addon.freecad.cadela.protocol.part_design import CreatePad, PocketThroughAl
 from addon.freecad.cadela.protocol.sketcher import (
     CreateCircleSketch,
     CreateRectangleSketch,
+    NameSketchConstraint,
 )
 
 
@@ -359,6 +361,12 @@ class BridgeTests(unittest.TestCase):
             close.assert_not_called()
             with self.assertRaisesRegex(CommandError, "close prompt"):
                 bridge._execute(UndoDocument("Doc"))
+            for request in (
+                LoftProfiles("Doc", "Body", ("SectionA", "SectionB")),
+                NameSketchConstraint("Doc", "Sketch", 0, "Diameter"),
+            ):
+                with self.assertRaisesRegex(CommandError, "close prompt"):
+                    bridge._execute(request)
             schedule.call_args.args[1]()
             close.assert_called_once_with(document)
             self.assertFalse(bridge.closing)

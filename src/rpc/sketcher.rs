@@ -93,6 +93,7 @@ enum Geometry {
     },
     Circle {
         center: Point2,
+        #[serde(deserialize_with = "super::validation::positive")]
         #[schemars(transform = super::positive_dimension)]
         radius_mm: f64,
         #[serde(default)]
@@ -166,12 +167,27 @@ pub(crate) struct NameSketchConstraint {
 pub(crate) fn validate(command: &super::Command) -> Result<()> {
     match command {
         super::Command::AddSketchGeometry(args) => {
+            validate_sketch_target(&args.document_id, &args.sketch_id)?;
             ensure!(
                 (1..=16).contains(&args.geometry.len()),
                 "supply 1 to 16 geometry entries"
             );
             for geometry in &args.geometry {
                 match geometry {
+                    Geometry::Line { start, end, .. } => {
+                        ensure!(start != end, "line endpoints must be distinct");
+                    }
+                    Geometry::Arc {
+                        start,
+                        through,
+                        end,
+                        ..
+                    } => {
+                        ensure!(
+                            start != through && through != end && start != end,
+                            "arc points must be distinct"
+                        );
+                    }
                     Geometry::Ellipse {
                         major_radius_mm,
                         minor_radius_mm,
@@ -193,24 +209,28 @@ pub(crate) fn validate(command: &super::Command) -> Result<()> {
                             "spline points must be distinct from adjacent points and the end must differ from the start"
                         );
                     }
-                    _ => {}
+                    Geometry::Circle { .. } => {}
                 }
             }
         }
         super::Command::NameSketchConstraint(args) => {
-            let mut chars = args.name.bytes();
+            validate_sketch_target(&args.document_id, &args.sketch_id)?;
             ensure!(
                 args.constraint_index <= i32::MAX as u32
-                    && args.name.len() <= 64
-                    && chars
-                        .next()
-                        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-                    && chars.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                    && super::validation::identifier(&args.name),
                 "use a valid constraint index and a name of 1 to 64 ASCII identifier characters"
             );
         }
         _ => {}
     }
+    Ok(())
+}
+
+fn validate_sketch_target(document_id: &str, sketch_id: &str) -> Result<()> {
+    ensure!(
+        super::validation::valid_id(document_id) && super::validation::valid_id(sketch_id),
+        "use nonempty document and sketch IDs"
+    );
     Ok(())
 }
 
