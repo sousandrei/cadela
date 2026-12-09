@@ -30,6 +30,7 @@ pub(crate) enum Action {
 
 impl Options {
     pub(crate) async fn model(&self, command: rpc::Command) -> Result<Value> {
+        rpc::assembly::validate(&command)?;
         let executable = discovery::executable(self.executable.as_deref())?;
         let profile = discovery::profile(self, executable.as_deref()).await?;
         let addon = Addon::new(&profile);
