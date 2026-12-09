@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from importlib import import_module
+from math import isfinite
 
 import FreeCAD as App
 
@@ -9,6 +10,8 @@ from .native import (
     object_identity,
     require_document,
     require_object,
+    require_shape,
+    require_subelement,
     transaction,
 )
 from .protocol import CommandError
@@ -50,6 +53,16 @@ def pocket_through_all(
     sketch: App.DocumentObject,
     reversed_direction: bool,
 ) -> App.DocumentObject:
+    return _create_pocket(document, body, sketch, reversed_direction, None)
+
+
+def _create_pocket(
+    document: App.Document,
+    body: App.DocumentObject,
+    sketch: App.DocumentObject,
+    reversed_direction: bool,
+    depth_mm: float | None,
+) -> App.DocumentObject:
     preceding = _preceding_features(body, sketch)
     base = next(
         (
@@ -69,7 +82,11 @@ def pocket_through_all(
     original_volume = base.Shape.Volume
     pocket = body.newObject("PartDesign::Pocket", "Pocket")
     pocket.Profile = sketch
-    pocket.Type = "ThroughAll"
+    if depth_mm is None:
+        pocket.Type = "ThroughAll"
+    else:
+        pocket.Type = "Length"
+        pocket.Length = depth_mm
     pocket.Reversed = reversed_direction
     document.recompute()
     if not pocket.isValid() or pocket.Shape.isNull() or len(pocket.Shape.Solids) != 1:
@@ -161,3 +178,198 @@ def cut_through_all(request: requests.PocketThroughAll) -> Pocket:
             "sketch_id": sketch.Name,
             "reversed": pocket.Reversed,
         }
+
+
+class BodyState(ObjectIdentity):
+    tip_id: str | None
+    feature_count: int
+    features: list[ObjectIdentity]
+    next_offset: int | None
+
+
+class DepthPocket(Pocket):
+    depth_mm: float
+
+
+class Pattern(ObjectIdentity):
+    body_id: str
+    feature_id: str
+    axis: str
+    spacing_mm: float
+    spacing_property: str
+    occurrences: int
+    reversed: bool
+
+
+class Chamfer(ObjectIdentity):
+    body_id: str
+    base_id: str
+    edges: list[str]
+    size_mm: float
+
+
+class Fillet(ObjectIdentity):
+    body_id: str
+    base_id: str
+    edges: list[str]
+    radius_mm: float
+
+
+def inspect_body(request: requests.InspectBody) -> BodyState:
+    document = require_document(request.document_id)
+    body = require_body(document, request.body_id)
+    members = body.Group
+    end = request.offset + request.limit
+    return {
+        **object_identity(document, body),
+        "tip_id": body.Tip.Name if body.Tip is not None else None,
+        "feature_count": len(members),
+        "features": [
+            object_identity(document, member)
+            for member in members[request.offset : end]
+        ],
+        "next_offset": end if end < len(members) else None,
+    }
+
+
+def pocket_sketch(request: requests.PocketSketch) -> DepthPocket:
+    document = require_document(request.document_id)
+    body = require_body(document, request.body_id)
+    sketch = require_object(document, request.sketch_id)
+    with transaction(document, "Cadela: Pocket sketch"):
+        pocket = _create_pocket(
+            document, body, sketch, request.reversed, request.depth_mm
+        )
+        return {
+            **object_identity(document, pocket),
+            "body_id": body.Name,
+            "sketch_id": sketch.Name,
+            "reversed": pocket.Reversed,
+            "depth_mm": pocket.Length.Value,
+        }
+
+
+def _solid_tip(body: App.DocumentObject, feature_id: str) -> App.DocumentObject:
+    feature = body.Tip
+    if (
+        feature is None
+        or feature.Name != feature_id
+        or not feature.isDerivedFrom("PartDesign::Feature")
+    ):
+        raise CommandError(
+            "invalid_tip",
+            "Use the solid feature at the Body tip. Call inspect_body for its ID.",
+        )
+    if not feature.isValid() or len(require_shape(feature).Solids) != 1:
+        raise CommandError("invalid_tip", "The Body tip must contain one valid solid.")
+    return feature
+
+
+def _finish_feature(
+    document: App.Document,
+    body: App.DocumentObject,
+    base: App.DocumentObject,
+    feature: App.DocumentObject,
+) -> None:
+    document.recompute()
+    if (
+        not feature.isValid()
+        or feature.Shape.isNull()
+        or len(feature.Shape.Solids) != 1
+    ):
+        raise CommandError(
+            "feature_failed",
+            f"FreeCAD could not create one solid: {feature.getStatusString()}",
+        )
+    if body.Tip != feature:
+        body.Tip = feature
+        document.recompute()
+        if body.Tip != feature:
+            raise CommandError(
+                "feature_failed", "FreeCAD did not set the new feature as the Body tip."
+            )
+    base.ViewObject.Visibility = False
+    feature.ViewObject.Visibility = True
+
+
+def linear_pattern(request: requests.LinearPattern) -> Pattern:
+    document = require_document(request.document_id)
+    body = require_body(document, request.body_id)
+    source = _solid_tip(body, request.feature_id)
+    role = f"{request.axis.upper()}_Axis"
+    axis = next(
+        (feature for feature in body.Origin.OriginFeatures if feature.Role == role),
+        None,
+    )
+    if axis is None:
+        raise CommandError(
+            "axis_unavailable", f"The Body has no {request.axis.upper()} origin axis."
+        )
+    span = request.spacing_mm * (request.occurrences - 1)
+    if not isfinite(span):
+        raise CommandError("invalid_arguments", "The pattern span must be finite.")
+    with transaction(document, "Cadela: Linear pattern"):
+        pattern = body.newObject("PartDesign::LinearPattern", "LinearPattern")
+        pattern.Originals = [source]
+        pattern.Direction = (axis, [""])
+        pattern.Occurrences = request.occurrences
+        pattern.Reversed = request.reversed
+        if "Mode" in pattern.PropertiesList and "Offset" in pattern.PropertiesList:
+            pattern.Mode = "Spacing"
+            pattern.Offset = request.spacing_mm
+            spacing_property = "Offset"
+        else:
+            pattern.Length = span
+            spacing_property = "Length"
+        _finish_feature(document, body, source, pattern)
+        return {
+            **object_identity(document, pattern),
+            "body_id": body.Name,
+            "feature_id": source.Name,
+            "axis": request.axis,
+            "spacing_mm": request.spacing_mm,
+            "spacing_property": spacing_property,
+            "occurrences": pattern.Occurrences,
+            "reversed": pattern.Reversed,
+        }
+
+
+def _dress_edges(
+    request: requests.EdgeDressup,
+    feature_type: str,
+    property_name: str,
+    dimension: float,
+) -> App.DocumentObject:
+    document = require_document(request.document_id)
+    body = require_body(document, request.body_id)
+    base = _solid_tip(body, request.base_id)
+    for edge in request.edges:
+        require_subelement(base, edge)
+    with transaction(document, f"Cadela: {feature_type} edges"):
+        feature = body.newObject(f"PartDesign::{feature_type}", feature_type)
+        feature.Base = (base, list(request.edges))
+        setattr(feature, property_name, dimension)
+        _finish_feature(document, body, base, feature)
+        return feature
+
+
+def chamfer_edges(request: requests.ChamferEdges) -> Chamfer:
+    feature = _dress_edges(request, "Chamfer", "Size", request.size_mm)
+    return {
+        **object_identity(feature.Document, feature),
+        "body_id": request.body_id,
+        "base_id": request.base_id,
+        "edges": list(request.edges),
+        "size_mm": feature.Size.Value,
+    }
+
+
+def fillet_edges(request: requests.FilletEdges) -> Fillet:
+    feature = _dress_edges(request, "Fillet", "Radius", request.radius_mm)
+    return {
+        **object_identity(feature.Document, feature),
+        "body_id": request.body_id,
+        "base_id": request.base_id,
+        "edges": list(request.edges),
+        "radius_mm": feature.Radius.Value,
+    }

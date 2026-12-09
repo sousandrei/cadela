@@ -10,6 +10,7 @@ from addon.freecad.cadela.protocol import CommandError, decode_request
 from addon.freecad.cadela.protocol.documents import (
     CloseDocument,
     GetDocument,
+    RecomputeDocument,
     UndoDocument,
 )
 from addon.freecad.cadela.protocol.objects import (
@@ -251,6 +252,29 @@ class BridgeTests(unittest.TestCase):
         bridge.executing = True
         with self.assertRaisesRegex(CommandError, "already processing"):
             bridge._execute(CreateBox("Doc", 1, 2, 3))
+
+    def test_recompute_reports_invalid_features_and_keeps_native_diagnostics(
+        self,
+    ) -> None:
+        files = self.bridge_module.model.document_files
+        good = Mock()
+        good.isValid.return_value = True
+        broken = Mock(Name="Pocket", Label="Pocket", TypeId="PartDesign::Pocket")
+        broken.isValid.return_value = False
+        broken.getStatusString.return_value = "The profile is open."
+        document = Mock(Name="Doc", Objects=[good, broken])
+        document.recompute.side_effect = RuntimeError("Recompute failed.")
+        document.mustExecute.return_value = True
+        with (
+            patch.object(files, "require_document", return_value=document),
+            patch.object(files, "_ensure_idle"),
+        ):
+            report = files.recompute_document(RecomputeDocument("Doc"))
+        self.assertEqual(report["error"], "Recompute failed.")
+        self.assertTrue(report["needs_recompute"])
+        self.assertEqual(report["failure_count"], 1)
+        self.assertEqual(report["failures"][0]["object_id"], "Pocket")
+        self.assertEqual(report["failures"][0]["status"], "The profile is open.")
 
     def test_export_preserves_a_file_created_while_freecad_writes(self) -> None:
         interchange = self.bridge_module.model.interchange

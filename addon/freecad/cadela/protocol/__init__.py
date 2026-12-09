@@ -35,6 +35,7 @@ Request = (
     | documents.CloseDocument
     | documents.UndoDocument
     | documents.RedoDocument
+    | documents.RecomputeDocument
     | objects.CreateBox
     | objects.InspectObject
     | objects.ListObjects
@@ -57,6 +58,11 @@ Request = (
     | part_design.CreateBody
     | part_design.CreatePad
     | part_design.PocketThroughAll
+    | part_design.InspectBody
+    | part_design.PocketSketch
+    | part_design.LinearPattern
+    | part_design.ChamferEdges
+    | part_design.FilletEdges
 )
 
 
@@ -77,6 +83,9 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     ),
     "redo_document": partial(
         documents.parse_document_target, target=documents.RedoDocument
+    ),
+    "recompute_document": partial(
+        documents.parse_document_target, target=documents.RecomputeDocument
     ),
     "create_box": objects.parse_create_box,
     "inspect_object": objects.parse_inspect_object,
@@ -110,6 +119,11 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     "create_body": part_design.parse_create_body,
     "create_pad": part_design.parse_create_pad,
     "pocket_through_all": part_design.parse_pocket_through_all,
+    "inspect_body": part_design.parse_inspect_body,
+    "pocket_sketch": part_design.parse_pocket_sketch,
+    "linear_pattern": part_design.parse_linear_pattern,
+    "chamfer_edges": part_design.parse_chamfer_edges,
+    "fillet_edges": part_design.parse_fillet_edges,
 }
 
 

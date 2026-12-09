@@ -20,6 +20,7 @@ Result = (
     | document_files.DocumentInfo
     | document_files.DocumentState
     | document_files.DocumentClose
+    | document_files.RecomputeReport
     | objects.ObjectInfo
     | objects.ObjectList
     | objects.ObjectInspection
@@ -47,6 +48,11 @@ Result = (
     | sketcher.SketchRemoval
     | measurement.SubelementPage
     | part_design.Pocket
+    | part_design.BodyState
+    | part_design.DepthPocket
+    | part_design.Pattern
+    | part_design.Chamfer
+    | part_design.Fillet
 )
 
 
@@ -59,6 +65,8 @@ def execute(request: Request) -> Result | None:
         return document_files.activate_document(request)
     if isinstance(request, (documents.UndoDocument, documents.RedoDocument)):
         return document_files.change_history(request)
+    if isinstance(request, documents.RecomputeDocument):
+        return document_files.recompute_document(request)
     if isinstance(request, documents.CreateDocument):
         return document_files.create_document(request)
     if isinstance(request, documents.OpenDocument):
@@ -128,4 +136,14 @@ def execute(request: Request) -> Result | None:
         return sketcher.inspect_sketch(request)
     if isinstance(request, part_requests.PocketThroughAll):
         return part_design.cut_through_all(request)
+    if isinstance(request, part_requests.InspectBody):
+        return part_design.inspect_body(request)
+    if isinstance(request, part_requests.PocketSketch):
+        return part_design.pocket_sketch(request)
+    if isinstance(request, part_requests.LinearPattern):
+        return part_design.linear_pattern(request)
+    if isinstance(request, part_requests.ChamferEdges):
+        return part_design.chamfer_edges(request)
+    if isinstance(request, part_requests.FilletEdges):
+        return part_design.fillet_edges(request)
     return None

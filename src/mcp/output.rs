@@ -84,12 +84,30 @@ pub(super) struct DocumentState {
     modified: Option<bool>,
     undo_count: u32,
     redo_count: u32,
+    needs_recompute: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum DocumentCloseState {
     CloseRequested,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct RecomputeFailure {
+    #[serde(flatten)]
+    object: ObjectIdentity,
+    status: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct RecomputeReport {
+    document_id: String,
+    recomputed_count: u32,
+    needs_recompute: bool,
+    failure_count: u32,
+    failures: Vec<RecomputeFailure>,
+    error: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

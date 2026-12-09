@@ -7,7 +7,7 @@ from typing import Literal, TypedDict
 import FreeCAD as App
 import FreeCADGui as Gui
 
-from .native import require_document
+from .native import ObjectIdentity, object_identity, require_document
 from .protocol import CommandError, documents
 
 
@@ -22,6 +22,7 @@ class DocumentState(DocumentInfo):
     modified: bool | None
     undo_count: int
     redo_count: int
+    needs_recompute: bool
 
 
 class DocumentClose(TypedDict):
@@ -52,6 +53,7 @@ def _state(document: App.Document) -> DocumentState:
         "modified": gui_document.Modified if gui_document is not None else None,
         "undo_count": document.UndoCount,
         "redo_count": document.RedoCount,
+        "needs_recompute": document.mustExecute(),
     }
 
 
@@ -298,3 +300,39 @@ def save_request(request: documents.SaveDocument) -> DocumentInfo:
 
 def save_as_request(request: documents.SaveDocumentAs) -> DocumentInfo:
     return save_as(require_document(request.document_id), request.path)
+
+
+class RecomputeFailure(ObjectIdentity):
+    status: str
+
+
+class RecomputeReport(TypedDict):
+    document_id: str
+    recomputed_count: int
+    needs_recompute: bool
+    failure_count: int
+    failures: list[RecomputeFailure]
+    error: str | None
+
+
+def recompute_document(request: documents.RecomputeDocument) -> RecomputeReport:
+    document = require_document(request.document_id)
+    _ensure_idle(document)
+    error = None
+    count = 0
+    try:
+        count = document.recompute()
+    except (RuntimeError, ValueError) as failure:
+        error = str(failure)[:512]
+    invalid = [obj for obj in document.Objects if not obj.isValid()]
+    return {
+        "document_id": document.Name,
+        "recomputed_count": max(count, 0),
+        "needs_recompute": document.mustExecute(),
+        "failure_count": len(invalid),
+        "failures": [
+            {**object_identity(document, obj), "status": obj.getStatusString()[:256]}
+            for obj in invalid[:50]
+        ],
+        "error": error,
+    }

@@ -51,6 +51,10 @@ class RedoDocument(DocumentTarget):
     pass
 
 
+class RecomputeDocument(DocumentTarget):
+    pass
+
+
 _Target = TypeVar("_Target", bound=DocumentTarget)
 
 

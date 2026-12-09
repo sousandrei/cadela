@@ -1,3 +1,4 @@
+pub(crate) mod part_design;
 pub(crate) mod sketcher;
 
 use self::sketcher::{
@@ -64,6 +65,12 @@ pub(crate) enum Command {
     RemoveSketchGeometry(sketcher::SketchRemoval),
     RemoveSketchConstraints(sketcher::SketchRemoval),
     PocketThroughAll(PocketThroughAll),
+    InspectBody(part_design::InspectBody),
+    PocketSketch(part_design::PocketSketch),
+    LinearPattern(part_design::LinearPattern),
+    ChamferEdges(part_design::ChamferEdges),
+    FilletEdges(part_design::FilletEdges),
+    RecomputeDocument(DocumentTarget),
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -549,6 +556,8 @@ pub(crate) struct Session {
     sketch_editing: bool,
     #[serde(default)]
     sketch_refinement: bool,
+    #[serde(default)]
+    advanced_part_design: bool,
 }
 
 #[derive(Deserialize)]
@@ -699,6 +708,20 @@ impl Connection {
                 "The running Cadela add-on does not support face discovery and sketch refinement. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(
+            command,
+            Command::InspectBody(_)
+                | Command::PocketSketch(_)
+                | Command::LinearPattern(_)
+                | Command::ChamferEdges(_)
+                | Command::FilletEdges(_)
+                | Command::RecomputeDocument(_)
+        ) {
+            ensure!(
+                self.session.advanced_part_design,
+                "The running Cadela add-on does not support the expanded Part Design tools. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -765,6 +788,14 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         Command::SaveDocument(_) | Command::SaveDocumentAs(_) => (
             30,
             "FreeCAD did not respond in time. Check the document and destination file before retrying.",
+        ),
+        Command::PocketSketch(_)
+        | Command::LinearPattern(_)
+        | Command::ChamferEdges(_)
+        | Command::FilletEdges(_)
+        | Command::RecomputeDocument(_) => (
+            60,
+            "FreeCAD did not respond in time. Check the document before retrying the modeling operation.",
         ),
         Command::ImportStep(_) => (
             120,

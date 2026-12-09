@@ -127,4 +127,15 @@ impl CadelaServer {
     ) -> Result<Json<output::Document>, CallToolResult> {
         tool_result(self.options.model(Command::SaveDocumentAs(args)).await)
     }
+
+    #[tool(
+        description = "Recompute the named FreeCAD document and report which objects are invalid, including their FreeCAD status messages.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn recompute_document(
+        &self,
+        Parameters(args): Parameters<DocumentTarget>,
+    ) -> Result<Json<output::RecomputeReport>, CallToolResult> {
+        tool_result(self.options.model(Command::RecomputeDocument(args)).await)
+    }
 }

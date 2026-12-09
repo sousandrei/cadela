@@ -30,6 +30,7 @@ from .protocol.documents import (
     CloseDocument,
     CreateDocument,
     OpenDocument,
+    RecomputeDocument,
     RedoDocument,
     SaveDocument,
     SaveDocumentAs,
@@ -42,7 +43,15 @@ from .protocol.objects import (
     SetObjectVisibility,
     SetProperty,
 )
-from .protocol.part_design import CreateBody, CreatePad, PocketThroughAll
+from .protocol.part_design import (
+    ChamferEdges,
+    CreateBody,
+    CreatePad,
+    FilletEdges,
+    LinearPattern,
+    PocketSketch,
+    PocketThroughAll,
+)
 from .protocol.sketcher import (
     AddSketchConstraints,
     AddSketchGeometry,
@@ -165,6 +174,7 @@ class Bridge:
             "interchange": True,
             "sketch_editing": True,
             "sketch_refinement": True,
+            "advanced_part_design": True,
         }
         close = False
         try:
@@ -213,6 +223,11 @@ class Bridge:
                 RemoveSketchGeometry,
                 RemoveSketchConstraints,
                 PocketThroughAll,
+                PocketSketch,
+                LinearPattern,
+                ChamferEdges,
+                FilletEdges,
+                RecomputeDocument,
                 SetProperty,
                 SetObjectPlacement,
                 SetObjectVisibility,

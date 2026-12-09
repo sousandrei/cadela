@@ -628,6 +628,141 @@ def sketch_refinement_workflow(client: Client, directory: Path) -> None:
     close_document(client, document)
 
 
+def part_design_workflow(client: Client, directory: Path) -> None:
+    document = client.call("create_document", label="Mounting Plate")["document_id"]
+    body = client.call("create_body", document_id=document)["object_id"]
+    args = {"document_id": document, "body_id": body}
+    profile = client.call("create_rectangle_sketch", **args, width_mm=60, height_mm=30)
+    pad = client.call(
+        "pad_sketch", **args, sketch_id=profile["object_id"], thickness_mm=8
+    )
+    faces = client.call(
+        "list_subelements",
+        document_id=document,
+        object_id=pad["object_id"],
+        kind="face",
+    )
+    top = next(
+        face
+        for face in faces["subelements"]
+        if face["planar"] and face["normal"]["z"] > 0.99
+    )
+    hole = client.call(
+        "create_sketch",
+        **args,
+        support={"object_id": pad["object_id"], "face": top["name"]},
+    )
+    placement = client.call(
+        "inspect_object",
+        document_id=document,
+        object_id=hole["object_id"],
+        property_names=[],
+    )["placement"]
+    offset, yaw = (
+        placement["translation_mm"],
+        math.radians(placement["rotation_deg"]["yaw"]),
+    )
+    x, y = 12 - offset["x"], 15 - offset["y"]
+    center = {
+        "x": x * math.cos(yaw) + y * math.sin(yaw),
+        "y": -x * math.sin(yaw) + y * math.cos(yaw),
+    }
+    client.call(
+        "add_sketch_geometry",
+        document_id=document,
+        sketch_id=hole["object_id"],
+        geometry=[{"kind": "circle", "center": center, "radius_mm": 2}],
+    )
+    pocket = client.call(
+        "pocket_sketch", **args, sketch_id=hole["object_id"], depth_mm=3
+    )
+    assert pocket["depth_mm"] == 3, pocket
+
+    def volume(object_id: str) -> float:
+        return client.call("measure_object", document_id=document, object_id=object_id)[
+            "volume_mm3"
+        ]
+
+    full_volume, hole_volume = 60 * 30 * 8, math.pi * 4 * 3
+    assert math.isclose(
+        volume(pocket["object_id"]), full_volume - hole_volume, abs_tol=1e-5
+    ), pocket
+    pattern = client.call(
+        "linear_pattern",
+        **args,
+        feature_id=pocket["object_id"],
+        axis="x",
+        spacing_mm=16,
+        occurrences=3,
+    )
+    pattern_id = pattern["object_id"]
+    assert math.isclose(
+        volume(pattern_id), full_volume - 3 * hole_volume, abs_tol=1e-5
+    ), pattern
+
+    def hole_centers() -> list[float]:
+        faces = client.call(
+            "list_subelements", document_id=document, object_id=pattern_id, kind="face"
+        )["subelements"]
+        return sorted(
+            round(face["center_mm"]["x"], 6) for face in faces if not face["planar"]
+        )
+
+    assert hole_centers() == [12, 28, 44]
+    client.call(
+        "set_property",
+        document_id=document,
+        object_id=pattern_id,
+        property_name=pattern["spacing_property"],
+        value=18 if pattern["spacing_property"] == "Offset" else 36,
+    )
+    recomputed = client.call("recompute_document", document_id=document)
+    assert recomputed["failure_count"] == 0 and not recomputed["error"], recomputed
+    assert hole_centers() == [12, 30, 48]
+
+    def corner_edge(object_id: str, x: float, y: float) -> str:
+        edges = client.call(
+            "list_subelements", document_id=document, object_id=object_id, kind="edge"
+        )["subelements"]
+        return next(
+            edge["name"]
+            for edge in edges
+            if abs(edge["center_mm"]["x"] - x) < 1e-6
+            and abs(edge["center_mm"]["y"] - y) < 1e-6
+            and math.isclose(edge["length_mm"], 8)
+        )
+
+    chamfer = client.call(
+        "chamfer_edges",
+        **args,
+        base_id=pattern_id,
+        edges=[corner_edge(pattern_id, 0, 0)],
+        size_mm=1,
+    )
+    chamfer_id = chamfer["object_id"]
+    assert volume(chamfer_id) < volume(pattern_id)
+    fillet = client.call(
+        "fillet_edges",
+        **args,
+        base_id=chamfer_id,
+        edges=[corner_edge(chamfer_id, 60, 30)],
+        radius_mm=0.8,
+    )
+    assert volume(fillet["object_id"]) < volume(chamfer_id)
+    history = client.call("inspect_body", **args)
+    assert history["tip_id"] == fillet["object_id"], history
+    assert [feature["object_id"] for feature in history["features"]] == [
+        item["object_id"]
+        for item in (profile, pad, hole, pocket, pattern, chamfer, fillet)
+    ], history
+    client.call(
+        "save_document_as",
+        document_id=document,
+        path=str(directory / "Mounting Plate.FCStd"),
+    )
+    close_document(client, document)
+
+
 def freecad_workflow(client: Client, directory: Path) -> None:
     opened = client.call("open_session")
     session = opened["session"]
@@ -641,6 +776,7 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         interchange_workflow(client, directory, plate)
         sketch_workflow(client, directory)
         sketch_refinement_workflow(client, directory)
+        part_design_workflow(client, directory)
     except Exception:
         # The disposable profile may still contain dirty documents after a failed assertion.
         with suppress(Exception):
@@ -659,7 +795,7 @@ def freecad_workflow(client: Client, directory: Path) -> None:
     closed = client.call("close_session")
     assert closed["state"] == "closed", closed
     print(
-        f"FreeCAD {session['version']}: verified editable sketches, modeling, document and viewport controls, STEP round-trip, and closed STL export."
+        f"FreeCAD {session['version']}: verified Part Design, sketch attachment and editing, document and viewport controls, STEP round-trip, and closed STL export."
     )
 
 
