@@ -1,8 +1,19 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
+from typing import Literal
 
-from .arguments import CommandError, dimension, label, nonempty_string, parameters
-from .mechanical import _choice, _flag, _kind, _number, _translation
+from .arguments import (
+    CommandError,
+    dimension,
+    label,
+    nonempty_string,
+    number,
+    parameters,
+    request_parser,
+    tagged_kind,
+    vector,
+)
 
 
 @dataclass(frozen=True)
@@ -19,11 +30,11 @@ def _primitive(value: object) -> Primitive:
         "sphere": ("radius_mm",),
         "plane": ("length_mm", "width_mm"),
     }
-    kind = _kind(value, tuple(dimensions))
+    kind = tagged_kind(value, tuple(dimensions))
     names = dimensions[kind]
     args = parameters(value, "kind", *names)
     if kind == "cone":
-        first, second = (_number(args[name], name) for name in names[:2])
+        first, second = (number(args[name], name) for name in names[:2])
         if min(first, second) < 0 or max(first, second) == 0:
             raise CommandError(
                 "invalid_arguments",
@@ -57,22 +68,22 @@ def _ids(value: object) -> tuple[str, ...]:
 class CreatePartPrimitive:
     document_id: str
     primitive: Primitive
-    label: str | None
+    label: str | None = None
 
 
 @dataclass(frozen=True)
 class CreatePartSketch:
     document_id: str
-    plane: str
-    offset_mm: float
-    label: str | None
+    plane: Literal["xy", "xz", "yz"]
+    offset_mm: float = 0
+    label: str | None = None
 
 
 @dataclass(frozen=True)
 class CreatePartGroup:
     document_id: str
     object_ids: tuple[str, ...]
-    label: str | None
+    label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -87,7 +98,7 @@ class ExtrudeShape:
     object_id: str
     direction: tuple[float, float, float]
     length_mm: float
-    solid: bool
+    solid: bool = True
 
 
 @dataclass(frozen=True)
@@ -95,9 +106,9 @@ class RevolveShape:
     document_id: str
     object_id: str
     direction: tuple[float, float, float]
-    center_mm: tuple[float, float, float] | None
     angle_deg: float
-    solid: bool
+    center_mm: tuple[float, float, float] | None = None
+    solid: bool = True
 
 
 @dataclass(frozen=True)
@@ -105,7 +116,7 @@ class BooleanShapes:
     document_id: str
     base_id: str
     tool_id: str
-    operation: str
+    operation: Literal["fuse", "cut", "common"]
 
 
 @dataclass(frozen=True)
@@ -172,162 +183,25 @@ Request = (
 )
 
 
-def parse_create_part_primitive(params: object) -> CreatePartPrimitive:
-    args = parameters(params, "document_id", "primitive", optional=("label",))
-    return CreatePartPrimitive(
-        nonempty_string(args["document_id"], "document_id"),
-        _primitive(args["primitive"]),
-        label(args["label"]) if "label" in args else None,
-    )
-
-
-def parse_create_part_sketch(params: object) -> CreatePartSketch:
-    args = parameters(params, "document_id", "plane", optional=("offset_mm", "label"))
-    return CreatePartSketch(
-        nonempty_string(args["document_id"], "document_id"),
-        _choice(args["plane"], "plane", ("xy", "xz", "yz")),
-        _number(args.get("offset_mm", 0), "offset_mm"),
-        label(args["label"]) if "label" in args else None,
-    )
-
-
-def parse_create_part_group(params: object) -> CreatePartGroup:
-    args = parameters(params, "document_id", "object_ids", optional=("label",))
-    return CreatePartGroup(
-        nonempty_string(args["document_id"], "document_id"),
-        _ids(args["object_ids"]),
-        label(args["label"]) if "label" in args else None,
-    )
-
-
-def parse_make_compound(params: object) -> MakeCompound:
-    args = parameters(params, "document_id", "object_ids")
-    return MakeCompound(
-        nonempty_string(args["document_id"], "document_id"),
-        _ids(args["object_ids"]),
-    )
-
-
-def parse_extrude_shape(params: object) -> ExtrudeShape:
-    args = parameters(
-        params,
-        "document_id",
-        "object_id",
-        "direction",
-        "length_mm",
-        optional=("solid",),
-    )
-    return ExtrudeShape(
-        nonempty_string(args["document_id"], "document_id"),
-        nonempty_string(args["object_id"], "object_id"),
-        _translation(args["direction"]),
-        dimension(args["length_mm"], "length_mm"),
-        _flag(args.get("solid", True), "solid"),
-    )
-
-
-def parse_revolve_shape(params: object) -> RevolveShape:
-    args = parameters(
-        params,
-        "document_id",
-        "object_id",
-        "direction",
-        "angle_deg",
-        optional=("center_mm", "solid"),
-    )
-    return RevolveShape(
-        nonempty_string(args["document_id"], "document_id"),
-        nonempty_string(args["object_id"], "object_id"),
-        _translation(args["direction"]),
-        _translation(args["center_mm"]) if "center_mm" in args else None,
-        _angle(args["angle_deg"]),
-        _flag(args.get("solid", True), "solid"),
-    )
-
-
-def parse_boolean_shapes(params: object) -> BooleanShapes:
-    args = parameters(params, "document_id", "base_id", "tool_id", "operation")
-    return BooleanShapes(
-        nonempty_string(args["document_id"], "document_id"),
-        nonempty_string(args["base_id"], "base_id"),
-        nonempty_string(args["tool_id"], "tool_id"),
-        _choice(args["operation"], "operation", ("fuse", "cut", "common")),
-    )
-
-
-def parse_section_shapes(params: object) -> SectionShapes:
-    args = parameters(params, "document_id", "base_id", "tool_id")
-    return SectionShapes(
-        nonempty_string(args["document_id"], "document_id"),
-        nonempty_string(args["base_id"], "base_id"),
-        nonempty_string(args["tool_id"], "tool_id"),
-    )
-
-
-def parse_slice_shape(params: object) -> SliceShape:
-    args = parameters(params, "document_id", "base_id", "tool_id")
-    return SliceShape(
-        nonempty_string(args["document_id"], "document_id"),
-        nonempty_string(args["base_id"], "base_id"),
-        nonempty_string(args["tool_id"], "tool_id"),
-    )
-
-
-def parse_refine_shape(params: object) -> RefineShape:
-    args = parameters(params, "document_id", "object_id")
-    return RefineShape(
-        nonempty_string(args["document_id"], "document_id"),
-        nonempty_string(args["object_id"], "object_id"),
-    )
-
-
-def parse_import_step_objects(params: object) -> ImportStepObjects:
-    args = parameters(params, "document_id", "path")
-    return ImportStepObjects(
-        nonempty_string(args["document_id"], "document_id"),
-        nonempty_string(args["path"], "path"),
-    )
-
-
-def parse_export_step_objects(params: object) -> ExportStepObjects:
-    args = parameters(params, "document_id", "object_ids", "path")
-    return ExportStepObjects(
-        nonempty_string(args["document_id"], "document_id"),
-        _ids(args["object_ids"]),
-        nonempty_string(args["path"], "path"),
-    )
-
-
-def parse_import_iges(params: object) -> ImportIges:
-    args = parameters(params, "document_id", "path")
-    return ImportIges(
-        nonempty_string(args["document_id"], "document_id"),
-        nonempty_string(args["path"], "path"),
-    )
-
-
-def parse_export_iges(params: object) -> ExportIges:
-    args = parameters(params, "document_id", "object_id", "path")
-    return ExportIges(
-        nonempty_string(args["document_id"], "document_id"),
-        nonempty_string(args["object_id"], "object_id"),
-        nonempty_string(args["path"], "path"),
-    )
-
-
 PARSERS: dict[str, Callable[[object], Request]] = {
-    "create_part_primitive": parse_create_part_primitive,
-    "create_part_sketch": parse_create_part_sketch,
-    "create_part_group": parse_create_part_group,
-    "make_compound": parse_make_compound,
-    "extrude_shape": parse_extrude_shape,
-    "revolve_shape": parse_revolve_shape,
-    "boolean_shapes": parse_boolean_shapes,
-    "section_shapes": parse_section_shapes,
-    "slice_shape": parse_slice_shape,
-    "refine_shape": parse_refine_shape,
-    "import_step_objects": parse_import_step_objects,
-    "export_step_objects": parse_export_step_objects,
-    "import_iges": parse_import_iges,
-    "export_iges": parse_export_iges,
+    "create_part_primitive": request_parser(
+        CreatePartPrimitive, primitive=_primitive, label=label
+    ),
+    "create_part_sketch": request_parser(CreatePartSketch, label=label),
+    "create_part_group": request_parser(CreatePartGroup, object_ids=_ids, label=label),
+    "make_compound": request_parser(MakeCompound, object_ids=_ids),
+    "extrude_shape": request_parser(
+        ExtrudeShape, direction=vector, length_mm=partial(dimension, name="length_mm")
+    ),
+    "revolve_shape": request_parser(
+        RevolveShape, direction=vector, center_mm=vector, angle_deg=_angle
+    ),
+    "boolean_shapes": request_parser(BooleanShapes),
+    "section_shapes": request_parser(SectionShapes),
+    "slice_shape": request_parser(SliceShape),
+    "refine_shape": request_parser(RefineShape),
+    "import_step_objects": request_parser(ImportStepObjects),
+    "export_step_objects": request_parser(ExportStepObjects, object_ids=_ids),
+    "import_iges": request_parser(ImportIges),
+    "export_iges": request_parser(ExportIges),
 }

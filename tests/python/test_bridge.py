@@ -13,12 +13,14 @@ from addon.freecad.cadela.protocol.documents import (
     RecomputeDocument,
     UndoDocument,
 )
+from addon.freecad.cadela.protocol.mechanical import CreateDatumPlane
 from addon.freecad.cadela.protocol.objects import (
     CreateBox,
     InspectObject,
     ListObjects,
     SetProperty,
 )
+from addon.freecad.cadela.protocol.part import ExtrudeShape
 from addon.freecad.cadela.protocol.part_design import CreatePad, PocketThroughAll
 from addon.freecad.cadela.protocol.sketcher import (
     CreateCircleSketch,
@@ -27,6 +29,39 @@ from addon.freecad.cadela.protocol.sketcher import (
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_part_requests_decode_defaults_and_checked_vectors(self) -> None:
+        self.assertEqual(
+            decode_request(
+                b'{"protocol":1,"command":"create_datum_plane","params":'
+                b'{"document_id":"Doc","body_id":"Body","plane":"xy"}}'
+            ),
+            CreateDatumPlane("Doc", "Body", plane="xy"),
+        )
+        self.assertEqual(
+            decode_request(
+                b'{"protocol":1,"command":"extrude_shape","params":'
+                b'{"document_id":"Doc","object_id":"Sketch","direction":'
+                b'{"x":0,"y":0,"z":1},"length_mm":2}}'
+            ),
+            ExtrudeShape("Doc", "Sketch", (0.0, 0.0, 1.0), 2.0),
+        )
+
+    def test_part_bridge_still_rejects_malformed_direct_requests(self) -> None:
+        prefix = (
+            b'{"protocol":1,"command":"extrude_shape","params":'
+            b'{"document_id":"Doc","object_id":"Sketch","direction":{"x":0,"y":0,"z":1},'
+        )
+        for parameters, message in (
+            (b'"length_mm":0', "positive dimension"),
+            (b'"length_mm":2,"solid":0', "Boolean"),
+            (b'"length_mm":2,"extra":2', "Expected parameters"),
+        ):
+            with (
+                self.subTest(parameters=parameters),
+                self.assertRaisesRegex(CommandError, message),
+            ):
+                decode_request(prefix + parameters + b"}}")
+
     def test_stl_export_rejects_invalid_tessellation_parameters(self) -> None:
         for linear, angular in (
             (b"0", b"15"),

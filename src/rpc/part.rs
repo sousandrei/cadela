@@ -1,4 +1,4 @@
-use super::{Translation, positive_dimension};
+use super::{Translation, positive_dimension, validation};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -27,34 +27,45 @@ enum BooleanKind {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Primitive {
     Box {
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         length_mm: f64,
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         width_mm: f64,
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         height_mm: f64,
     },
     Cylinder {
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         radius_mm: f64,
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         height_mm: f64,
     },
     Cone {
+        #[serde(deserialize_with = "validation::nonnegative")]
         #[schemars(range(min = 0))]
         radius1_mm: f64,
+        #[serde(deserialize_with = "validation::nonnegative")]
         #[schemars(range(min = 0))]
         radius2_mm: f64,
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         height_mm: f64,
     },
     Sphere {
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         radius_mm: f64,
     },
     Plane {
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         length_mm: f64,
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         width_mm: f64,
     },
@@ -89,6 +100,7 @@ pub(crate) struct CreatePartSketch {
 pub(crate) struct CreatePartGroup {
     #[schemars(length(min = 1))]
     document_id: String,
+    #[serde(deserialize_with = "validation::object_ids")]
     #[schemars(length(min = 1, max = 32))]
     object_ids: Vec<String>,
     #[schemars(length(min = 1, max = 128))]
@@ -101,6 +113,7 @@ pub(crate) struct CreatePartGroup {
 pub(crate) struct MakeCompound {
     #[schemars(length(min = 1))]
     document_id: String,
+    #[serde(deserialize_with = "validation::object_ids")]
     #[schemars(length(min = 1, max = 32))]
     object_ids: Vec<String>,
 }
@@ -113,6 +126,7 @@ pub(crate) struct ExtrudeShape {
     #[schemars(length(min = 1))]
     object_id: String,
     direction: Translation,
+    #[serde(deserialize_with = "validation::positive")]
     #[schemars(transform = positive_dimension)]
     length_mm: f64,
     #[serde(default = "default_solid")]
@@ -129,6 +143,7 @@ pub(crate) struct RevolveShape {
     direction: Translation,
     #[serde(skip_serializing_if = "Option::is_none")]
     center_mm: Option<Translation>,
+    #[serde(deserialize_with = "validation::sweep_angle")]
     #[schemars(transform = positive_dimension, range(max = 360))]
     angle_deg: f64,
     #[serde(default = "default_solid")]
@@ -191,6 +206,7 @@ pub(crate) struct ImportStepObjects {
 pub(crate) struct ExportStepObjects {
     #[schemars(length(min = 1))]
     document_id: String,
+    #[serde(deserialize_with = "validation::object_ids")]
     #[schemars(length(min = 1, max = 32))]
     object_ids: Vec<String>,
     path: PathBuf,

@@ -1,4 +1,4 @@
-use super::{Translation, positive_dimension};
+use super::{Translation, positive_dimension, validation};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
@@ -58,15 +58,19 @@ struct Support {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Recess {
     Counterbore {
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         diameter_mm: f64,
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         depth_mm: f64,
     },
     Countersink {
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         diameter_mm: f64,
-        #[schemars(transform = positive_dimension, range(max = 179))]
+        #[serde(deserialize_with = "validation::countersink_angle")]
+        #[schemars(transform = countersink_angle_schema)]
         angle_deg: f64,
     },
 }
@@ -75,10 +79,12 @@ enum Recess {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Extent {
     Length {
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         length_mm: f64,
     },
     Symmetric {
+        #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         length_mm: f64,
     },
@@ -164,10 +170,15 @@ pub(crate) struct CreateHole {
     body_id: String,
     #[schemars(length(min = 1))]
     sketch_id: String,
+    #[serde(deserialize_with = "validation::positive")]
     #[schemars(transform = positive_dimension)]
     diameter_mm: f64,
     #[schemars(transform = positive_dimension)]
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "validation::optional_positive"
+    )]
     depth_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recess: Option<Recess>,
@@ -246,4 +257,9 @@ pub(crate) struct SetSketchElementMode {
     #[schemars(length(min = 1))]
     sketch_id: String,
     mode: ElementMode,
+}
+
+fn countersink_angle_schema(schema: &mut schemars::Schema) {
+    positive_dimension(schema);
+    schema.insert("exclusiveMaximum".into(), 180.into());
 }

@@ -3,6 +3,7 @@ pub(crate) mod mechanical;
 pub(crate) mod part;
 pub(crate) mod part_design;
 pub(crate) mod sketcher;
+mod validation;
 
 use self::sketcher::{
     AddSketchConstraints, AddSketchGeometry, CreateSketch, SetSketchConstraint, SketchTarget,
