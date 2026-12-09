@@ -8,6 +8,7 @@ MAX_REQUEST_BYTES = 4096
 MAX_PROPERTY_NAMES = 24
 DEFAULT_OBJECT_LIMIT = 50
 MAX_OBJECT_LIMIT = 100
+MAX_CAPTURE_DIMENSION = 1024
 
 
 class CommandError(Exception):
@@ -76,6 +77,24 @@ class SaveDocumentAs:
     path: str
 
 
+@dataclass(frozen=True)
+class CaptureView:
+    document_id: str
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
+class MeasureObject:
+    document_id: str
+    object_id: str
+
+
+@dataclass(frozen=True)
+class GetSelection:
+    document_id: str | None
+
+
 Request = (
     Command
     | CreateDocument
@@ -86,6 +105,9 @@ Request = (
     | OpenDocument
     | SaveDocument
     | SaveDocumentAs
+    | CaptureView
+    | MeasureObject
+    | GetSelection
 )
 
 
@@ -186,6 +208,29 @@ def decode_request(line: bytes) -> Request:
             _nonempty_string(args["document_id"], "document_id"),
             _nonempty_string(args["path"], "path"),
         )
+    if command == "capture_view":
+        args = _parameters(
+            payload.get("params"), "document_id", optional=("width", "height")
+        )
+        return CaptureView(
+            _nonempty_string(args["document_id"], "document_id"),
+            _pixels(args.get("width", 640), "width"),
+            _pixels(args.get("height", 480), "height"),
+        )
+    if command == "measure_object":
+        args = _parameters(payload.get("params"), "document_id", "object_id")
+        return MeasureObject(
+            _nonempty_string(args["document_id"], "document_id"),
+            _nonempty_string(args["object_id"], "object_id"),
+        )
+    if command == "get_selection":
+        args = _parameters(payload.get("params"), optional=("document_id",))
+        document_id = args.get("document_id")
+        return GetSelection(
+            _nonempty_string(document_id, "document_id")
+            if document_id is not None
+            else None
+        )
     raise CommandError(
         "unknown_command", "The FreeCAD bridge does not support this command."
     )
@@ -214,6 +259,19 @@ def _property_names(value: object) -> tuple[str, ...] | None:
     return tuple(
         dict.fromkeys(_nonempty_string(name, "property name") for name in value)
     )
+
+
+def _pixels(value: object, name: str) -> int:
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not 1 <= value <= MAX_CAPTURE_DIMENSION
+    ):
+        raise CommandError(
+            "invalid_arguments",
+            f"{name} must be an integer from 1 to {MAX_CAPTURE_DIMENSION} pixels.",
+        )
+    return value
 
 
 def _nonempty_string(value: object, name: str) -> str:

@@ -64,6 +64,12 @@ class ProtocolTests(unittest.TestCase):
         )
         self.assertEqual(request, InspectObject("Doc", "Box", ()))
 
+    def test_view_capture_rejects_oversized_images(self) -> None:
+        with self.assertRaisesRegex(CommandError, "width must be an integer"):
+            decode_request(
+                b'{"protocol":1,"command":"capture_view","params":{"document_id":"Doc","width":1025}}'
+            )
+
 
 class BridgeTests(unittest.TestCase):
     @classmethod
@@ -134,6 +140,40 @@ class BridgeTests(unittest.TestCase):
         bridge.executing = True
         with self.assertRaisesRegex(CommandError, "already processing"):
             bridge._execute(CreateBox("Doc", 1, 2, 3))
+
+    def test_measurement_leaves_volume_empty_for_non_solid_shapes(self) -> None:
+        shape = Mock(
+            Solids=[],
+            BoundBox=Mock(
+                XMin=1,
+                YMin=2,
+                ZMin=3,
+                XMax=5,
+                YMax=6,
+                ZMax=3,
+                XLength=4,
+                YLength=4,
+                ZLength=0,
+            ),
+        )
+        shape.isNull.return_value = False
+        measurement = self.bridge_module.model.view.measure(
+            Mock(Name="Doc"), Mock(Name="Face", Shape=shape)
+        )
+        self.assertEqual(measurement["bounds_mm"]["size"], {"x": 4, "y": 4, "z": 0})
+        self.assertIsNone(measurement["volume_mm3"])
+
+    def test_capture_reports_missing_3d_view(self) -> None:
+        view = self.bridge_module.model.view
+        with (
+            patch.object(
+                view.Gui,
+                "getDocument",
+                return_value=Mock(activeView=Mock(return_value=None)),
+            ),
+            self.assertRaisesRegex(CommandError, "Open a 3D view"),
+        ):
+            view.capture(Mock(Name="Doc"), 640, 480)
 
     def test_object_cursor_survives_removal_and_cannot_cross_documents(self) -> None:
         objects = [

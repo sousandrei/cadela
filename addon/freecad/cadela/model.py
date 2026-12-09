@@ -7,14 +7,17 @@ from typing import TypedDict
 
 import FreeCAD as App
 
-from . import document_files, properties
+from . import document_files, properties, view
 from .protocol import (
+    CaptureView,
     Command,
     CommandError,
     CreateBox,
     CreateDocument,
+    GetSelection,
     InspectObject,
     ListObjects,
+    MeasureObject,
     OpenDocument,
     Request,
     SaveDocument,
@@ -69,6 +72,9 @@ Result = (
     | ObjectInspection
     | ObjectList
     | PropertyChange
+    | view.Capture
+    | view.Measurement
+    | view.Selection
 )
 
 
@@ -102,6 +108,20 @@ def execute(request: Request) -> Result | None:
         }
     if isinstance(request, SetProperty):
         return _set_property(request)
+    if isinstance(request, CaptureView):
+        return view.capture(
+            _document(request.document_id), request.width, request.height
+        )
+    if isinstance(request, MeasureObject):
+        document = _document(request.document_id)
+        return view.measure(document, _object(document, request.object_id))
+    if isinstance(request, GetSelection):
+        document = (
+            _document(request.document_id)
+            if request.document_id is not None
+            else App.ActiveDocument
+        )
+        return view.selection(document)
     return None
 
 

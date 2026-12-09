@@ -12,7 +12,7 @@ use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 
 const MARKER: &str = ".cadela-installation";
-const FILES: [(&str, &[u8]); 8] = [
+const FILES: [(&str, &[u8]); 9] = [
     ("package.xml", include_bytes!("../../addon/package.xml")),
     (
         "freecad/cadela/__init__.py",
@@ -41,6 +41,10 @@ const FILES: [(&str, &[u8]); 8] = [
     (
         "freecad/cadela/document_files.py",
         include_bytes!("../../addon/freecad/cadela/document_files.py"),
+    ),
+    (
+        "freecad/cadela/view.py",
+        include_bytes!("../../addon/freecad/cadela/view.py"),
     ),
 ];
 

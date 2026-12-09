@@ -136,3 +136,61 @@ pub(super) struct PropertyChange {
     property: Property,
     changed: bool,
 }
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct CaptureMetadata {
+    document_id: String,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Deserialize)]
+pub(super) struct CapturedView {
+    #[serde(flatten)]
+    pub(super) metadata: CaptureMetadata,
+    pub(super) image_base64: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Point {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Bounds {
+    minimum: Point,
+    maximum: Point,
+    size: Point,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Measurement {
+    document_id: String,
+    object_id: String,
+    bounds_mm: Bounds,
+    #[schemars(
+        description = "Solid volume in cubic millimeters, or null when the shape contains no solids."
+    )]
+    volume_mm3: Option<f64>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct SelectionItem {
+    document_id: String,
+    object_id: String,
+    #[schemars(
+        description = "Selected FreeCAD subelements. An empty list means the whole object was selected.",
+        length(max = 50)
+    )]
+    subelements: Vec<String>,
+    subelements_truncated: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Selection {
+    #[schemars(length(max = 50))]
+    selection: Vec<SelectionItem>,
+    truncated: bool,
+}

@@ -2,7 +2,10 @@ mod output;
 
 use rmcp::{
     ServerHandler, ServiceExt,
-    handler::server::wrapper::{Json, Parameters},
+    handler::server::{
+        tool::schema_for_output,
+        wrapper::{Json, Parameters},
+    },
     model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
     transport::stdio,
@@ -12,8 +15,8 @@ use serde::de::DeserializeOwned;
 use crate::{
     freecad::{Action, Options},
     rpc::{
-        Command, CreateBox, CreateDocument, InspectObject, ListObjects, OpenDocument, SaveDocument,
-        SaveDocumentAs, SetProperty,
+        CaptureView, Command, CreateBox, CreateDocument, GetSelection, InspectObject, ListObjects,
+        MeasureObject, OpenDocument, SaveDocument, SaveDocumentAs, SetProperty,
     },
 };
 
@@ -181,6 +184,57 @@ impl CadelaServer {
         Parameters(args): Parameters<SetProperty>,
     ) -> Result<Json<output::PropertyChange>, CallToolResult> {
         tool_result(self.options.model(Command::SetProperty(args)).await)
+    }
+
+    #[tool(
+        description = "Capture a PNG of the document's current 3D view without changing its camera. The image is returned as MCP image content.",
+        output_schema = schema_for_output::<output::CaptureMetadata>(),
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn freecad_capture_view(
+        &self,
+        Parameters(args): Parameters<CaptureView>,
+    ) -> CallToolResult {
+        let captured = match tool_result::<output::CapturedView>(
+            self.options.model(Command::CaptureView(args)).await,
+        ) {
+            Ok(Json(captured)) => captured,
+            Err(error) => return error,
+        };
+        match serde_json::to_value(captured.metadata) {
+            Ok(metadata) => {
+                let mut result = CallToolResult::structured(metadata);
+                result
+                    .content
+                    .push(ContentBlock::image(captured.image_base64, "image/png"));
+                result
+            }
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!(
+                "Could not encode viewport metadata: {error}"
+            ))]),
+        }
+    }
+
+    #[tool(
+        description = "Measure an object's axis-aligned bounding box in millimeters and its solid volume in cubic millimeters. The volume is null for shapes without solids.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn freecad_measure_object(
+        &self,
+        Parameters(args): Parameters<MeasureObject>,
+    ) -> Result<Json<output::Measurement>, CallToolResult> {
+        tool_result(self.options.model(Command::MeasureObject(args)).await)
+    }
+
+    #[tool(
+        description = "Read the current selection in a FreeCAD document, including selected faces, edges, and vertices. Omit the document ID for the active document.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn freecad_get_selection(
+        &self,
+        Parameters(args): Parameters<GetSelection>,
+    ) -> Result<Json<output::Selection>, CallToolResult> {
+        tool_result(self.options.model(Command::GetSelection(args)).await)
     }
 }
 

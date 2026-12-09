@@ -134,6 +134,7 @@ class Bridge:
             "property_editing": True,
             "document_files": True,
             "bounded_results": True,
+            "viewport_tools": True,
         }
         close = False
         try:

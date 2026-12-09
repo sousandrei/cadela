@@ -12,6 +12,7 @@ use tokio::{
 const PROTOCOL: u8 = 1;
 const MAX_REQUEST: usize = 4096;
 const MAX_REPLY: u64 = 256 * 1024;
+const MAX_CAPTURE_REPLY: u64 = 1536 * 1024;
 
 #[derive(Serialize)]
 #[serde(tag = "command", content = "params", rename_all = "snake_case")]
@@ -27,6 +28,9 @@ pub(crate) enum Command {
     OpenDocument(OpenDocument),
     SaveDocument(SaveDocument),
     SaveDocumentAs(SaveDocumentAs),
+    CaptureView(CaptureView),
+    MeasureObject(MeasureObject),
+    GetSelection(GetSelection),
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -165,6 +169,51 @@ pub(crate) struct SaveDocumentAs {
     path: String,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CaptureView {
+    #[schemars(
+        description = "Internal document ID returned by freecad_list_documents.",
+        length(min = 1)
+    )]
+    document_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Image width in pixels. Defaults to 640.",
+        range(min = 1, max = 1024)
+    )]
+    width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Image height in pixels. Defaults to 480.",
+        range(min = 1, max = 1024)
+    )]
+    height: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MeasureObject {
+    #[schemars(description = "Internal document ID.", length(min = 1))]
+    document_id: String,
+    #[schemars(
+        description = "Internal object ID returned by freecad_list_objects.",
+        length(min = 1)
+    )]
+    object_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GetSelection {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Internal document ID. Omit to use the active FreeCAD document.",
+        length(min = 1)
+    )]
+    document_id: Option<String>,
+}
+
 #[derive(Serialize)]
 struct Request {
     protocol: u8,
@@ -185,6 +234,8 @@ pub(crate) struct Session {
     document_files: bool,
     #[serde(default)]
     bounded_results: bool,
+    #[serde(default)]
+    viewport_tools: bool,
 }
 
 #[derive(Deserialize)]
@@ -245,6 +296,15 @@ impl Connection {
                 "The running Cadela add-on does not support document file operations. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(
+            command,
+            Command::CaptureView(_) | Command::MeasureObject(_) | Command::GetSelection(_)
+        ) {
+            ensure!(
+                self.session.viewport_tools,
+                "The running Cadela add-on does not support viewport tools. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -299,6 +359,10 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
             30,
             "FreeCAD did not respond in time. Check the document and destination file before retrying.",
         ),
+        Command::CaptureView(_) => (
+            15,
+            "FreeCAD did not respond in time while rendering the 3D view.",
+        ),
         Command::CreateDocument(_) | Command::CreateBox(_) | Command::SetProperty(_) => (
             10,
             "FreeCAD did not respond in time. The edit outcome is unknown. Check the document before retrying.",
@@ -318,6 +382,11 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
 }
 
 async fn exchange(address: &str, pid: u32, command: Command) -> Result<Reply> {
+    let reply_limit = if matches!(command, Command::CaptureView(_)) {
+        MAX_CAPTURE_REPLY
+    } else {
+        MAX_REPLY
+    };
     let mut request = serde_json::to_vec(&Request {
         protocol: PROTOCOL,
         command,
@@ -332,7 +401,7 @@ async fn exchange(address: &str, pid: u32, command: Command) -> Result<Reply> {
         .context("Could not connect to the FreeCAD bridge")?;
     stream.write_all(&request).await?;
     let mut line = Vec::new();
-    BufReader::new(stream.take(MAX_REPLY))
+    BufReader::new(stream.take(reply_limit))
         .read_until(b'\n', &mut line)
         .await?;
     ensure!(line.ends_with(b"\n"), "Incomplete FreeCAD bridge reply");
