@@ -1,0 +1,40 @@
+[project]
+name = "cadela-freecad-addon"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+[dependency-groups]
+dev = ["ruff", "ty"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+src = ["addon"]
+include = ["*.py", "*.pyi"]
+extend-exclude = ["target"]
+
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.ruff.lint.isort]
+known-third-party = ["FreeCAD", "FreeCADGui", "PySide2", "PySide6"]
+
+[tool.ty.src]
+include = ["addon"]
+
+[tool.ty.environment]
+root = ["addon"]
+
+[[tool.ty.overrides]]
+include = ["addon"]
+
+[tool.ty.overrides.analysis]
+allowed-unresolved-imports = [
+    "FreeCAD",
+    "FreeCADGui",
+    "PySide2.QtCore",
+    "PySide2.QtNetwork",
+    "PySide6.QtCore",
+    "PySide6.QtNetwork",
+]

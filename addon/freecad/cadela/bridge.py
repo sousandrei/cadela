@@ -1,7 +1,7 @@
 import json
 import os
-from pathlib import Path
 import secrets
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import FreeCAD as App
@@ -42,10 +42,15 @@ class Bridge:
             raise RuntimeError(self.server.errorString())
         self.server.newConnection.connect(self.accept)
         temporary = self.record.with_suffix(".tmp")
-        temporary.write_text(json.dumps({
-            "address": self.server.fullServerName(),
-            "generation": self.generation,
-        }), encoding="utf-8")
+        temporary.write_text(
+            json.dumps(
+                {
+                    "address": self.server.fullServerName(),
+                    "generation": self.generation,
+                }
+            ),
+            encoding="utf-8",
+        )
         temporary.replace(self.record)
         QCoreApplication.instance().aboutToQuit.connect(self.stop)
         self.watch = QTimer(self.server)

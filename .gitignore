@@ -1,4 +1,8 @@
 /target/
+/.venv/
+.ruff_cache/
+__pycache__/
+*.py[cod]
 
 /.agents/skills/
 /.claude/skills/
