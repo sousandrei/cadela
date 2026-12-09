@@ -51,7 +51,12 @@ def object_identity(document: App.Document, obj: App.DocumentObject) -> ObjectId
 
 
 @contextmanager
-def transaction(document: App.Document, label: str) -> Generator[None, None, None]:
+def transaction(
+    document: App.Document,
+    label: str,
+    *,
+    refresh_on_abort: App.DocumentObject | None = None,
+) -> Generator[None, None, None]:
     if document.HasPendingTransaction:
         raise CommandError(
             "document_busy", "Finish the active edit in FreeCAD and retry."
@@ -64,6 +69,9 @@ def transaction(document: App.Document, label: str) -> Generator[None, None, Non
     except Exception:
         try:
             document.abortTransaction()
+            if refresh_on_abort is not None:
+                refresh_on_abort.touch()
+                document.recompute()
         except Exception as error:  # noqa: BLE001 -- Preserve the modeling error if rollback also fails.
             App.Console.PrintError(f"Cadela could not roll back {label}: {error}\n")
         raise
@@ -109,11 +117,14 @@ def shape_in_document(obj: App.DocumentObject) -> Part.Shape:
 
 
 def undoable_transaction(
-    document: App.Document, label: str
+    document: App.Document,
+    label: str,
+    *,
+    refresh_on_abort: App.DocumentObject | None = None,
 ) -> AbstractContextManager[None]:
     if not document.UndoMode:
         raise CommandError(
             "undo_disabled",
             "Enable Undo in FreeCAD to apply edits that can be rolled back.",
         )
-    return transaction(document, label)
+    return transaction(document, label, refresh_on_abort=refresh_on_abort)

@@ -10,6 +10,7 @@ mod part;
 mod part_design;
 mod session;
 mod sketcher;
+mod spreadsheet;
 mod viewport;
 
 use rmcp::{
@@ -41,6 +42,7 @@ impl CadelaServer {
             + Self::part_tools()
             + Self::sketcher_tools()
             + Self::part_design_tools()
+            + Self::spreadsheet_tools()
     }
 }
 

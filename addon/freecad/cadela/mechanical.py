@@ -16,6 +16,7 @@ from .native import (
 )
 from .protocol import CommandError
 from .protocol import mechanical as requests
+from .spreadsheet import require_sheet
 
 _SHEET = "CadelaParameters"
 _POINTS = {"start": 1, "end": 2, "center": 3}
@@ -328,7 +329,11 @@ def set_named_parameter(
 def bind_parameter(
     document: App.Document, request: requests.BindParameter
 ) -> App.DocumentObject:
-    sheet = _parameters(document, create=False)
+    sheet = (
+        _parameters(document, create=False)
+        if request.sheet_id is None
+        else require_sheet(document, request.sheet_id)
+    )
     if not sheet.getCellFromAlias(request.alias):
         raise CommandError(
             "parameter_not_found", f"No parameter alias {request.alias!r}."

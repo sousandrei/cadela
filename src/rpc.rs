@@ -5,6 +5,7 @@ pub(crate) mod mechanical;
 pub(crate) mod part;
 pub(crate) mod part_design;
 pub(crate) mod sketcher;
+pub(crate) mod spreadsheet;
 mod validation;
 
 use self::sketcher::{
@@ -29,6 +30,9 @@ const MAX_CAPTURE_REPLY: u64 = 1536 * 1024;
 #[derive(Serialize)]
 #[serde(tag = "command", content = "params", rename_all = "snake_case")]
 pub(crate) enum Command {
+    CreateSpreadsheet(spreadsheet::CreateSpreadsheet),
+    ReadSpreadsheetCells(spreadsheet::ReadSpreadsheetCells),
+    SetSpreadsheetCells(spreadsheet::SetSpreadsheetCells),
     CreateAssembly(assembly::CreateAssembly),
     InspectAssembly(assembly::InspectAssembly),
     InsertAssemblyComponent(assembly::InsertAssemblyComponent),
@@ -686,6 +690,8 @@ pub(crate) struct Session {
     native_assembly: bool,
     #[serde(default)]
     parametric_advanced: bool,
+    #[serde(default)]
+    spreadsheet_editing: bool,
 }
 
 #[derive(Deserialize)]
@@ -808,6 +814,18 @@ impl Connection {
             ensure!(
                 self.session.interchange,
                 "The running Cadela add-on does not support STEP or STL interchange. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(
+            &command,
+            Command::CreateSpreadsheet(_)
+                | Command::ReadSpreadsheetCells(_)
+                | Command::SetSpreadsheetCells(_)
+        ) || matches!(&command, Command::BindParameter(args) if args.sheet_id.is_some())
+        {
+            ensure!(
+                self.session.spreadsheet_editing,
+                "The running Cadela add-on does not support spreadsheet editing. Install the current add-on and restart FreeCAD."
             );
         }
         if matches!(&command, Command::AddSketchGeometry(args) if args.uses_advanced_geometry())
@@ -1068,6 +1086,7 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::MirrorFeature(_)
         | Command::SetNamedParameter(_)
         | Command::BindParameter(_)
+        | Command::SetSpreadsheetCells(_)
         | Command::MoveSketchPoint(_)
         | Command::CreatePartPrimitive(_)
         | Command::CreatePartSketch(_)

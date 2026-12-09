@@ -17,6 +17,7 @@ from . import (
     part,
     part_design,
     sketcher,
+    spreadsheet,
     view,
 )
 from .native import ObjectIdentity
@@ -31,6 +32,7 @@ from .protocol import objects as object_requests
 from .protocol import part as standalone_requests
 from .protocol import part_design as part_requests
 from .protocol import sketcher as sketch_requests
+from .protocol import spreadsheet as sheet_requests
 
 
 class Capabilities(TypedDict):
@@ -120,10 +122,17 @@ Result = (
     | assembly.AssemblySolve
     | assembly.AssemblyMotion
     | advanced_design.FeatureState
+    | spreadsheet.Cells
 )
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, sheet_requests.CreateSpreadsheet):
+        return spreadsheet.create_spreadsheet(request)
+    if isinstance(request, sheet_requests.ReadSpreadsheetCells):
+        return spreadsheet.read_spreadsheet_cells(request)
+    if isinstance(request, sheet_requests.SetSpreadsheetCells):
+        return spreadsheet.set_spreadsheet_cells(request)
     if isinstance(request, advanced_requests.LoftProfiles):
         return advanced_design.loft_profiles(request)
     if isinstance(request, advanced_requests.SweepProfile):

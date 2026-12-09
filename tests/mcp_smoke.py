@@ -2106,6 +2106,86 @@ def advanced_design_workflow(client: Client, directory: Path) -> None:
     close_document(client, doc["document_id"])
 
 
+def spreadsheet_workflow(client: Client, directory: Path) -> None:
+    doc = {
+        "document_id": client.call("create_document", label="Clamp Table")[
+            "document_id"
+        ]
+    }
+    sheet_id = client.call("create_spreadsheet", **doc, label="Clamp Parameters")[
+        "object_id"
+    ]
+    sheet = {**doc, "sheet_id": sheet_id}
+    result = client.call(
+        "set_spreadsheet_cells",
+        **sheet,
+        cells=[
+            {"address": "A1", "content": "40 mm", "alias": "JawWidth"},
+            {"address": "B1", "content": "=JawWidth + 6 mm", "alias": "BlankWidth"},
+        ],
+    )
+    assert result["valid"] and result["cells"][1]["content"].startswith("="), result
+    requested = client.call("read_spreadsheet_cells", **sheet, addresses=["B1", "C1"])[
+        "cells"
+    ]
+    assert requested[0]["alias"] == "BlankWidth"
+    assert (
+        float(requested[0]["value"].split()[0]) == 46 and requested[1]["value"] is None
+    )
+
+    body = client.call("create_body", **doc)["object_id"]
+    target = {**doc, "body_id": body}
+    sketch = client.call(
+        "create_rectangle_sketch", **target, width_mm=46, height_mm=24
+    )["object_id"]
+    client.call(
+        "bind_parameter",
+        **sheet,
+        object_id=sketch,
+        property_name="Constraints.Width",
+        alias="BlankWidth",
+    )
+    pad = client.call("pad_sketch", **target, sketch_id=sketch, thickness_mm=10)[
+        "object_id"
+    ]
+
+    def width() -> float:
+        return client.call("measure_object", **doc, object_id=pad)["bounds_mm"]["size"][
+            "x"
+        ]
+
+    assert math.isclose(width(), 46)
+    client.call(
+        "set_spreadsheet_cells", **sheet, cells=[{"address": "A1", "content": "54 mm"}]
+    )
+    assert math.isclose(width(), 60)
+    failure = client.request(
+        "tools/call",
+        {
+            "name": "set_spreadsheet_cells",
+            "arguments": {
+                **sheet,
+                "cells": [
+                    {"address": "A1", "content": "90 mm"},
+                    {"address": "D1", "content": "=2/0"},
+                ],
+            },
+        },
+    )
+    assert failure["isError"] and math.isclose(width(), 60), failure
+    restored = client.call("read_spreadsheet_cells", **sheet, addresses=["A1", "D1"])
+    assert restored["valid"] and restored["cells"][1]["value"] is None, restored
+    client.call("undo_document", **doc)
+    assert math.isclose(width(), 46)
+
+    path = str(directory / "Clamp Table.FCStd")
+    client.call("save_document_as", **doc, path=path)
+    close_document(client, doc["document_id"])
+    doc["document_id"] = client.call("open_document", path=path)["document_id"]
+    assert math.isclose(width(), 46)
+    close_document(client, doc["document_id"])
+
+
 def freecad_workflow(client: Client, directory: Path) -> None:
     status = client.call("get_status")
     assert status["addon"] == "missing", status
@@ -2141,6 +2221,7 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         standalone_part_workflow(client, directory)
         native_assembly_workflow(client, directory)
         advanced_design_workflow(client, directory)
+        spreadsheet_workflow(client, directory)
     except Exception:
         # The disposable profile may still contain dirty documents after a failed assertion.
         with suppress(Exception):

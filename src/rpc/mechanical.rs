@@ -227,13 +227,19 @@ pub(crate) struct SetNamedParameter {
 #[serde(deny_unknown_fields)]
 pub(crate) struct BindParameter {
     #[schemars(length(min = 1))]
-    document_id: String,
+    pub(super) document_id: String,
     #[schemars(length(min = 1))]
-    object_id: String,
+    pub(super) object_id: String,
     #[schemars(pattern("^(Constraints\\.)?[A-Za-z_][A-Za-z0-9_]{0,63}$"))]
-    property_name: String,
+    pub(super) property_name: String,
     #[schemars(pattern("^[A-Za-z_][A-Za-z0-9_]{0,63}$"))]
-    alias: String,
+    pub(super) alias: String,
+    #[schemars(
+        length(min = 1),
+        description = "Spreadsheet object ID. Omit to use the default Cadela parameter sheet."
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) sheet_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

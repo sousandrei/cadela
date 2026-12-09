@@ -33,6 +33,7 @@ impl Options {
         rpc::assembly::validate(&command)?;
         rpc::sketcher::validate(&command)?;
         rpc::advanced_design::validate(&command)?;
+        rpc::spreadsheet::validate(&command)?;
         let executable = discovery::executable(self.executable.as_deref())?;
         let profile = discovery::profile(self, executable.as_deref()).await?;
         let addon = Addon::new(&profile);

@@ -183,6 +183,7 @@ class BindParameter:
     object_id: str
     property_name: str
     alias: str
+    sheet_id: str | None = None
 
 
 @dataclass(frozen=True)

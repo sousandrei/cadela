@@ -29,6 +29,7 @@ from .protocol import (
     decode_request,
     mechanical,
     part,
+    spreadsheet,
 )
 from .protocol.components import CreateLinkedComponent
 from .protocol.documents import (
@@ -200,6 +201,7 @@ class Bridge:
             "part_modeling": True,
             "native_assembly": self.native_assembly,
             "parametric_advanced": True,
+            "spreadsheet_editing": True,
         }
         close = False
         try:
@@ -237,6 +239,7 @@ class Bridge:
             (
                 CreateBox,
                 advanced_design.Request,
+                spreadsheet.Mutation,
                 mechanical.Request,
                 assembly.Mutation,
                 part.Request,

@@ -97,7 +97,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Drive a scalar property or a named dimensional sketch constraint with an alias from the Cadela Parameters spreadsheet.",
+        description = "Drive a scalar property or named dimensional sketch constraint with an alias from a native spreadsheet. Omit sheet_id to use the default Cadela Parameters spreadsheet.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn bind_parameter(

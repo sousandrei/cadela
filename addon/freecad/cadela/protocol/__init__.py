@@ -14,6 +14,7 @@ from . import objects as objects
 from . import part as part
 from . import part_design as part_design
 from . import sketcher as sketcher
+from . import spreadsheet as spreadsheet
 from . import viewport as viewport
 from .arguments import CommandError as CommandError
 from .objects import MAX_PROPERTY_NAMES as MAX_PROPERTY_NAMES
@@ -34,6 +35,7 @@ Request = (
     Command
     | advanced_design.Request
     | assembly.Request
+    | spreadsheet.Request
     | mechanical.Request
     | part.Request
     | documents.CreateDocument
@@ -90,6 +92,7 @@ Request = (
 _PARSERS: dict[str, Callable[[object], Request]] = {
     **advanced_design.PARSERS,
     **assembly.PARSERS,
+    **spreadsheet.PARSERS,
     **part.PARSERS,
     **mechanical.PARSERS,
     "create_document": documents.parse_create_document,
