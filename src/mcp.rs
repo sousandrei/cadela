@@ -1,10 +1,13 @@
+mod output;
+
 use rmcp::{
     ServerHandler, ServiceExt,
-    handler::server::wrapper::Parameters,
+    handler::server::wrapper::{Json, Parameters},
     model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
     transport::stdio,
 };
+use serde::de::DeserializeOwned;
 
 use crate::{
     freecad::{Action, Options},
@@ -24,8 +27,8 @@ impl CadelaServer {
         description = "Install or update the bundled Cadela add-on in the selected FreeCAD profile.",
         annotations(idempotent_hint = true, open_world_hint = false)
     )]
-    async fn freecad_install(&self) -> CallToolResult {
-        self.run(Action::Install).await
+    async fn freecad_install(&self) -> Result<Json<output::AddonChange>, CallToolResult> {
+        tool_result(self.options.run(Action::Install).await)
     }
 
     #[tool(
@@ -36,16 +39,16 @@ impl CadelaServer {
             open_world_hint = false
         )
     )]
-    async fn freecad_uninstall(&self) -> CallToolResult {
-        self.run(Action::Uninstall).await
+    async fn freecad_uninstall(&self) -> Result<Json<output::AddonChange>, CallToolResult> {
+        tool_result(self.options.run(Action::Uninstall).await)
     }
 
     #[tool(
         description = "Report the FreeCAD installation, active profile, add-on state, and reachable bridge sessions.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
-    async fn freecad_status(&self) -> CallToolResult {
-        self.run(Action::Status).await
+    async fn freecad_status(&self) -> Result<Json<output::Status>, CallToolResult> {
+        tool_result(self.options.run(Action::Status).await)
     }
 
     #[tool(
@@ -56,31 +59,31 @@ impl CadelaServer {
             open_world_hint = false
         )
     )]
-    async fn freecad_open(&self) -> CallToolResult {
-        self.run(Action::Open).await
+    async fn freecad_open(&self) -> Result<Json<output::OpenSession>, CallToolResult> {
+        tool_result(self.options.run(Action::Open).await)
     }
 
     #[tool(
         description = "Connect to the Cadela bridge in an already running FreeCAD session.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
-    async fn freecad_connect(&self) -> CallToolResult {
-        self.run(Action::Connect).await
+    async fn freecad_connect(&self) -> Result<Json<output::ConnectedSession>, CallToolResult> {
+        tool_result(self.options.run(Action::Connect).await)
     }
 
     #[tool(
         description = "Request normal FreeCAD shutdown. FreeCAD may prompt the user to save changes.",
         annotations(idempotent_hint = true, open_world_hint = false)
     )]
-    async fn freecad_close(&self) -> CallToolResult {
-        self.run(Action::Close).await
+    async fn freecad_close(&self) -> Result<Json<output::CloseSession>, CallToolResult> {
+        tool_result(self.options.run(Action::Close).await)
     }
 
     #[tool(
         description = "List open FreeCAD documents and their internal IDs.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
-    async fn freecad_list_documents(&self) -> CallToolResult {
+    async fn freecad_list_documents(&self) -> Result<Json<output::DocumentList>, CallToolResult> {
         tool_result(self.options.model(Command::ListDocuments).await)
     }
 
@@ -91,7 +94,7 @@ impl CadelaServer {
     async fn freecad_create_document(
         &self,
         Parameters(args): Parameters<CreateDocument>,
-    ) -> CallToolResult {
+    ) -> Result<Json<output::Document>, CallToolResult> {
         tool_result(self.options.model(Command::CreateDocument(args)).await)
     }
 
@@ -106,7 +109,7 @@ impl CadelaServer {
     async fn freecad_open_document(
         &self,
         Parameters(args): Parameters<OpenDocument>,
-    ) -> CallToolResult {
+    ) -> Result<Json<output::Document>, CallToolResult> {
         tool_result(self.options.model(Command::OpenDocument(args)).await)
     }
 
@@ -117,7 +120,7 @@ impl CadelaServer {
     async fn freecad_save_document(
         &self,
         Parameters(args): Parameters<SaveDocument>,
-    ) -> CallToolResult {
+    ) -> Result<Json<output::Document>, CallToolResult> {
         tool_result(self.options.model(Command::SaveDocument(args)).await)
     }
 
@@ -128,7 +131,7 @@ impl CadelaServer {
     async fn freecad_save_document_as(
         &self,
         Parameters(args): Parameters<SaveDocumentAs>,
-    ) -> CallToolResult {
+    ) -> Result<Json<output::Document>, CallToolResult> {
         tool_result(self.options.model(Command::SaveDocumentAs(args)).await)
     }
 
@@ -136,29 +139,32 @@ impl CadelaServer {
         description = "Add an editable parametric box to a FreeCAD document in one undo step. Specify all three dimensions in millimeters.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
-    async fn freecad_create_box(&self, Parameters(args): Parameters<CreateBox>) -> CallToolResult {
+    async fn freecad_create_box(
+        &self,
+        Parameters(args): Parameters<CreateBox>,
+    ) -> Result<Json<output::Object>, CallToolResult> {
         tool_result(self.options.model(Command::CreateBox(args)).await)
     }
 
     #[tool(
-        description = "Read a FreeCAD object's identity, scalar properties, units, and which properties can be edited. Includes box dimensions when applicable.",
+        description = "Read a FreeCAD object's identity and box dimensions. Supply property_names for specific scalar properties and their units and editability, or omit it for a bounded preview.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn freecad_inspect_object(
         &self,
         Parameters(args): Parameters<InspectObject>,
-    ) -> CallToolResult {
+    ) -> Result<Json<output::Inspection>, CallToolResult> {
         tool_result(self.options.model(Command::InspectObject(args)).await)
     }
 
     #[tool(
-        description = "List objects in an open FreeCAD document with their internal object IDs, labels, and types.",
+        description = "List a page of objects in an open FreeCAD document. Pass next_cursor as cursor to continue, or stop when next_cursor is null.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn freecad_list_objects(
         &self,
         Parameters(args): Parameters<ListObjects>,
-    ) -> CallToolResult {
+    ) -> Result<Json<output::ObjectPage>, CallToolResult> {
         tool_result(self.options.model(Command::ListObjects(args)).await)
     }
 
@@ -173,20 +179,21 @@ impl CadelaServer {
     async fn freecad_set_property(
         &self,
         Parameters(args): Parameters<SetProperty>,
-    ) -> CallToolResult {
+    ) -> Result<Json<output::PropertyChange>, CallToolResult> {
         tool_result(self.options.model(Command::SetProperty(args)).await)
-    }
-
-    async fn run(&self, action: Action) -> CallToolResult {
-        tool_result(self.options.run(action).await)
     }
 }
 
-fn tool_result(result: anyhow::Result<serde_json::Value>) -> CallToolResult {
-    match result {
-        Ok(value) => CallToolResult::structured(value),
-        Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]),
-    }
+fn tool_result<T: DeserializeOwned>(
+    result: anyhow::Result<serde_json::Value>,
+) -> Result<Json<T>, CallToolResult> {
+    result
+        .and_then(|value| {
+            serde_json::from_value(value)
+                .map(Json)
+                .map_err(|error| anyhow::anyhow!("FreeCAD returned an invalid result: {error}"))
+        })
+        .map_err(|error| CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]))
 }
 
 #[tool_handler]
@@ -204,4 +211,29 @@ pub(crate) async fn serve_stdio(options: Options) -> anyhow::Result<()> {
         .waiting()
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_advertise_object_outputs_and_box_ranges() {
+        let tools = CadelaServer::tool_router().list_all();
+        for tool in &tools {
+            let schema = tool.output_schema.as_ref().expect(&tool.name);
+            assert_eq!(schema["type"], "object", "{}", tool.name);
+        }
+
+        let create_box = tools
+            .iter()
+            .find(|tool| tool.name == "freecad_create_box")
+            .unwrap();
+        for field in ["length_mm", "width_mm", "height_mm"] {
+            assert_eq!(
+                create_box.input_schema["properties"][field]["exclusiveMinimum"],
+                0
+            );
+        }
+    }
 }

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from contextlib import contextmanager
+from heapq import nsmallest
 from typing import TypedDict
 
 import FreeCAD as App
@@ -36,6 +37,7 @@ class ObjectIdentity(TypedDict):
     document_id: str
     object_id: str
     label: str
+    label_truncated: bool
     type_id: str
 
 
@@ -45,10 +47,12 @@ class ObjectInfo(ObjectIdentity):
 
 class ObjectInspection(ObjectInfo):
     properties: list[properties.PropertyInfo]
+    properties_truncated: bool
 
 
 class ObjectList(TypedDict):
     objects: list[ObjectIdentity]
+    next_cursor: str | None
 
 
 class PropertyChange(TypedDict):
@@ -86,14 +90,16 @@ def execute(request: Request) -> Result | None:
     if isinstance(request, CreateBox):
         return _create_box(request)
     if isinstance(request, ListObjects):
-        document = _document(request.document_id)
-        return {
-            "objects": [_object_identity(document, obj) for obj in document.Objects]
-        }
+        return _list_objects(request)
     if isinstance(request, InspectObject):
         document = _document(request.document_id)
         obj = _object(document, request.object_id)
-        return {**_object_info(document, obj), "properties": properties.inspect(obj)}
+        preview, truncated = properties.inspect(obj, request.property_names)
+        return {
+            **_object_info(document, obj),
+            "properties": preview,
+            "properties_truncated": truncated,
+        }
     if isinstance(request, SetProperty):
         return _set_property(request)
     return None
@@ -119,11 +125,39 @@ def _object(document: App.Document, object_id: str) -> App.DocumentObject:
 
 
 def _object_identity(document: App.Document, obj: App.DocumentObject) -> ObjectIdentity:
+    label = obj.Label
     return {
         "document_id": document.Name,
         "object_id": obj.Name,
-        "label": obj.Label,
+        "label": label[:256],
+        "label_truncated": len(label) > 256,
         "type_id": obj.TypeId,
+    }
+
+
+def _list_objects(request: ListObjects) -> ObjectList:
+    document = _document(request.document_id)
+    after = ""
+    if request.cursor is not None:
+        current_document, separator, after = request.cursor.partition(":")
+        if current_document != document.Name or not separator or not after:
+            raise CommandError(
+                "invalid_cursor",
+                "Use a cursor returned for this document by freecad_list_objects.",
+            )
+
+    page = nsmallest(
+        request.limit + 1,
+        (obj for obj in document.Objects if obj.Name > after),
+        key=lambda obj: obj.Name,
+    )
+    next_cursor = None
+    if len(page) > request.limit:
+        page.pop()
+        next_cursor = f"{document.Name}:{page[-1].Name}"
+    return {
+        "objects": [_object_identity(document, obj) for obj in page],
+        "next_cursor": next_cursor,
     }
 
 

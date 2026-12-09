@@ -133,6 +133,7 @@ class Bridge:
             "modeling": True,
             "property_editing": True,
             "document_files": True,
+            "bounded_results": True,
         }
         close = False
         try:

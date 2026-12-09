@@ -32,7 +32,10 @@ pub(crate) enum Command {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateDocument {
-    #[schemars(description = "Display label for the new FreeCAD document.")]
+    #[schemars(
+        description = "Display label for the new FreeCAD document.",
+        length(min = 1, max = 128)
+    )]
     label: String,
 }
 
@@ -40,36 +43,79 @@ pub(crate) struct CreateDocument {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateBox {
     #[schemars(
-        description = "Internal document ID returned by freecad_list_documents or freecad_create_document."
+        description = "Internal document ID returned by freecad_list_documents or freecad_create_document.",
+        length(min = 1)
     )]
     document_id: String,
+    #[schemars(description = "Box length in millimeters.", transform = positive_dimension)]
     length_mm: f64,
+    #[schemars(description = "Box width in millimeters.", transform = positive_dimension)]
     width_mm: f64,
+    #[schemars(description = "Box height in millimeters.", transform = positive_dimension)]
     height_mm: f64,
+}
+
+fn positive_dimension(schema: &mut schemars::Schema) {
+    schema.insert("exclusiveMinimum".to_owned(), 0.into());
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InspectObject {
-    #[schemars(description = "Internal document ID.")]
+    #[schemars(description = "Internal document ID.", length(min = 1))]
     document_id: String,
-    #[schemars(description = "Internal object ID within that document.")]
+    #[schemars(
+        description = "Internal object ID within that document.",
+        length(min = 1)
+    )]
     object_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Exact property names to inspect. Omit for a preview of up to 24 scalar properties, or pass an empty array for identity and dimensions only.",
+        length(max = 24)
+    )]
+    property_names: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListObjects {
-    #[schemars(description = "Internal document ID returned by freecad_list_documents.")]
+    #[schemars(
+        description = "Internal document ID returned by freecad_list_documents.",
+        length(min = 1)
+    )]
     document_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Maximum objects to return. Defaults to 50.",
+        range(min = 1, max = 100)
+    )]
+    limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Cursor returned by the preceding list call for this document.",
+        length(min = 1)
+    )]
+    cursor: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SetProperty {
+    #[schemars(
+        description = "Internal document ID returned by freecad_list_documents.",
+        length(min = 1)
+    )]
     document_id: String,
+    #[schemars(
+        description = "Internal object ID returned by freecad_list_objects.",
+        length(min = 1)
+    )]
     object_id: String,
-    #[schemars(description = "Exact property name returned by freecad_inspect_object.")]
+    #[schemars(
+        description = "Exact property name returned by freecad_inspect_object.",
+        length(min = 1)
+    )]
     property_name: String,
     #[schemars(description = "New scalar value. Use millimeters for a length.")]
     value: Scalar,
@@ -77,7 +123,7 @@ pub(crate) struct SetProperty {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
-enum Scalar {
+pub(crate) enum Scalar {
     Boolean(bool),
     Integer(i64),
     Number(f64),
@@ -87,21 +133,35 @@ enum Scalar {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OpenDocument {
-    #[schemars(description = "Absolute path to an existing .FCStd file on the FreeCAD machine.")]
+    #[schemars(
+        description = "Absolute path to an existing .FCStd file on the FreeCAD machine.",
+        length(min = 1)
+    )]
     path: String,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SaveDocument {
+    #[schemars(
+        description = "Internal document ID returned by freecad_list_documents.",
+        length(min = 1)
+    )]
     document_id: String,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SaveDocumentAs {
+    #[schemars(
+        description = "Internal document ID returned by freecad_list_documents.",
+        length(min = 1)
+    )]
     document_id: String,
-    #[schemars(description = "Absolute path for a new .FCStd file on the FreeCAD machine.")]
+    #[schemars(
+        description = "Absolute path for a new .FCStd file on the FreeCAD machine.",
+        length(min = 1)
+    )]
     path: String,
 }
 
@@ -112,7 +172,7 @@ struct Request {
     command: Command,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct Session {
     protocol: u8,
     pub(crate) pid: u32,
@@ -123,6 +183,8 @@ pub(crate) struct Session {
     property_editing: bool,
     #[serde(default)]
     document_files: bool,
+    #[serde(default)]
+    bounded_results: bool,
 }
 
 #[derive(Deserialize)]
@@ -166,6 +228,12 @@ impl Connection {
             ensure!(
                 self.session.property_editing,
                 "The running Cadela add-on does not support object listing and property editing. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(command, Command::ListObjects(_) | Command::InspectObject(_)) {
+            ensure!(
+                self.session.bounded_results,
+                "The running Cadela add-on does not support bounded object results. Install the current add-on and restart FreeCAD."
             );
         }
         if matches!(

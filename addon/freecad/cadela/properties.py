@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import math
+from itertools import islice
 from typing import TYPE_CHECKING, TypedDict
 
-from .protocol import CommandError, Scalar
+from .protocol import MAX_PROPERTY_NAMES, CommandError, Scalar
 
 if TYPE_CHECKING:
     import FreeCAD as App
@@ -17,6 +18,7 @@ _TYPES = {
     "App::PropertyLength": float,
 }
 _LENGTH = "App::PropertyLength"
+_TEXT_PREVIEW = 512
 
 
 class PropertyInfo(TypedDict):
@@ -25,6 +27,7 @@ class PropertyInfo(TypedDict):
     value: Scalar | None
     unit: str | None
     editable: bool
+    value_truncated: bool
 
 
 def describe(obj: App.DocumentObject, name: str, type_id: str) -> PropertyInfo:
@@ -39,19 +42,44 @@ def describe(obj: App.DocumentObject, name: str, type_id: str) -> PropertyInfo:
         "value": value,
         "unit": "mm" if type_id == _LENGTH else None,
         "editable": _editable(obj, name),
+        "value_truncated": False,
     }
 
 
-def inspect(obj: App.DocumentObject) -> list[PropertyInfo]:
+def inspect(
+    obj: App.DocumentObject, names: tuple[str, ...] | None
+) -> tuple[list[PropertyInfo], bool]:
+    if names is None:
+        scalar_properties = (
+            (name, type_id)
+            for name in obj.PropertiesList
+            if (type_id := obj.getTypeIdOfProperty(name)) in _TYPES
+        )
+        selected = list(islice(scalar_properties, MAX_PROPERTY_NAMES + 1))
+    else:
+        selected = [(name, _scalar_type(obj, name)) for name in names]
+
     result = []
-    for name in obj.PropertiesList:
-        type_id = obj.getTypeIdOfProperty(name)
-        if type_id in _TYPES:
-            result.append(describe(obj, name, type_id))
-    return result
+    for name, type_id in selected[:MAX_PROPERTY_NAMES]:
+        property_info = describe(obj, name, type_id)
+        value = property_info["value"]
+        if isinstance(value, str) and len(value) > _TEXT_PREVIEW:
+            property_info["value"] = value[:_TEXT_PREVIEW]
+            property_info["value_truncated"] = True
+        result.append(property_info)
+    return result, len(selected) > MAX_PROPERTY_NAMES
 
 
 def require_editable(obj: App.DocumentObject, name: str) -> PropertyInfo:
+    info = describe(obj, name, _scalar_type(obj, name))
+    if not info["editable"]:
+        raise CommandError(
+            "property_read_only", f"Property {name!r} is not editable in FreeCAD."
+        )
+    return info
+
+
+def _scalar_type(obj: App.DocumentObject, name: str) -> str:
     if name not in obj.PropertiesList:
         raise CommandError(
             "property_not_found", f"Object {obj.Name!r} has no property {name!r}."
@@ -59,14 +87,10 @@ def require_editable(obj: App.DocumentObject, name: str) -> PropertyInfo:
     type_id = obj.getTypeIdOfProperty(name)
     if type_id not in _TYPES:
         raise CommandError(
-            "unsupported_property", f"Cadela cannot edit properties of type {type_id}."
+            "unsupported_property",
+            f"Cadela does not expose scalar values for {type_id}.",
         )
-    info = describe(obj, name, type_id)
-    if not info["editable"]:
-        raise CommandError(
-            "property_read_only", f"Property {name!r} is not editable in FreeCAD."
-        )
-    return info
+    return type_id
 
 
 def coerce(obj: App.DocumentObject, info: PropertyInfo, value: Scalar) -> Scalar:

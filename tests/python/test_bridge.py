@@ -9,6 +9,8 @@ from unittest.mock import Mock, patch
 from addon.freecad.cadela.protocol import (
     CommandError,
     CreateBox,
+    InspectObject,
+    ListObjects,
     SetProperty,
     decode_request,
 )
@@ -42,6 +44,25 @@ class ProtocolTests(unittest.TestCase):
                     + value
                     + b',"width_mm":1,"height_mm":1}}'
                 )
+
+    def test_list_objects_rejects_bad_limits(self) -> None:
+        for value in (b"0", b"101", b"true", b"1.0"):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(CommandError, "limit"),
+            ):
+                decode_request(
+                    b'{"protocol":1,"command":"list_objects","params":{"document_id":"Doc","limit":'
+                    + value
+                    + b"}}"
+                )
+
+    def test_empty_property_filter_requests_identity_only(self) -> None:
+        request = decode_request(
+            b'{"protocol":1,"command":"inspect_object","params":'
+            b'{"document_id":"Doc","object_id":"Box","property_names":[]}}'
+        )
+        self.assertEqual(request, InspectObject("Doc", "Box", ()))
 
 
 class BridgeTests(unittest.TestCase):
@@ -113,6 +134,49 @@ class BridgeTests(unittest.TestCase):
         bridge.executing = True
         with self.assertRaisesRegex(CommandError, "already processing"):
             bridge._execute(CreateBox("Doc", 1, 2, 3))
+
+    def test_object_cursor_survives_removal_and_cannot_cross_documents(self) -> None:
+        objects = [
+            Mock(Name=name, Label=name, TypeId="Part::Box") for name in ("Z", "A", "B")
+        ]
+        document = Mock(Name="Doc", Objects=objects)
+        with patch.object(
+            self.bridge_module.App,
+            "listDocuments",
+            return_value={"Doc": document, "Other": Mock(Name="Other")},
+        ):
+            model = self.bridge_module.model
+            first = model._list_objects(ListObjects("Doc", limit=1))
+            self.assertEqual(first["objects"][0]["object_id"], "A")
+            cursor = first["next_cursor"]
+            document.Objects = [objects[0], objects[2]]
+            second = model._list_objects(ListObjects("Doc", limit=2, cursor=cursor))
+            self.assertEqual(
+                [obj["object_id"] for obj in second["objects"]], ["B", "Z"]
+            )
+            self.assertIsNone(second["next_cursor"])
+            with self.assertRaisesRegex(
+                CommandError, "cursor returned for this document"
+            ):
+                model._list_objects(ListObjects("Other", limit=2, cursor=cursor))
+
+    def test_property_preview_limits_count_and_long_strings(self) -> None:
+        names = [f"Text{index}" for index in range(25)]
+        obj = Mock(PropertiesList=names, ExpressionEngine=[])
+        obj.getTypeIdOfProperty.return_value = "App::PropertyString"
+        obj.getEditorMode.return_value = []
+        obj.getPropertyStatus.return_value = []
+        for name in names:
+            setattr(obj, name, "x" * 800)
+        properties = self.bridge_module.model.properties
+        preview, truncated = properties.inspect(obj, None)
+        self.assertTrue(truncated)
+        self.assertEqual(len(preview), 24)
+        exact, truncated = properties.inspect(obj, ("Text24",))
+        self.assertFalse(truncated)
+        self.assertEqual([entry["name"] for entry in exact], ["Text24"])
+        self.assertTrue(exact[0]["value_truncated"])
+        self.assertEqual(exact[0]["value"], "x" * 512)
 
     def test_expression_driven_property_is_not_editable(self) -> None:
         document = Mock(Name="Doc", HasPendingTransaction=False)

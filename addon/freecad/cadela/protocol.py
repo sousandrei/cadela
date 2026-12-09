@@ -5,6 +5,9 @@ from enum import Enum
 
 PROTOCOL = 1
 MAX_REQUEST_BYTES = 4096
+MAX_PROPERTY_NAMES = 24
+DEFAULT_OBJECT_LIMIT = 50
+MAX_OBJECT_LIMIT = 100
 
 
 class CommandError(Exception):
@@ -36,11 +39,14 @@ class CreateBox:
 class InspectObject:
     document_id: str
     object_id: str
+    property_names: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
 class ListObjects:
     document_id: str
+    limit: int = DEFAULT_OBJECT_LIMIT
+    cursor: str | None = None
 
 
 Scalar = bool | int | float | str
@@ -120,14 +126,37 @@ def decode_request(line: bytes) -> Request:
             _dimension(args["height_mm"], "height_mm"),
         )
     if command == "inspect_object":
-        args = _parameters(payload.get("params"), "document_id", "object_id")
+        args = _parameters(
+            payload.get("params"),
+            "document_id",
+            "object_id",
+            optional=("property_names",),
+        )
         return InspectObject(
             _nonempty_string(args["document_id"], "document_id"),
             _nonempty_string(args["object_id"], "object_id"),
+            _property_names(args.get("property_names")),
         )
     if command == "list_objects":
-        args = _parameters(payload.get("params"), "document_id")
-        return ListObjects(_nonempty_string(args["document_id"], "document_id"))
+        args = _parameters(
+            payload.get("params"), "document_id", optional=("limit", "cursor")
+        )
+        limit = args.get("limit", DEFAULT_OBJECT_LIMIT)
+        if (
+            not isinstance(limit, int)
+            or isinstance(limit, bool)
+            or not 1 <= limit <= MAX_OBJECT_LIMIT
+        ):
+            raise CommandError(
+                "invalid_arguments",
+                f"limit must be an integer from 1 to {MAX_OBJECT_LIMIT}.",
+            )
+        cursor = args.get("cursor")
+        return ListObjects(
+            _nonempty_string(args["document_id"], "document_id"),
+            limit,
+            _nonempty_string(cursor, "cursor") if cursor is not None else None,
+        )
     if command == "set_property":
         args = _parameters(
             payload.get("params"), "document_id", "object_id", "property_name", "value"
@@ -162,12 +191,29 @@ def decode_request(line: bytes) -> Request:
     )
 
 
-def _parameters(value: object, *fields: str) -> dict[str, object]:
-    if not isinstance(value, dict) or set(value) != set(fields):
+def _parameters(
+    value: object, *fields: str, optional: tuple[str, ...] = ()
+) -> dict[str, object]:
+    if not isinstance(value, dict) or not set(fields) <= value.keys() <= set(
+        fields + optional
+    ):
         raise CommandError(
             "invalid_arguments", f"Expected parameters: {', '.join(fields)}."
         )
     return value
+
+
+def _property_names(value: object) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) > MAX_PROPERTY_NAMES:
+        raise CommandError(
+            "invalid_arguments",
+            f"property_names must contain at most {MAX_PROPERTY_NAMES} names.",
+        )
+    return tuple(
+        dict.fromkeys(_nonempty_string(name, "property name") for name in value)
+    )
 
 
 def _nonempty_string(value: object, name: str) -> str:
