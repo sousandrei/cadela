@@ -1,0 +1,14 @@
+[package]
+name = "cadela"
+description = "Local Model Context Protocol server for FreeCAD"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+rmcp = { version = "3.12.1", default-features = false, features = ["base64", "server", "transport-io"] }
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints.rust]
+unsafe_code = "forbid"
