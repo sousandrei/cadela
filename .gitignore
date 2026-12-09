@@ -1,0 +1,6 @@
+/target/
+
+/.agents/skills/
+/.claude/skills/
+/.codex/skills/
+/.cursor/skills/
