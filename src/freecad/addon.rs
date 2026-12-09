@@ -14,6 +14,14 @@ use uuid::Uuid;
 const MARKER: &str = ".cadela-installation";
 const FILES: &[(&str, &[u8])] = &[
     (
+        "freecad/cadela/part.py",
+        include_bytes!("../../addon/freecad/cadela/part.py"),
+    ),
+    (
+        "freecad/cadela/protocol/part.py",
+        include_bytes!("../../addon/freecad/cadela/protocol/part.py"),
+    ),
+    (
         "freecad/cadela/mechanical.py",
         include_bytes!("../../addon/freecad/cadela/mechanical.py"),
     ),

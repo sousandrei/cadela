@@ -5,6 +5,7 @@ mod measurement;
 mod mechanical;
 mod objects;
 mod output;
+mod part;
 mod part_design;
 mod session;
 mod sketcher;
@@ -35,6 +36,7 @@ impl CadelaServer {
             + Self::viewport_tools()
             + Self::measurement_tools()
             + Self::mechanical_tools()
+            + Self::part_tools()
             + Self::sketcher_tools()
             + Self::part_design_tools()
     }

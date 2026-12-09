@@ -1,5 +1,6 @@
 pub(crate) mod components;
 pub(crate) mod mechanical;
+pub(crate) mod part;
 pub(crate) mod part_design;
 pub(crate) mod sketcher;
 
@@ -62,6 +63,20 @@ pub(crate) enum Command {
     SetNamedParameter(mechanical::SetNamedParameter),
     BindParameter(mechanical::BindParameter),
     MoveSketchPoint(mechanical::MoveSketchPoint),
+    CreatePartPrimitive(part::CreatePartPrimitive),
+    CreatePartSketch(part::CreatePartSketch),
+    CreatePartGroup(part::CreatePartGroup),
+    MakeCompound(part::MakeCompound),
+    ExtrudeShape(part::ExtrudeShape),
+    RevolveShape(part::RevolveShape),
+    BooleanShapes(part::BooleanShapes),
+    SectionShapes(part::SectionShapes),
+    SliceShape(part::SliceShape),
+    RefineShape(part::RefineShape),
+    ImportStepObjects(part::ImportStepObjects),
+    ExportStepObjects(part::ExportStepObjects),
+    ImportIges(part::ImportIges),
+    ExportIges(part::ExportIges),
     SetSketchElementMode(mechanical::SetSketchElementMode),
     ImportStep(ImportStep),
     ExportStep(ExportStep),
@@ -646,6 +661,8 @@ pub(crate) struct Session {
     engineering_inspection: bool,
     #[serde(default)]
     mechanical_design: bool,
+    #[serde(default)]
+    part_modeling: bool,
 }
 
 #[derive(Deserialize)]
@@ -887,6 +904,28 @@ impl Connection {
                 "Install the current Cadela add-on and restart FreeCAD to use mechanical design tools."
             );
         }
+        if matches!(
+            &command,
+            Command::CreatePartPrimitive(_)
+                | Command::CreatePartSketch(_)
+                | Command::CreatePartGroup(_)
+                | Command::MakeCompound(_)
+                | Command::ExtrudeShape(_)
+                | Command::RevolveShape(_)
+                | Command::BooleanShapes(_)
+                | Command::SectionShapes(_)
+                | Command::SliceShape(_)
+                | Command::RefineShape(_)
+                | Command::ImportStepObjects(_)
+                | Command::ExportStepObjects(_)
+                | Command::ImportIges(_)
+                | Command::ExportIges(_)
+        ) {
+            ensure!(
+                self.session.part_modeling,
+                "Install the current Cadela add-on and restart FreeCAD to use Part modeling tools."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -971,6 +1010,20 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::SetNamedParameter(_)
         | Command::BindParameter(_)
         | Command::MoveSketchPoint(_)
+        | Command::CreatePartPrimitive(_)
+        | Command::CreatePartSketch(_)
+        | Command::CreatePartGroup(_)
+        | Command::MakeCompound(_)
+        | Command::ExtrudeShape(_)
+        | Command::RevolveShape(_)
+        | Command::BooleanShapes(_)
+        | Command::SectionShapes(_)
+        | Command::SliceShape(_)
+        | Command::RefineShape(_)
+        | Command::ImportStepObjects(_)
+        | Command::ExportStepObjects(_)
+        | Command::ImportIges(_)
+        | Command::ExportIges(_)
         | Command::SetSketchElementMode(_)
         | Command::ChamferEdges(_)
         | Command::FilletEdges(_)

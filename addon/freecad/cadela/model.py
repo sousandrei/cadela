@@ -12,6 +12,7 @@ from . import (
     measurement,
     mechanical,
     objects,
+    part,
     part_design,
     sketcher,
     view,
@@ -23,6 +24,7 @@ from .protocol import interchange as interchange_requests
 from .protocol import measurement as measurement_requests
 from .protocol import mechanical as mechanical_requests
 from .protocol import objects as object_requests
+from .protocol import part as standalone_requests
 from .protocol import part_design as part_requests
 from .protocol import sketcher as sketch_requests
 
@@ -106,10 +108,14 @@ Result = (
     | part_design.Fillet
     | components.LinkedComponent
     | measurement.Clearance
+    | part.ImportedParts
+    | part.PartExport
 )
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, standalone_requests.Request):
+        return part.execute(request)
     if isinstance(request, mechanical_requests.Request):
         return mechanical.execute(request)
     if request is Command.INSPECT_CAPABILITIES:

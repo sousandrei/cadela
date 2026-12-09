@@ -155,6 +155,22 @@ pub(super) struct StepImport {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct ImportedParts {
+    document_id: String,
+    path: PathBuf,
+    objects: Vec<ObjectIdentity>,
+    object_count: u32,
+    truncated: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct PartExport {
+    document_id: String,
+    path: PathBuf,
+    size_bytes: u64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct ExportedFile {
     document_id: String,
     object_id: String,
