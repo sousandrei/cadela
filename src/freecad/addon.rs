@@ -1,0 +1,210 @@
+use std::{
+    fs::{self, File, OpenOptions, TryLockError},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Serialize;
+use tempfile::tempdir_in;
+use tokio::time::{Instant, sleep};
+use uuid::Uuid;
+
+const MARKER: &str = ".cadela-installation";
+const FILES: [(&str, &[u8]); 4] = [
+    ("package.xml", include_bytes!("../../addon/package.xml")),
+    (
+        "freecad/cadela/__init__.py",
+        include_bytes!("../../addon/freecad/cadela/__init__.py"),
+    ),
+    (
+        "freecad/cadela/init_gui.py",
+        include_bytes!("../../addon/freecad/cadela/init_gui.py"),
+    ),
+    (
+        "freecad/cadela/bridge.py",
+        include_bytes!("../../addon/freecad/cadela/bridge.py"),
+    ),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum State {
+    Missing,
+    Disabled,
+    Installed,
+    UpdateAvailable,
+    Unmanaged,
+}
+
+pub(super) struct Addon {
+    pub(super) root: PathBuf,
+    pub(super) runtime: PathBuf,
+}
+
+impl Addon {
+    pub(super) fn new(profile: &Path) -> Self {
+        Self {
+            root: profile.join("Mod").join("Cadela"),
+            runtime: profile.join("Cadela"),
+        }
+    }
+
+    fn disabled(&self) -> PathBuf {
+        self.runtime.join("disabled")
+    }
+
+    pub(super) fn generation(&self) -> Option<String> {
+        let value = fs::read_to_string(self.root.join(MARKER)).ok()?;
+        Uuid::parse_str(value.strip_prefix("cadela:")?).ok()?;
+        Some(value)
+    }
+
+    pub(super) fn state(&self) -> Result<State> {
+        let metadata = match self.root.symlink_metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Ok(if self.disabled().try_exists()? {
+                    State::Disabled
+                } else {
+                    State::Missing
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !metadata.is_dir() || metadata.is_symlink() || self.generation().is_none() {
+            return Ok(State::Unmanaged);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return Ok(State::Unmanaged);
+            }
+        }
+        Ok(
+            if FILES.iter().all(|(name, bytes)| {
+                fs::read(self.root.join(name)).is_ok_and(|content| content == *bytes)
+            }) {
+                State::Installed
+            } else {
+                State::UpdateAvailable
+            },
+        )
+    }
+
+    pub(super) async fn lock(&self) -> Result<File> {
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&self.runtime)?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.runtime.join("lifecycle.lock"))?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(lock),
+                Err(TryLockError::WouldBlock) => {
+                    ensure!(
+                        Instant::now() < deadline,
+                        "Another Cadela operation is still in progress"
+                    );
+                    sleep(Duration::from_millis(100)).await;
+                }
+                Err(TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
+    }
+
+    pub(super) fn install(&self, explicit: bool) -> Result<bool> {
+        let state = self.state()?;
+        match state {
+            State::Installed => return Ok(false),
+            State::Disabled if !explicit => return Ok(false),
+            State::Unmanaged => bail!(
+                "Cadela did not install {} and cannot replace it",
+                self.root.display()
+            ),
+            _ => {}
+        }
+        let modules = self
+            .root
+            .parent()
+            .context("Missing FreeCAD module directory")?;
+        fs::create_dir_all(modules)?;
+        let stage = tempdir_in(modules)?;
+        let next = stage.path().join("next");
+        for (name, bytes) in FILES {
+            let file = next.join(name);
+            fs::create_dir_all(file.parent().context("Missing add-on file parent")?)?;
+            fs::write(file, bytes)?;
+        }
+        fs::write(next.join(MARKER), format!("cadela:{}", Uuid::new_v4()))?;
+
+        let backup = stage.path().join("previous");
+        if state == State::UpdateAvailable {
+            fs::rename(&self.root, &backup)?;
+        }
+        if let Err(error) = fs::rename(next, &self.root) {
+            if state == State::UpdateAvailable && fs::rename(&backup, &self.root).is_err() {
+                let recovery = stage.keep();
+                bail!(
+                    "Could not install Cadela: {error}. Previous installation: {}",
+                    recovery.join("previous").display()
+                );
+            }
+            return Err(error.into());
+        }
+        remove_if_present(self.disabled())?;
+        Ok(true)
+    }
+
+    pub(super) fn uninstall(&self) -> Result<bool> {
+        let state = self.state()?;
+        ensure!(
+            state != State::Unmanaged,
+            "Cadela did not install {} and cannot remove it",
+            self.root.display()
+        );
+        if !matches!(state, State::Installed | State::UpdateAvailable) {
+            self.disable()?;
+            return Ok(false);
+        }
+        let modules = self
+            .root
+            .parent()
+            .context("Missing FreeCAD module directory")?;
+        let stage = tempdir_in(modules)?;
+        let newly_disabled = self.disable()?;
+        if let Err(error) = fs::rename(&self.root, stage.path().join("previous")) {
+            if newly_disabled {
+                remove_if_present(self.disabled())?;
+            }
+            return Err(error.into());
+        }
+        Ok(true)
+    }
+
+    fn disable(&self) -> Result<bool> {
+        match File::create_new(self.disabled()) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+fn remove_if_present(path: PathBuf) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        result => Ok(result?),
+    }
+}

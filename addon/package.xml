@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package format="1">
+  <name>Cadela</name>
+  <description>Local bridge for the Cadela MCP server.</description>
+  <version>0.1.0</version>
+</package>
