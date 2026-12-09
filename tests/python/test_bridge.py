@@ -1,0 +1,112 @@
+import sys
+import unittest
+from importlib import import_module
+from types import ModuleType
+from unittest.mock import Mock, patch
+
+from addon.freecad.cadela.protocol import (
+    CommandError,
+    CreateBox,
+    decode_request,
+)
+
+
+class ProtocolTests(unittest.TestCase):
+    def test_requires_an_integer_protocol_version(self) -> None:
+        for value in (b"true", b"1.0", b'"1"'):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(CommandError, "protocol version"),
+            ):
+                decode_request(b'{"protocol":' + value + b',"command":"ping"}')
+
+    def test_box_command_has_typed_dimensions(self) -> None:
+        request = decode_request(
+            b'{"protocol":1,"command":"create_box","params":'
+            b'{"document_id":"Doc","length_mm":12,"width_mm":24.5,"height_mm":36}}'
+        )
+        self.assertEqual(request, CreateBox("Doc", 12.0, 24.5, 36.0))
+
+    def test_bad_dimensions_are_rejected(self) -> None:
+        for value in (b"0", b"-1", b"true", b"1e309", b'"10"'):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(CommandError, "length_mm"),
+            ):
+                decode_request(
+                    b'{"protocol":1,"command":"create_box","params":'
+                    b'{"document_id":"Doc","length_mm":'
+                    + value
+                    + b',"width_mm":1,"height_mm":1}}'
+                )
+
+
+class BridgeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        core = ModuleType("PySide6.QtCore")
+        core.__dict__.update(QCoreApplication=Mock(), QTimer=Mock())
+        network = ModuleType("PySide6.QtNetwork")
+        network.__dict__.update(QLocalServer=Mock(), QLocalSocket=Mock())
+        with patch.dict(
+            sys.modules,
+            {
+                "FreeCAD": Mock(),
+                "FreeCADGui": Mock(),
+                core.__name__: core,
+                network.__name__: network,
+            },
+        ):
+            cls.bridge_module = import_module("addon.freecad.cadela.bridge")
+
+    def test_temporary_marker_error_keeps_bridge_running(self) -> None:
+        cls = self.bridge_module.Bridge
+        bridge = object.__new__(cls)
+        bridge.generation = "current"
+        bridge.marker = Mock()
+        bridge.marker.read_text.side_effect = [
+            PermissionError("busy"),
+            "current",
+            FileNotFoundError(),
+        ]
+        with patch.object(bridge, "stop") as stop:
+            bridge.check_installation()
+            stop.assert_not_called()
+            self.assertTrue(bridge.installation_current())
+            bridge.check_installation()
+            stop.assert_called_once()
+
+    def test_startup_and_cleanup_errors_are_both_reported(self) -> None:
+        bridge = Mock()
+        bridge.start.side_effect = OSError("publishing session failed")
+        bridge.stop.side_effect = PermissionError("cleanup failed")
+        with (
+            patch.object(self.bridge_module, "_bridge", None),
+            patch.object(self.bridge_module, "Bridge", return_value=bridge),
+            patch.object(self.bridge_module.App.Console, "PrintError") as report,
+        ):
+            self.bridge_module.start()
+        messages = [call.args[0] for call in report.call_args_list]
+        self.assertEqual(len(messages), 2)
+        self.assertIn("publishing session failed", messages[0])
+        self.assertIn("cleanup failed", messages[1])
+
+    def test_box_with_null_shape_rolls_back(self) -> None:
+        document = Mock(HasPendingTransaction=False)
+        document.addObject.return_value.Shape.isNull.return_value = True
+        with (
+            patch.object(
+                self.bridge_module.App, "listDocuments", return_value={"Doc": document}
+            ),
+            self.assertRaisesRegex(CommandError, "could not create a solid"),
+        ):
+            self.bridge_module.model.execute(CreateBox("Doc", 1, 2, 3))
+        document.openTransaction.assert_called_once()
+        document.abortTransaction.assert_called_once()
+        document.commitTransaction.assert_not_called()
+
+    def test_nested_modeling_command_is_rejected(self) -> None:
+        bridge = object.__new__(self.bridge_module.Bridge)
+        bridge.executing = True
+        with self.assertRaisesRegex(CommandError, "already processing"):
+            bridge._execute(CreateBox("Doc", 1, 2, 3))

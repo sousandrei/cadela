@@ -1,0 +1,115 @@
+import json
+import math
+from dataclasses import dataclass
+from enum import Enum
+
+PROTOCOL = 1
+MAX_REQUEST_BYTES = 4096
+
+
+class CommandError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class Command(Enum):
+    PING = "ping"
+    CLOSE = "close"
+    LIST_DOCUMENTS = "list_documents"
+
+
+@dataclass(frozen=True)
+class CreateDocument:
+    label: str
+
+
+@dataclass(frozen=True)
+class CreateBox:
+    document_id: str
+    length_mm: float
+    width_mm: float
+    height_mm: float
+
+
+@dataclass(frozen=True)
+class InspectObject:
+    document_id: str
+    object_id: str
+
+
+Request = Command | CreateDocument | CreateBox | InspectObject
+
+
+def decode_request(line: bytes) -> Request:
+    try:
+        payload: object = json.loads(line)
+    except (ValueError, RecursionError) as error:
+        raise CommandError("invalid_request", "Expected a JSON request.") from error
+    if not isinstance(payload, dict):
+        raise CommandError("invalid_request", "Expected a JSON object.")
+
+    version = payload.get("protocol")
+    if type(version) is not int or version != PROTOCOL:
+        raise CommandError("invalid_request", f"Expected protocol version {PROTOCOL}.")
+
+    command = payload.get("command")
+    if command in ("ping", "close", "list_documents"):
+        if "params" in payload:
+            raise CommandError("invalid_arguments", f"{command} takes no parameters.")
+        return Command(command)
+
+    if command == "create_document":
+        args = _parameters(payload.get("params"), "label")
+        label = _nonempty_string(args["label"], "label").strip()
+        if len(label) > 128:
+            raise CommandError(
+                "invalid_arguments", "label must be at most 128 characters."
+            )
+        return CreateDocument(label)
+    if command == "create_box":
+        args = _parameters(
+            payload.get("params"), "document_id", "length_mm", "width_mm", "height_mm"
+        )
+        return CreateBox(
+            _nonempty_string(args["document_id"], "document_id"),
+            _dimension(args["length_mm"], "length_mm"),
+            _dimension(args["width_mm"], "width_mm"),
+            _dimension(args["height_mm"], "height_mm"),
+        )
+    if command == "inspect_object":
+        args = _parameters(payload.get("params"), "document_id", "object_id")
+        return InspectObject(
+            _nonempty_string(args["document_id"], "document_id"),
+            _nonempty_string(args["object_id"], "object_id"),
+        )
+    raise CommandError(
+        "unknown_command", "The FreeCAD bridge does not support this command."
+    )
+
+
+def _parameters(value: object, *fields: str) -> dict[str, object]:
+    if not isinstance(value, dict) or set(value) != set(fields):
+        raise CommandError(
+            "invalid_arguments", f"Expected parameters: {', '.join(fields)}."
+        )
+    return value
+
+
+def _nonempty_string(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise CommandError("invalid_arguments", f"{name} must be a non-empty string.")
+    return value
+
+
+def _dimension(value: object, name: str) -> float:
+    message = f"{name} must be a finite positive dimension in millimeters."
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise CommandError("invalid_arguments", message)
+    try:
+        dimension = float(value)
+    except OverflowError as error:
+        raise CommandError("invalid_arguments", message) from error
+    if not math.isfinite(dimension) or dimension <= 0:
+        raise CommandError("invalid_arguments", message)
+    return dimension

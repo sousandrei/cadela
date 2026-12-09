@@ -29,6 +29,16 @@ pub(crate) enum Action {
 }
 
 impl Options {
+    pub(crate) async fn model(&self, command: rpc::Command) -> Result<Value> {
+        let executable = discovery::executable(self.executable.as_deref())?;
+        let profile = discovery::profile(self, executable.as_deref()).await?;
+        let addon = Addon::new(&profile);
+        let connection = connection(&addon)
+            .await?
+            .context("No Cadela bridge is reachable. Call freecad_open to start FreeCAD.")?;
+        connection.model(command).await
+    }
+
     pub(crate) async fn provision(&self) -> Result<()> {
         let executable = discovery::executable(self.executable.as_deref())?;
         if executable.is_none() && self.profile.is_none() {
@@ -130,7 +140,7 @@ impl Options {
                     );
                     return Ok(json!({ "state": "not_running" }));
                 };
-                let session = connection.request(rpc::Command::Close).await?;
+                let session = connection.close().await?;
                 let deadline = Instant::now() + Duration::from_secs(2);
                 loop {
                     if !discovery::pid_running(session.pid).await? {

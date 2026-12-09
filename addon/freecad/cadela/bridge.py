@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import os
 import secrets
@@ -9,19 +11,28 @@ import FreeCADGui as Gui
 
 try:
     from PySide6.QtCore import QCoreApplication, QTimer
-    from PySide6.QtNetwork import QLocalServer
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
 except ImportError:
     from PySide2.QtCore import QCoreApplication, QTimer
-    from PySide2.QtNetwork import QLocalServer
+    from PySide2.QtNetwork import QLocalServer, QLocalSocket
 
+from . import model
+from .protocol import (
+    MAX_REQUEST_BYTES,
+    PROTOCOL,
+    Command,
+    CommandError,
+    CreateBox,
+    CreateDocument,
+    Request,
+    decode_request,
+)
 
-_bridge = None
-_max_request_bytes = 4096
-_protocol = 1
+_bridge: Bridge | None = None
 
 
 class Bridge:
-    def __init__(self):
+    def __init__(self) -> None:
         addon = Path(__file__).resolve().parents[2]
         self.marker = addon / ".cadela-installation"
         self.generation = self.marker.read_text(encoding="utf-8")
@@ -29,10 +40,12 @@ class Bridge:
         self.record = runtime / f"session-{os.getpid()}.json"
         self.server = QLocalServer()
         self.server.setSocketOptions(QLocalServer.UserAccessOption)
-        self.directory = None
+        self.directory: TemporaryDirectory[str] | None = None
+        self.watch: QTimer | None = None
         self.closing = False
+        self.executing = False
 
-    def start(self):
+    def start(self) -> None:
         if os.name == "nt":
             address = "cadela-" + secrets.token_hex(16)
         else:
@@ -57,86 +70,125 @@ class Bridge:
         self.watch.timeout.connect(self.check_installation)
         self.watch.start(1000)
 
-    def installed(self):
+    def installation_current(self) -> bool | None:
         try:
             return self.marker.read_text(encoding="utf-8") == self.generation
-        except OSError:
+        except FileNotFoundError:
             return False
+        except (OSError, UnicodeError):
+            return None
 
-    def check_installation(self):
-        if not self.installed():
+    def check_installation(self) -> None:
+        if self.installation_current() is False:
             self.stop()
 
-    def stop(self):
-        if hasattr(self, "watch"):
+    def stop(self) -> None:
+        if self.watch is not None:
             self.watch.stop()
         self.server.close()
-        self.record.unlink(missing_ok=True)
+        for path in (self.record, self.record.with_suffix(".tmp")):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:
+                App.Console.PrintError(
+                    f"Cadela could not remove {path.name}: {error}\n"
+                )
         if self.directory is not None:
             self.directory.cleanup()
 
-    def accept(self):
+    def accept(self) -> None:
         while self.server.hasPendingConnections():
             peer = self.server.nextPendingConnection()
-            peer.setReadBufferSize(_max_request_bytes)
-            peer.readyRead.connect(lambda peer=peer: self.read(peer))
+            peer.setReadBufferSize(MAX_REQUEST_BYTES)
             peer.disconnected.connect(peer.deleteLater)
             deadline = QTimer(peer)
             deadline.setSingleShot(True)
             deadline.timeout.connect(peer.abort)
+            peer.readyRead.connect(
+                lambda peer=peer, deadline=deadline: self.read(peer, deadline)
+            )
             deadline.start(2000)
             if peer.bytesAvailable():
-                self.read(peer)
+                self.read(peer, deadline)
 
-    def read(self, peer):
-        if not self.installed():
+    def read(self, peer: QLocalSocket, deadline: QTimer) -> None:
+        if self.installation_current() is not True:
             peer.abort()
             return
         if not peer.canReadLine():
-            if peer.bytesAvailable() >= _max_request_bytes:
+            if peer.bytesAvailable() >= MAX_REQUEST_BYTES:
                 peer.abort()
             return
-        try:
-            request = json.loads(bytes(peer.readLine(_max_request_bytes)))
-        except (ValueError, UnicodeError):
-            peer.abort()
-            return
-        if not isinstance(request, dict) or request.get("protocol") != _protocol:
-            peer.abort()
-            return
-        command = request.get("command")
-        if command not in ("ping", "close"):
-            peer.abort()
-            return
-        response = {
-            "protocol": _protocol,
+        deadline.stop()
+        peer.readyRead.disconnect()
+
+        response: dict[str, object] = {
+            "protocol": PROTOCOL,
             "pid": os.getpid(),
             "version": ".".join(App.Version()[:3]),
+            "modeling": True,
         }
+        close = False
+        try:
+            request = decode_request(bytes(peer.readLine(MAX_REQUEST_BYTES)))
+            result = self._execute(request)
+            if result is not None:
+                response["result"] = result
+            close = request is Command.CLOSE
+        except CommandError as error:
+            response["error"] = {"code": error.code, "message": str(error)}
+        except Exception as error:  # noqa: BLE001 -- Report FreeCAD exceptions at the RPC boundary.
+            App.Console.PrintError(f"Cadela FreeCAD operation failed: {error}\n")
+            response["error"] = {"code": "freecad_error", "message": str(error)}
         peer.write((json.dumps(response) + "\n").encode("utf-8"))
         peer.disconnectFromServer()
-        if command == "close" and not self.closing:
+        if close and not self.closing:
             self.closing = True
             QTimer.singleShot(0, self.close_freecad)
 
-    def close_freecad(self):
+    def _execute(self, request: Request) -> model.Result | None:
+        if request is Command.PING:
+            return None
+        if self.executing:
+            raise CommandError(
+                "freecad_busy", "FreeCAD is already processing a Cadela command."
+            )
+        if request is Command.CLOSE:
+            return None
+        if self.closing and isinstance(request, (CreateBox, CreateDocument)):
+            raise CommandError(
+                "freecad_busy", "Resolve the FreeCAD quit prompt before editing."
+            )
+
+        self.executing = True
+        try:
+            return model.execute(request)
+        finally:
+            self.executing = False
+
+    def close_freecad(self) -> None:
         try:
             Gui.getMainWindow().close()
         finally:
             self.closing = False
 
 
-def start():
+def start() -> None:
     global _bridge
     if _bridge is not None:
         return
+    bridge = None
     try:
         bridge = Bridge()
-        try:
-            bridge.start()
-        except (OSError, RuntimeError):
-            bridge.stop()
-            raise
-        _bridge = bridge
+        bridge.start()
     except (OSError, RuntimeError) as error:
         App.Console.PrintError(f"Cadela bridge could not start: {error}\n")
+        if bridge is not None:
+            try:
+                bridge.stop()
+            except (OSError, RuntimeError) as cleanup_error:
+                App.Console.PrintError(
+                    f"Cadela bridge cleanup failed: {cleanup_error}\n"
+                )
+        return
+    _bridge = bridge

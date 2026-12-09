@@ -1,11 +1,15 @@
 use rmcp::{
     ServerHandler, ServiceExt,
+    handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
     transport::stdio,
 };
 
-use crate::freecad::{Action, Options};
+use crate::{
+    freecad::{Action, Options},
+    rpc::{Command, CreateBox, CreateDocument, InspectObject},
+};
 
 struct CadelaServer {
     options: Options,
@@ -69,11 +73,53 @@ impl CadelaServer {
         self.run(Action::Close).await
     }
 
+    #[tool(
+        description = "List open FreeCAD documents and their internal IDs.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn freecad_list_documents(&self) -> CallToolResult {
+        tool_result(self.options.model(Command::ListDocuments).await)
+    }
+
+    #[tool(
+        description = "Create an unsaved FreeCAD document and return its internal ID.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn freecad_create_document(
+        &self,
+        Parameters(args): Parameters<CreateDocument>,
+    ) -> CallToolResult {
+        tool_result(self.options.model(Command::CreateDocument(args)).await)
+    }
+
+    #[tool(
+        description = "Add an editable parametric box to a FreeCAD document in one undo step. Specify all three dimensions in millimeters.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn freecad_create_box(&self, Parameters(args): Parameters<CreateBox>) -> CallToolResult {
+        tool_result(self.options.model(Command::CreateBox(args)).await)
+    }
+
+    #[tool(
+        description = "Read a FreeCAD object's name, label, type, and box dimensions when applicable.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn freecad_inspect_object(
+        &self,
+        Parameters(args): Parameters<InspectObject>,
+    ) -> CallToolResult {
+        tool_result(self.options.model(Command::InspectObject(args)).await)
+    }
+
     async fn run(&self, action: Action) -> CallToolResult {
-        match self.options.run(action).await {
-            Ok(value) => CallToolResult::structured(value),
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]),
-        }
+        tool_result(self.options.run(action).await)
+    }
+}
+
+fn tool_result(result: anyhow::Result<serde_json::Value>) -> CallToolResult {
+    match result {
+        Ok(value) => CallToolResult::structured(value),
+        Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]),
     }
 }
 

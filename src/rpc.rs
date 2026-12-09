@@ -1,25 +1,61 @@
 use std::{fs, path::Path, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     time::timeout,
 };
 
 const PROTOCOL: u8 = 1;
-const MAX_REPLY: u64 = 4096;
+const MAX_REQUEST: usize = 4096;
+const MAX_REPLY: u64 = 256 * 1024;
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Serialize)]
+#[serde(tag = "command", content = "params", rename_all = "snake_case")]
 pub(crate) enum Command {
     Ping,
     Close,
+    ListDocuments,
+    CreateDocument(CreateDocument),
+    CreateBox(CreateBox),
+    InspectObject(InspectObject),
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateDocument {
+    #[schemars(description = "Display label for the new FreeCAD document.")]
+    label: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateBox {
+    #[schemars(
+        description = "Internal document ID returned by freecad_list_documents or freecad_create_document."
+    )]
+    document_id: String,
+    length_mm: f64,
+    width_mm: f64,
+    height_mm: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InspectObject {
+    #[schemars(description = "Internal document ID.")]
+    document_id: String,
+    #[schemars(description = "Internal object ID within that document.")]
+    object_id: String,
 }
 
 #[derive(Serialize)]
 struct Request {
     protocol: u8,
+    #[serde(flatten)]
     command: Command,
 }
 
@@ -28,6 +64,22 @@ pub(crate) struct Session {
     protocol: u8,
     pub(crate) pid: u32,
     pub(crate) version: String,
+    #[serde(default)]
+    modeling: bool,
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    #[serde(flatten)]
+    session: Session,
+    result: Option<Value>,
+    error: Option<CommandError>,
+}
+
+#[derive(Deserialize)]
+struct CommandError {
+    code: String,
+    message: String,
 }
 
 #[derive(Deserialize)]
@@ -42,8 +94,21 @@ pub(crate) struct Connection {
 }
 
 impl Connection {
-    pub(crate) async fn request(&self, command: Command) -> Result<Session> {
-        request(&self.address, self.session.pid, command).await
+    pub(crate) async fn close(&self) -> Result<Session> {
+        Ok(request(&self.address, self.session.pid, Command::Close)
+            .await?
+            .session)
+    }
+
+    pub(crate) async fn model(&self, command: Command) -> Result<Value> {
+        ensure!(
+            self.session.modeling,
+            "The running Cadela add-on does not support modeling. Install the current add-on and restart FreeCAD."
+        );
+        request(&self.address, self.session.pid, command)
+            .await?
+            .result
+            .context("FreeCAD did not return a modeling result")
     }
 }
 
@@ -73,9 +138,9 @@ pub(crate) async fn connections(runtime: &Path, generation: &str) -> Result<Vec<
         if record.generation != generation {
             continue;
         }
-        if let Ok(session) = request(&record.address, pid, Command::Ping).await {
+        if let Ok(reply) = request(&record.address, pid, Command::Ping).await {
             connections.push(Connection {
-                session,
+                session: reply.session,
                 address: record.address,
             });
         }
@@ -83,33 +148,50 @@ pub(crate) async fn connections(runtime: &Path, generation: &str) -> Result<Vec<
     Ok(connections)
 }
 
-async fn request(address: &str, pid: u32, command: Command) -> Result<Session> {
-    timeout(Duration::from_secs(2), exchange(address, pid, command))
+async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
+    let deadline = match command {
+        Command::Ping | Command::Close => Duration::from_secs(2),
+        _ => Duration::from_secs(10),
+    };
+    let changed_model = matches!(command, Command::CreateDocument(_) | Command::CreateBox(_));
+    let outcome = timeout(deadline, exchange(address, pid, command))
         .await
-        .context("FreeCAD bridge did not respond")?
+        .with_context(|| if changed_model {
+            "FreeCAD did not respond in time. The edit outcome is unknown. Check the document before retrying."
+        } else {
+            "FreeCAD bridge did not respond"
+        })??;
+    if let Some(error) = &outcome.error {
+        bail!("{}: {}", error.code, error.message);
+    }
+    Ok(outcome)
 }
 
-async fn exchange(address: &str, pid: u32, command: Command) -> Result<Session> {
-    let mut stream = connect(address)
-        .await
-        .context("Could not connect to the FreeCAD bridge")?;
+async fn exchange(address: &str, pid: u32, command: Command) -> Result<Reply> {
     let mut request = serde_json::to_vec(&Request {
         protocol: PROTOCOL,
         command,
     })?;
     request.push(b'\n');
+    ensure!(
+        request.len() < MAX_REQUEST,
+        "FreeCAD request exceeds the bridge size limit"
+    );
+    let mut stream = connect(address)
+        .await
+        .context("Could not connect to the FreeCAD bridge")?;
     stream.write_all(&request).await?;
     let mut line = Vec::new();
     BufReader::new(stream.take(MAX_REPLY))
         .read_until(b'\n', &mut line)
         .await?;
     ensure!(line.ends_with(b"\n"), "Incomplete FreeCAD bridge reply");
-    let session: Session = serde_json::from_slice(&line)?;
+    let reply: Reply = serde_json::from_slice(&line)?;
     ensure!(
-        session.protocol == PROTOCOL && session.pid == pid,
+        reply.session.protocol == PROTOCOL && reply.session.pid == pid,
         "Unexpected FreeCAD bridge identity or protocol version"
     );
-    Ok(session)
+    Ok(reply)
 }
 
 #[cfg(windows)]
