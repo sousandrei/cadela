@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::rpc::{
     Command, CreateBody, CreatePad, PocketThroughAll,
+    advanced_design::{DraftFaces, LoftProfiles, MultiTransform, ShellThickness, SweepProfile},
     part_design::{
         BodyAxis, ChamferEdges, FilletEdges, HelicalProfile, InspectBody, LinearPattern,
         PocketSketch, PolarPattern, RotateProfile,
@@ -105,8 +106,72 @@ struct Fillet {
     radius_mm: f64,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct SolidFeature {
+    #[serde(flatten)]
+    object: output::ObjectIdentity,
+    body_id: String,
+    volume_mm3: f64,
+    updated: bool,
+}
+
 #[tool_router(router = part_design_tools, vis = "pub(super)")]
 impl CadelaServer {
+    #[tool(
+        description = "Create a native additive or subtractive loft through ordered closed sketches in a Part Design Body. Pass feature_id to update or repair an existing loft in one Undo step.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn loft_profiles(
+        &self,
+        Parameters(args): Parameters<LoftProfiles>,
+    ) -> Result<Json<SolidFeature>, CallToolResult> {
+        tool_result(self.options.model(Command::LoftProfiles(args)).await)
+    }
+
+    #[tool(
+        description = "Sweep a closed sketch along a single-wire path sketch to add or remove material. Optional section sketches change the profile and a guide sketch controls orientation. Pass feature_id to update an existing pipe.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn sweep_profile(
+        &self,
+        Parameters(args): Parameters<SweepProfile>,
+    ) -> Result<Json<SolidFeature>, CallToolResult> {
+        tool_result(self.options.model(Command::SweepProfile(args)).await)
+    }
+
+    #[tool(
+        description = "Remove selected faces from the solid Body tip and offset the retained faces to make an open shell with a specified wall thickness. Pass feature_id and its original base_id to update an existing Thickness.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn shell_thickness(
+        &self,
+        Parameters(args): Parameters<ShellThickness>,
+    ) -> Result<Json<SolidFeature>, CallToolResult> {
+        tool_result(self.options.model(Command::ShellThickness(args)).await)
+    }
+
+    #[tool(
+        description = "Taper selected faces of the solid Body tip about a planar neutral face on that base. Pass feature_id and its original base_id to update an existing Draft.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn draft_faces(
+        &self,
+        Parameters(args): Parameters<DraftFaces>,
+    ) -> Result<Json<SolidFeature>, CallToolResult> {
+        tool_result(self.options.model(Command::DraftFaces(args)).await)
+    }
+
+    #[tool(
+        description = "Repeat the Body's tip feature using an ordered combination of linear and polar patterns on Body axes. Each occurrence count includes its source instance.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn multi_transform(
+        &self,
+        Parameters(args): Parameters<MultiTransform>,
+    ) -> Result<Json<SolidFeature>, CallToolResult> {
+        tool_result(self.options.model(Command::MultiTransform(args)).await)
+    }
+
     #[tool(
         description = "Create a Part Design body in an open document and return its object ID.",
         annotations(destructive_hint = false, open_world_hint = false)

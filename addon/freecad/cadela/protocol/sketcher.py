@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from itertools import pairwise
+from re import fullmatch
 from typing import Literal, cast
 
 from .arguments import (
@@ -9,6 +11,7 @@ from .arguments import (
     label,
     nonempty_string,
     parameters,
+    request_parser,
 )
 from .measurement import geometry_signature
 
@@ -95,6 +98,29 @@ class GeometrySpec:
     points: tuple[Point2, ...]
     radius_mm: float
     construction: bool
+    minor_radius_mm: float = 0.0
+    angle_deg: float = 0.0
+    closed: bool = False
+
+
+@dataclass(frozen=True)
+class NameSketchConstraint(SketchTarget):
+    constraint_index: int
+    name: str
+
+
+def _reference_name(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", value) is None
+    ):
+        raise CommandError(
+            "invalid_arguments", "Use an ASCII identifier as the constraint name."
+        )
+    return value
+
+
+parse_name_constraint = request_parser(NameSketchConstraint, name=_reference_name)
 
 
 @dataclass(frozen=True)
@@ -183,7 +209,8 @@ def _geometry(value: object) -> GeometrySpec:
     kind = nonempty_string(
         value.get("kind") if isinstance(value, dict) else None, "kind"
     )
-    radius = 0.0
+    radius = minor = angle = 0.0
+    closed = False
     if kind == "line":
         args = parameters(value, "kind", "start", "end", optional=("construction",))
         points = (_point(args["start"]), _point(args["end"]))
@@ -198,15 +225,49 @@ def _geometry(value: object) -> GeometrySpec:
             value, "kind", "start", "through", "end", optional=("construction",)
         )
         points = (_point(args["start"]), _point(args["through"]), _point(args["end"]))
+    elif kind == "ellipse":
+        args = parameters(
+            value,
+            "kind",
+            "center",
+            "major_radius_mm",
+            "minor_radius_mm",
+            optional=("angle_deg", "construction"),
+        )
+        points = (_point(args["center"]),)
+        radius = dimension(args["major_radius_mm"], "major_radius_mm")
+        minor = dimension(args["minor_radius_mm"], "minor_radius_mm")
+        angle = finite_number(args.get("angle_deg", 0), "angle_deg must be finite.")
+        if minor >= radius:
+            raise CommandError(
+                "invalid_arguments",
+                "Ellipse major radius must exceed its minor radius.",
+            )
+    elif kind == "bspline":
+        args = parameters(value, "kind", "points", optional=("closed", "construction"))
+        raw = args["points"]
+        if not isinstance(raw, list) or not 3 <= len(raw) <= 24:
+            raise CommandError("invalid_arguments", "Supply 3 to 24 spline points.")
+        points = tuple(_point(point) for point in raw)
+        closed = args.get("closed", False)
+        if not isinstance(closed, bool):
+            raise CommandError("invalid_arguments", "closed must be a Boolean.")
     else:
-        raise CommandError("invalid_arguments", "Use line, circle, or arc geometry.")
+        raise CommandError(
+            "invalid_arguments", "Use line, circle, arc, ellipse, or bspline geometry."
+        )
     construction = args.get("construction", False)
-    if not isinstance(construction, bool) or len(points) != len(set(points)):
+    repeated = (
+        points[0] == points[-1] or any(a == b for a, b in pairwise(points))
+        if kind == "bspline"
+        else len(points) != len(set(points))
+    )
+    if not isinstance(construction, bool) or repeated:
         raise CommandError(
             "invalid_arguments",
             "Use distinct geometry points and a Boolean construction flag.",
         )
-    return GeometrySpec(kind, points, radius, construction)
+    return GeometrySpec(kind, points, radius, construction, minor, angle, closed)
 
 
 def parse_add_sketch_geometry(params: object) -> AddSketchGeometry:

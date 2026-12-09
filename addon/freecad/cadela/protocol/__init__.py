@@ -3,6 +3,7 @@ from collections.abc import Callable
 from enum import Enum
 from functools import partial
 
+from . import advanced_design as advanced_design
 from . import assembly as assembly
 from . import components as components
 from . import documents as documents
@@ -19,7 +20,7 @@ from .objects import MAX_PROPERTY_NAMES as MAX_PROPERTY_NAMES
 from .objects import Scalar as Scalar
 
 PROTOCOL = 1
-MAX_REQUEST_BYTES = 4096
+MAX_REQUEST_BYTES = 32 * 1024
 
 
 class Command(Enum):
@@ -31,6 +32,7 @@ class Command(Enum):
 
 Request = (
     Command
+    | advanced_design.Request
     | assembly.Request
     | mechanical.Request
     | part.Request
@@ -67,6 +69,7 @@ Request = (
     | sketcher.CreateCircleSketch
     | sketcher.CreateSketch
     | sketcher.SketchTarget
+    | sketcher.NameSketchConstraint
     | part_design.CreateBody
     | part_design.CreatePad
     | part_design.PocketThroughAll
@@ -85,6 +88,7 @@ Request = (
 
 
 _PARSERS: dict[str, Callable[[object], Request]] = {
+    **advanced_design.PARSERS,
     **assembly.PARSERS,
     **part.PARSERS,
     **mechanical.PARSERS,
@@ -148,6 +152,7 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     "add_sketch_external_geometry": sketcher.parse_external_projection,
     "add_sketch_constraints": sketcher.parse_add_sketch_constraints,
     "set_sketch_constraint": sketcher.parse_set_sketch_constraint,
+    "name_sketch_constraint": sketcher.parse_name_constraint,
     "create_body": part_design.parse_create_body,
     "create_pad": part_design.parse_create_pad,
     "pocket_through_all": part_design.parse_pocket_through_all,

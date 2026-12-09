@@ -11,7 +11,7 @@ use crate::rpc::{
     Command, CreateCircleSketch, CreateRectangleSketch,
     sketcher::{
         AddSketchConstraints, AddSketchGeometry, CreateSketch, DimensionUnit, ExternalProjection,
-        SetSketchConstraint, SketchRemoval, SketchTarget,
+        NameSketchConstraint, SetSketchConstraint, SketchRemoval, SketchTarget,
     },
 };
 
@@ -24,6 +24,15 @@ enum SolverStatus {
     Underconstrained,
     FullyConstrained,
     Invalid,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ProfileStatus {
+    Empty,
+    Open,
+    Invalid,
+    Closed,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -42,6 +51,9 @@ struct SketchGeometry {
     end: Option<SketchPoint>,
     center: Option<SketchPoint>,
     radius_mm: Option<f64>,
+    major_radius_mm: Option<f64>,
+    minor_radius_mm: Option<f64>,
+    spline_degree: Option<u32>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -67,6 +79,7 @@ struct SketchState {
     constraint_count: u32,
     degrees_of_freedom: Option<u32>,
     solver_status: SolverStatus,
+    profile_status: Option<ProfileStatus>,
     #[schemars(length(max = 40))]
     geometry: Vec<SketchGeometry>,
     #[schemars(length(max = 40))]
@@ -148,7 +161,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Read a sketch's solver status, degrees of freedom, and the first 40 geometry elements and constraints. Geometry and constraint indices are zero-based.",
+        description = "Read a sketch's solver status, degrees of freedom, open or closed profile status, and the first 40 geometry elements and constraints. Geometry and constraint indices are zero-based.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn inspect_sketch(
@@ -159,7 +172,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Append 1 to 16 lines, circles, or three-point circular arcs to a sketch in one Undo step. Points use local sketch coordinates in millimeters. Returns the new zero-based geometry indices.",
+        description = "Append 1 to 16 lines, circles, three-point circular arcs, ellipses, or interpolated B-splines to a sketch in one Undo step. Points use local sketch coordinates in millimeters. Returns the new zero-based geometry indices.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn add_sketch_geometry(
@@ -167,6 +180,21 @@ impl CadelaServer {
         Parameters(args): Parameters<AddSketchGeometry>,
     ) -> Result<Json<GeometryAddition>, CallToolResult> {
         tool_result(self.options.model(Command::AddSketchGeometry(args)).await)
+    }
+
+    #[tool(
+        description = "Name or rename a dimensional constraint by its zero-based index, so it can be addressed by name in expressions and later sketch edits.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn name_sketch_constraint(
+        &self,
+        Parameters(args): Parameters<NameSketchConstraint>,
+    ) -> Result<Json<ConstraintChange>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::NameSketchConstraint(args))
+                .await,
+        )
     }
 
     #[tool(

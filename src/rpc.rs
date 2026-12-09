@@ -1,3 +1,4 @@
+pub(crate) mod advanced_design;
 pub(crate) mod assembly;
 pub(crate) mod components;
 pub(crate) mod mechanical;
@@ -21,7 +22,7 @@ use tokio::{
 };
 
 const PROTOCOL: u8 = 1;
-const MAX_REQUEST: usize = 4096;
+const MAX_REQUEST: usize = 32 * 1024;
 const MAX_REPLY: u64 = 256 * 1024;
 const MAX_CAPTURE_REPLY: u64 = 1536 * 1024;
 
@@ -106,6 +107,12 @@ pub(crate) enum Command {
     CreateSketch(CreateSketch),
     InspectSketch(SketchTarget),
     AddSketchGeometry(AddSketchGeometry),
+    NameSketchConstraint(sketcher::NameSketchConstraint),
+    LoftProfiles(advanced_design::LoftProfiles),
+    SweepProfile(advanced_design::SweepProfile),
+    ShellThickness(advanced_design::ShellThickness),
+    DraftFaces(advanced_design::DraftFaces),
+    MultiTransform(advanced_design::MultiTransform),
     AddSketchConstraints(AddSketchConstraints),
     SetSketchConstraint(SetSketchConstraint),
     RemoveSketchGeometry(sketcher::SketchRemoval),
@@ -677,6 +684,8 @@ pub(crate) struct Session {
     part_modeling: bool,
     #[serde(default)]
     native_assembly: bool,
+    #[serde(default)]
+    parametric_advanced: bool,
 }
 
 #[derive(Deserialize)]
@@ -799,6 +808,22 @@ impl Connection {
             ensure!(
                 self.session.interchange,
                 "The running Cadela add-on does not support STEP or STL interchange. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(&command, Command::AddSketchGeometry(args) if args.uses_advanced_geometry())
+            || matches!(
+                command,
+                Command::NameSketchConstraint(_)
+                    | Command::LoftProfiles(_)
+                    | Command::SweepProfile(_)
+                    | Command::ShellThickness(_)
+                    | Command::DraftFaces(_)
+                    | Command::MultiTransform(_)
+            )
+        {
+            ensure!(
+                self.session.parametric_advanced,
+                "The running Cadela add-on does not support advanced sketch and Part Design tools. Install the current add-on and restart FreeCAD."
             );
         }
         if matches!(
@@ -1061,6 +1086,12 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::SetSketchElementMode(_)
         | Command::ChamferEdges(_)
         | Command::FilletEdges(_)
+        | Command::NameSketchConstraint(_)
+        | Command::LoftProfiles(_)
+        | Command::SweepProfile(_)
+        | Command::ShellThickness(_)
+        | Command::DraftFaces(_)
+        | Command::MultiTransform(_)
         | Command::RecomputeDocument(_) => (
             60,
             "FreeCAD did not respond in time. Check the document before retrying the modeling operation.",

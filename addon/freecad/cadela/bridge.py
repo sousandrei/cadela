@@ -197,6 +197,7 @@ class Bridge:
             "mechanical_design": True,
             "part_modeling": True,
             "native_assembly": self.native_assembly,
+            "parametric_advanced": True,
         }
         close = False
         try:

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from math import isclose, isfinite, radians
+from math import cos, isclose, isfinite, radians, sin
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 import FreeCAD as App
@@ -217,6 +217,9 @@ class SketchGeometry(TypedDict):
     end: SketchPoint | None
     center: SketchPoint | None
     radius_mm: float | None
+    major_radius_mm: float | None
+    minor_radius_mm: float | None
+    spline_degree: int | None
 
 
 class SketchConstraint(TypedDict):
@@ -239,6 +242,7 @@ class SketchState(ObjectIdentity):
     constraint_count: int
     degrees_of_freedom: int | None
     solver_status: _SolverStatus
+    profile_status: Literal["empty", "open", "invalid", "closed"]
     geometry: list[SketchGeometry]
     constraints: list[SketchConstraint]
     external_geometry: list[SketchGeometry]
@@ -315,6 +319,9 @@ def _geometry_info(
         "end": _xy(getattr(curve, "EndPoint", None)),
         "center": _xy(getattr(curve, "Center", None)),
         "radius_mm": getattr(curve, "Radius", None),
+        "major_radius_mm": getattr(curve, "MajorRadius", None),
+        "minor_radius_mm": getattr(curve, "MinorRadius", None),
+        "spline_degree": curve.Degree if isinstance(curve, Part.BSplineCurve) else None,
     }
 
 
@@ -346,7 +353,8 @@ def _constraint_info(
 
 def _state(document: App.Document, sketch: App.DocumentObject) -> SketchState:
     geometry_count, constraint_count = sketch.GeometryCount, sketch.ConstraintCount
-    wires = sketch.Shape.Wires
+    shape = sketch.Shape
+    wires = shape.Wires
     closed_wire_count = sum(wire.isClosed() for wire in wires)
     external = getattr(sketch, "ExternalGeo", ())
     freedom = sketch.DoF
@@ -365,6 +373,7 @@ def _state(document: App.Document, sketch: App.DocumentObject) -> SketchState:
         "constraint_count": constraint_count,
         "degrees_of_freedom": freedom if freedom >= 0 else None,
         "solver_status": status,
+        "profile_status": _profile_status(shape, closed_wire_count, wires),
         "geometry": [
             _geometry_info(sketch, index, curve)
             for index, curve in enumerate(sketch.Geometry[:_PREVIEW])
@@ -379,6 +388,24 @@ def _state(document: App.Document, sketch: App.DocumentObject) -> SketchState:
             for index, constraint in enumerate(sketch.Constraints[:_PREVIEW])
         ],
     }
+
+
+def _profile_status(
+    shape: Part.Shape, closed_count: int, wires: list[Part.Wire]
+) -> Literal["empty", "open", "invalid", "closed"]:
+    import Part
+
+    if not shape.Edges:
+        return "empty"
+    if not shape.isValid():
+        return "invalid"
+    if closed_count != len(wires) or not wires:
+        return "open"
+    try:
+        faces = Part.makeFace(wires, "Part::FaceMakerBullseye")
+        return "closed" if faces.Faces and faces.isValid() else "invalid"
+    except (RuntimeError, Part.OCCError):
+        return "invalid"
 
 
 def _recompute_edit(document: App.Document, sketch: App.DocumentObject) -> None:
@@ -429,6 +456,16 @@ def _native_geometry(spec: requests.GeometrySpec) -> Part.Geometry:
             return Part.LineSegment(*points)
         if spec.kind == "circle":
             return Part.Circle(points[0], App.Vector(0, 0, 1), spec.radius_mm)
+        if spec.kind == "ellipse":
+            angle = radians(spec.angle_deg % 360)
+            center = points[0]
+            major = App.Vector(cos(angle), sin(angle), 0) * spec.radius_mm
+            minor = App.Vector(-sin(angle), cos(angle), 0) * spec.minor_radius_mm
+            return Part.Ellipse(center + major, center + minor, center)
+        if spec.kind == "bspline":
+            spline = Part.BSplineCurve()
+            spline.interpolate(Points=points, PeriodicFlag=spec.closed)
+            return spline
         return Part.Arc(*points)
     except (RuntimeError, ValueError, Part.OCCError) as error:
         raise CommandError(
@@ -586,6 +623,41 @@ def set_sketch_constraint(request: requests.SetSketchConstraint) -> ConstraintCh
             ) from error
         _recompute_edit(document, sketch)
         updated = _constraint_info(sketch, index, sketch.Constraints[index])
+        return {
+            "constraint": updated,
+            "changed": True,
+            "sketch": _state(document, sketch),
+        }
+
+
+def name_sketch_constraint(request: requests.NameSketchConstraint) -> ConstraintChange:
+    document = require_document(request.document_id)
+    sketch = _require_sketch(document, request.sketch_id)
+    index = request.constraint_index
+    constraints = sketch.Constraints
+    if index >= len(constraints):
+        raise CommandError("constraint_not_found", f"Sketch has no constraint {index}.")
+    current = _constraint_info(sketch, index, constraints[index])
+    if current["unit"] is None:
+        raise CommandError("invalid_reference", "Choose a dimensional constraint.")
+    if current["name"] == request.name:
+        return {
+            "constraint": current,
+            "changed": False,
+            "sketch": _state(document, sketch),
+        }
+    if any(item.Name == request.name for item in constraints):
+        raise CommandError(
+            "invalid_reference", "This constraint name is already in use."
+        )
+    with undoable_transaction(document, "Cadela: Name sketch constraint"):
+        sketch.renameConstraint(index, request.name)
+        _recompute_edit(document, sketch)
+        updated = _constraint_info(sketch, index, sketch.Constraints[index])
+        if updated["name"] != request.name:
+            raise CommandError(
+                "invalid_reference", "FreeCAD rejected the constraint name."
+            )
         return {
             "constraint": updated,
             "changed": True,

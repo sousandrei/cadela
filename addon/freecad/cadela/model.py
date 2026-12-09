@@ -6,6 +6,7 @@ from typing import TypedDict
 import FreeCAD as App
 
 from . import (
+    advanced_design,
     assembly,
     components,
     document_files,
@@ -20,6 +21,7 @@ from . import (
 )
 from .native import ObjectIdentity
 from .protocol import Command, Request, documents, viewport
+from .protocol import advanced_design as advanced_requests
 from .protocol import assembly as assembly_requests
 from .protocol import components as component_requests
 from .protocol import interchange as interchange_requests
@@ -117,10 +119,23 @@ Result = (
     | assembly.AssemblyJoint
     | assembly.AssemblySolve
     | assembly.AssemblyMotion
+    | advanced_design.FeatureState
 )
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, advanced_requests.LoftProfiles):
+        return advanced_design.loft_profiles(request)
+    if isinstance(request, advanced_requests.SweepProfile):
+        return advanced_design.sweep_profile(request)
+    if isinstance(request, advanced_requests.ShellThickness):
+        return advanced_design.shell_thickness(request)
+    if isinstance(request, advanced_requests.DraftFaces):
+        return advanced_design.draft_faces(request)
+    if isinstance(request, advanced_requests.MultiTransform):
+        return advanced_design.multi_transform(request)
+    if isinstance(request, sketch_requests.NameSketchConstraint):
+        return sketcher.name_sketch_constraint(request)
     if isinstance(request, assembly_requests.CreateAssembly):
         return assembly.create_assembly(request)
     if isinstance(request, assembly_requests.InspectAssembly):

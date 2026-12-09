@@ -1,3 +1,4 @@
+use anyhow::{Result, ensure};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
@@ -74,7 +75,7 @@ pub(crate) struct SketchTarget {
     sketch_id: String,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Point2 {
     x: f64,
@@ -104,6 +105,30 @@ enum Geometry {
         #[serde(default)]
         construction: bool,
     },
+    Ellipse {
+        center: Point2,
+        #[serde(deserialize_with = "super::validation::positive")]
+        #[schemars(transform = super::positive_dimension)]
+        major_radius_mm: f64,
+        #[serde(deserialize_with = "super::validation::positive")]
+        #[schemars(transform = super::positive_dimension)]
+        minor_radius_mm: f64,
+        #[serde(default)]
+        angle_deg: f64,
+        #[serde(default)]
+        construction: bool,
+    },
+    Bspline {
+        #[schemars(
+            length(min = 3, max = 24),
+            description = "Points the spline interpolates in sketch coordinates. For a closed spline omit the repeated start point."
+        )]
+        points: Vec<Point2>,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default)]
+        construction: bool,
+    },
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -115,6 +140,78 @@ pub(crate) struct AddSketchGeometry {
     sketch_id: String,
     #[schemars(length(min = 1, max = 16))]
     geometry: Vec<Geometry>,
+}
+
+impl AddSketchGeometry {
+    pub(super) fn uses_advanced_geometry(&self) -> bool {
+        self.geometry
+            .iter()
+            .any(|entry| matches!(entry, Geometry::Ellipse { .. } | Geometry::Bspline { .. }))
+    }
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NameSketchConstraint {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    sketch_id: String,
+    #[schemars(range(max = 2147483647))]
+    constraint_index: u32,
+    #[schemars(pattern("^[A-Za-z_][A-Za-z0-9_]{0,63}$"))]
+    name: String,
+}
+
+pub(crate) fn validate(command: &super::Command) -> Result<()> {
+    match command {
+        super::Command::AddSketchGeometry(args) => {
+            ensure!(
+                (1..=16).contains(&args.geometry.len()),
+                "supply 1 to 16 geometry entries"
+            );
+            for geometry in &args.geometry {
+                match geometry {
+                    Geometry::Ellipse {
+                        major_radius_mm,
+                        minor_radius_mm,
+                        ..
+                    } => {
+                        ensure!(
+                            major_radius_mm > minor_radius_mm,
+                            "ellipse major radius must exceed its minor radius"
+                        );
+                    }
+                    Geometry::Bspline { points, .. } => {
+                        ensure!(
+                            (3..=24).contains(&points.len()),
+                            "supply 3 to 24 spline points"
+                        );
+                        ensure!(
+                            points.windows(2).all(|pair| pair[0] != pair[1])
+                                && points.first() != points.last(),
+                            "spline points must be distinct from adjacent points and the end must differ from the start"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        super::Command::NameSketchConstraint(args) => {
+            let mut chars = args.name.bytes();
+            ensure!(
+                args.constraint_index <= i32::MAX as u32
+                    && args.name.len() <= 64
+                    && chars
+                        .next()
+                        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                    && chars.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                "use a valid constraint index and a name of 1 to 64 ASCII identifier characters"
+            );
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
