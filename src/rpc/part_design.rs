@@ -34,10 +34,70 @@ pub(crate) struct PocketSketch {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum BodyAxis {
+pub(crate) enum BodyAxis {
     X,
     Y,
     Z,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RotateProfile {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    body_id: String,
+    #[schemars(length(min = 1))]
+    sketch_id: String,
+    #[schemars(description = "Axis of the Body origin.")]
+    axis: BodyAxis,
+    #[schemars(transform = positive_dimension, range(max = 360))]
+    angle_deg: f64,
+    #[serde(default)]
+    reversed: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HelicalProfile {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    body_id: String,
+    #[schemars(length(min = 1))]
+    sketch_id: String,
+    #[schemars(description = "Axis of the Body origin.")]
+    axis: BodyAxis,
+    #[schemars(transform = positive_dimension)]
+    pitch_mm: f64,
+    #[schemars(transform = positive_dimension)]
+    height_mm: f64,
+    #[serde(default)]
+    left_handed: bool,
+    #[serde(default)]
+    reversed: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PolarPattern {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    body_id: String,
+    #[schemars(
+        description = "ID of the Part Design feature at the Body tip.",
+        length(min = 1)
+    )]
+    feature_id: String,
+    #[schemars(description = "Axis of the Body origin.")]
+    axis: BodyAxis,
+    #[schemars(description = "Total angular span in degrees.", transform = positive_dimension, range(max = 360))]
+    angle_deg: f64,
+    #[schemars(range(min = 2, max = 100))]
+    occurrences: u32,
+    #[serde(default)]
+    reversed: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

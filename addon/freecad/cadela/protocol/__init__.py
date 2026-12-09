@@ -64,6 +64,9 @@ Request = (
     | part_design.InspectBody
     | part_design.PocketSketch
     | part_design.LinearPattern
+    | part_design.RotateProfile
+    | part_design.HelicalProfile
+    | part_design.PolarPattern
     | part_design.ChamferEdges
     | part_design.FilletEdges
     | components.CreateLinkedComponent
@@ -134,6 +137,19 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     "inspect_body": part_design.parse_inspect_body,
     "pocket_sketch": part_design.parse_pocket_sketch,
     "linear_pattern": part_design.parse_linear_pattern,
+    "revolve_sketch": partial(
+        part_design.parse_rotation, target=part_design.RevolveSketch
+    ),
+    "groove_sketch": partial(
+        part_design.parse_rotation, target=part_design.GrooveSketch
+    ),
+    "additive_helix": partial(
+        part_design.parse_helix, target=part_design.AdditiveHelix
+    ),
+    "subtractive_helix": partial(
+        part_design.parse_helix, target=part_design.SubtractiveHelix
+    ),
+    "polar_pattern": part_design.parse_polar_pattern,
     "chamfer_edges": part_design.parse_chamfer_edges,
     "fillet_edges": part_design.parse_fillet_edges,
     "create_linked_component": components.parse_create_linked_component,

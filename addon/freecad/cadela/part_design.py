@@ -13,6 +13,7 @@ from .native import (
     require_shape,
     require_subelement,
     transaction,
+    undoable_transaction,
 )
 from .protocol import CommandError
 from .protocol import part_design as requests
@@ -63,17 +64,7 @@ def _create_pocket(
     reversed_direction: bool,
     depth_mm: float | None,
 ) -> App.DocumentObject:
-    preceding = _preceding_features(body, sketch)
-    base = next(
-        (
-            feature
-            for feature in reversed(preceding)
-            if feature.isDerivedFrom("PartDesign::Feature")
-            and not feature.Shape.isNull()
-            and feature.Shape.Solids
-        ),
-        None,
-    )
+    base = _profile_base(body, sketch)
     if base is None:
         raise CommandError(
             "no_base_solid", "Create a solid in the body before making a Pocket."
@@ -123,6 +114,21 @@ def _preceding_features(
             "invalid_profile", "The profile must be a valid, closed sketch."
         )
     return members[:position]
+
+
+def _profile_base(
+    body: App.DocumentObject, sketch: App.DocumentObject
+) -> App.DocumentObject | None:
+    return next(
+        (
+            feature
+            for feature in reversed(_preceding_features(body, sketch))
+            if feature.isDerivedFrom("PartDesign::Feature")
+            and not feature.Shape.isNull()
+            and feature.Shape.Solids
+        ),
+        None,
+    )
 
 
 class Pad(ObjectIdentity):
@@ -268,7 +274,7 @@ def _solid_tip(body: App.DocumentObject, feature_id: str) -> App.DocumentObject:
 def _finish_feature(
     document: App.Document,
     body: App.DocumentObject,
-    base: App.DocumentObject,
+    base: App.DocumentObject | None,
     feature: App.DocumentObject,
 ) -> None:
     document.recompute()
@@ -288,23 +294,29 @@ def _finish_feature(
             raise CommandError(
                 "feature_failed", "FreeCAD did not set the new feature as the Body tip."
             )
-    base.ViewObject.Visibility = False
+    if base is not None:
+        base.ViewObject.Visibility = False
     feature.ViewObject.Visibility = True
 
 
-def linear_pattern(request: requests.LinearPattern) -> Pattern:
-    document = require_document(request.document_id)
-    body = require_body(document, request.body_id)
-    source = _solid_tip(body, request.feature_id)
-    role = f"{request.axis.upper()}_Axis"
+def _origin_axis(body: App.DocumentObject, direction: str) -> App.DocumentObject:
+    role = f"{direction.upper()}_Axis"
     axis = next(
         (feature for feature in body.Origin.OriginFeatures if feature.Role == role),
         None,
     )
     if axis is None:
         raise CommandError(
-            "axis_unavailable", f"The Body has no {request.axis.upper()} origin axis."
+            "axis_unavailable", f"The Body has no {direction.upper()} origin axis."
         )
+    return axis
+
+
+def linear_pattern(request: requests.LinearPattern) -> Pattern:
+    document = require_document(request.document_id)
+    body = require_body(document, request.body_id)
+    source = _solid_tip(body, request.feature_id)
+    axis = _origin_axis(body, request.axis)
     span = request.spacing_mm * (request.occurrences - 1)
     if not isfinite(span):
         raise CommandError("invalid_arguments", "The pattern span must be finite.")
@@ -329,6 +341,127 @@ def linear_pattern(request: requests.LinearPattern) -> Pattern:
             "axis": request.axis,
             "spacing_mm": request.spacing_mm,
             "spacing_property": spacing_property,
+            "occurrences": pattern.Occurrences,
+            "reversed": pattern.Reversed,
+        }
+
+
+class ProfileFeature(ObjectIdentity):
+    body_id: str
+    sketch_id: str
+    axis: str
+    reversed: bool
+
+
+class RotationalFeature(ProfileFeature):
+    angle_deg: float
+
+
+class HelicalFeature(ProfileFeature):
+    pitch_mm: float
+    height_mm: float
+    left_handed: bool
+
+
+class PolarPattern(ObjectIdentity):
+    body_id: str
+    feature_id: str
+    axis: str
+    angle_deg: float
+    occurrences: int
+    reversed: bool
+
+
+def _profile_feature(
+    request: requests.RotateProfile | requests.HelicalProfile,
+    kind: str,
+    *,
+    subtractive: bool,
+) -> ProfileFeature:
+    document = require_document(request.document_id)
+    body = require_body(document, request.body_id)
+    sketch = require_object(document, request.sketch_id)
+    base = _profile_base(body, sketch)
+    if subtractive and base is None:
+        raise CommandError(
+            "no_base_solid", "Create a solid in the body before cutting material."
+        )
+    axis = _origin_axis(body, request.axis)
+    base_volume = base.Shape.Volume if base is not None else 0
+    with undoable_transaction(document, f"Cadela: {kind}"):
+        feature = body.newObject(f"PartDesign::{kind}", kind)
+        feature.Profile = sketch
+        feature.ReferenceAxis = (axis, [""])
+        feature.Reversed = request.reversed
+        if isinstance(request, requests.RotateProfile):
+            feature.Angle = request.angle_deg
+        else:
+            feature.Mode = "pitch-height-angle"
+            feature.Pitch = request.pitch_mm
+            feature.Height = request.height_mm
+            feature.LeftHanded = request.left_handed
+        _finish_feature(document, body, base, feature)
+        delta = feature.Shape.Volume - base_volume
+        if (subtractive and delta >= 0) or (not subtractive and delta <= 0):
+            raise CommandError(
+                "empty_feature", "The feature did not change the solid volume."
+            )
+        sketch.ViewObject.Visibility = False
+        return {
+            **object_identity(document, feature),
+            "body_id": body.Name,
+            "sketch_id": sketch.Name,
+            "axis": request.axis,
+            "reversed": feature.Reversed,
+        }
+
+
+def rotate_profile(request: requests.RotateProfile) -> RotationalFeature:
+    subtractive = isinstance(request, requests.GrooveSketch)
+    result = _profile_feature(
+        request, "Groove" if subtractive else "Revolution", subtractive=subtractive
+    )
+    return {**result, "angle_deg": request.angle_deg}
+
+
+def helical_profile(request: requests.HelicalProfile) -> HelicalFeature:
+    subtractive = isinstance(request, requests.SubtractiveHelix)
+    result = _profile_feature(
+        request,
+        "SubtractiveHelix" if subtractive else "AdditiveHelix",
+        subtractive=subtractive,
+    )
+    return {
+        **result,
+        "pitch_mm": request.pitch_mm,
+        "height_mm": request.height_mm,
+        "left_handed": request.left_handed,
+    }
+
+
+def polar_pattern(request: requests.PolarPattern) -> PolarPattern:
+    document = require_document(request.document_id)
+    body = require_body(document, request.body_id)
+    source = _solid_tip(body, request.feature_id)
+    axis = _origin_axis(body, request.axis)
+    with undoable_transaction(document, "Cadela: Polar pattern"):
+        pattern = body.newObject("PartDesign::PolarPattern", "PolarPattern")
+        pattern.Originals = [source]
+        pattern.Axis = (axis, [""])
+        pattern.Angle = request.angle_deg
+        pattern.Occurrences = request.occurrences
+        pattern.Reversed = request.reversed
+        _finish_feature(document, body, source, pattern)
+        if abs(pattern.Shape.Volume - source.Shape.Volume) < 1e-9:
+            raise CommandError(
+                "empty_feature", "The pattern did not change the solid volume."
+            )
+        return {
+            **object_identity(document, pattern),
+            "body_id": body.Name,
+            "feature_id": source.Name,
+            "axis": request.axis,
+            "angle_deg": request.angle_deg,
             "occurrences": pattern.Occurrences,
             "reversed": pattern.Reversed,
         }

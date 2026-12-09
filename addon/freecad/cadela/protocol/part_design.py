@@ -99,6 +99,55 @@ class LinearPattern:
 
 
 @dataclass(frozen=True)
+class RotateProfile:
+    document_id: str
+    body_id: str
+    sketch_id: str
+    axis: str
+    angle_deg: float
+    reversed: bool
+
+
+class RevolveSketch(RotateProfile):
+    pass
+
+
+class GrooveSketch(RotateProfile):
+    pass
+
+
+@dataclass(frozen=True)
+class HelicalProfile:
+    document_id: str
+    body_id: str
+    sketch_id: str
+    axis: str
+    pitch_mm: float
+    height_mm: float
+    left_handed: bool
+    reversed: bool
+
+
+class AdditiveHelix(HelicalProfile):
+    pass
+
+
+class SubtractiveHelix(HelicalProfile):
+    pass
+
+
+@dataclass(frozen=True)
+class PolarPattern:
+    document_id: str
+    body_id: str
+    feature_id: str
+    axis: str
+    angle_deg: float
+    occurrences: int
+    reversed: bool
+
+
+@dataclass(frozen=True)
 class EdgeDressup:
     document_id: str
     body_id: str
@@ -122,11 +171,98 @@ def _body_target(args: dict[str, object]) -> tuple[str, str]:
     )
 
 
-def _reversed(args: dict[str, object]) -> bool:
-    value = args.get("reversed", False)
+def _boolean(args: dict[str, object], name: str) -> bool:
+    value = args.get(name, False)
     if not isinstance(value, bool):
-        raise CommandError("invalid_arguments", "reversed must be a Boolean.")
+        raise CommandError("invalid_arguments", f"{name} must be a Boolean.")
     return value
+
+
+def _axis(args: dict[str, object]) -> str:
+    value = args["axis"]
+    if not isinstance(value, str) or value not in ("x", "y", "z"):
+        raise CommandError("invalid_arguments", "axis must be x, y, or z.")
+    return value
+
+
+def _angle(args: dict[str, object]) -> float:
+    value = dimension(args["angle_deg"], "angle_deg")
+    if value > 360:
+        raise CommandError(
+            "invalid_arguments", "angle_deg must be at most 360 degrees."
+        )
+    return value
+
+
+def _occurrences(args: dict[str, object]) -> int:
+    value = args["occurrences"]
+    if type(value) is not int or not 2 <= value <= 100:
+        raise CommandError(
+            "invalid_arguments", "occurrences must be an integer from 2 to 100."
+        )
+    return value
+
+
+def parse_rotation(params: object, *, target: type[RotateProfile]) -> RotateProfile:
+    args = parameters(
+        params,
+        "document_id",
+        "body_id",
+        "sketch_id",
+        "axis",
+        "angle_deg",
+        optional=("reversed",),
+    )
+    return target(
+        *_body_target(args),
+        nonempty_string(args["sketch_id"], "sketch_id"),
+        _axis(args),
+        _angle(args),
+        _boolean(args, "reversed"),
+    )
+
+
+def parse_helix(params: object, *, target: type[HelicalProfile]) -> HelicalProfile:
+    args = parameters(
+        params,
+        "document_id",
+        "body_id",
+        "sketch_id",
+        "axis",
+        "pitch_mm",
+        "height_mm",
+        optional=("left_handed", "reversed"),
+    )
+    return target(
+        *_body_target(args),
+        nonempty_string(args["sketch_id"], "sketch_id"),
+        _axis(args),
+        dimension(args["pitch_mm"], "pitch_mm"),
+        dimension(args["height_mm"], "height_mm"),
+        _boolean(args, "left_handed"),
+        _boolean(args, "reversed"),
+    )
+
+
+def parse_polar_pattern(params: object) -> PolarPattern:
+    args = parameters(
+        params,
+        "document_id",
+        "body_id",
+        "feature_id",
+        "axis",
+        "angle_deg",
+        "occurrences",
+        optional=("reversed",),
+    )
+    return PolarPattern(
+        *_body_target(args),
+        nonempty_string(args["feature_id"], "feature_id"),
+        _axis(args),
+        _angle(args),
+        _occurrences(args),
+        _boolean(args, "reversed"),
+    )
 
 
 def parse_inspect_body(params: object) -> InspectBody:
@@ -154,7 +290,7 @@ def parse_pocket_sketch(params: object) -> PocketSketch:
         *_body_target(args),
         nonempty_string(args["sketch_id"], "sketch_id"),
         dimension(args["depth_mm"], "depth_mm"),
-        _reversed(args),
+        _boolean(args, "reversed"),
     )
 
 
@@ -169,20 +305,13 @@ def parse_linear_pattern(params: object) -> LinearPattern:
         "occurrences",
         optional=("reversed",),
     )
-    axis, occurrences = args["axis"], args["occurrences"]
-    if not isinstance(axis, str) or axis not in ("x", "y", "z"):
-        raise CommandError("invalid_arguments", "axis must be x, y, or z.")
-    if type(occurrences) is not int or not 2 <= occurrences <= 100:
-        raise CommandError(
-            "invalid_arguments", "occurrences must be an integer from 2 to 100."
-        )
     return LinearPattern(
         *_body_target(args),
         nonempty_string(args["feature_id"], "feature_id"),
-        axis,
+        _axis(args),
         dimension(args["spacing_mm"], "spacing_mm"),
-        occurrences,
-        _reversed(args),
+        _occurrences(args),
+        _boolean(args, "reversed"),
     )
 
 

@@ -71,6 +71,11 @@ pub(crate) enum Command {
     InspectBody(part_design::InspectBody),
     PocketSketch(part_design::PocketSketch),
     LinearPattern(part_design::LinearPattern),
+    RevolveSketch(part_design::RotateProfile),
+    GrooveSketch(part_design::RotateProfile),
+    AdditiveHelix(part_design::HelicalProfile),
+    SubtractiveHelix(part_design::HelicalProfile),
+    PolarPattern(part_design::PolarPattern),
     ChamferEdges(part_design::ChamferEdges),
     FilletEdges(part_design::FilletEdges),
     RecomputeDocument(DocumentTarget),
@@ -595,6 +600,8 @@ pub(crate) struct Session {
     view_orientation: bool,
     #[serde(default)]
     document_discard: bool,
+    #[serde(default)]
+    rotational_features: bool,
 }
 
 #[derive(Deserialize)]
@@ -791,6 +798,19 @@ impl Connection {
                 "The running Cadela add-on does not support discarding documents. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(
+            &command,
+            Command::RevolveSketch(_)
+                | Command::GrooveSketch(_)
+                | Command::AdditiveHelix(_)
+                | Command::SubtractiveHelix(_)
+                | Command::PolarPattern(_)
+        ) {
+            ensure!(
+                self.session.rotational_features,
+                "The running Cadela add-on does not support revolutions, helices, or polar patterns. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -860,6 +880,11 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         ),
         Command::PocketSketch(_)
         | Command::LinearPattern(_)
+        | Command::RevolveSketch(_)
+        | Command::GrooveSketch(_)
+        | Command::AdditiveHelix(_)
+        | Command::SubtractiveHelix(_)
+        | Command::PolarPattern(_)
         | Command::ChamferEdges(_)
         | Command::FilletEdges(_)
         | Command::RecomputeDocument(_) => (

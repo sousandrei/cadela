@@ -51,9 +51,12 @@ from .protocol.part_design import (
     CreateBody,
     CreatePad,
     FilletEdges,
+    HelicalProfile,
     LinearPattern,
     PocketSketch,
     PocketThroughAll,
+    PolarPattern,
+    RotateProfile,
 )
 from .protocol.sketcher import (
     AddSketchConstraints,
@@ -184,6 +187,7 @@ class Bridge:
             "linked_components": True,
             "view_orientation": True,
             "document_discard": True,
+            "rotational_features": True,
         }
         close = False
         try:
@@ -237,6 +241,9 @@ class Bridge:
                 PocketThroughAll,
                 PocketSketch,
                 LinearPattern,
+                HelicalProfile,
+                RotateProfile,
+                PolarPattern,
                 ChamferEdges,
                 FilletEdges,
                 RecomputeDocument,

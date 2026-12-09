@@ -56,6 +56,9 @@ Result = (
     | part_design.BodyState
     | part_design.DepthPocket
     | part_design.Pattern
+    | part_design.RotationalFeature
+    | part_design.HelicalFeature
+    | part_design.PolarPattern
     | part_design.Chamfer
     | part_design.Fillet
     | components.LinkedComponent
@@ -157,6 +160,12 @@ def execute(request: Request) -> Result | None:
         return part_design.pocket_sketch(request)
     if isinstance(request, part_requests.LinearPattern):
         return part_design.linear_pattern(request)
+    if isinstance(request, part_requests.RotateProfile):
+        return part_design.rotate_profile(request)
+    if isinstance(request, part_requests.HelicalProfile):
+        return part_design.helical_profile(request)
+    if isinstance(request, part_requests.PolarPattern):
+        return part_design.polar_pattern(request)
     if isinstance(request, part_requests.ChamferEdges):
         return part_design.chamfer_edges(request)
     if isinstance(request, part_requests.FilletEdges):

@@ -9,10 +9,51 @@ use serde::{Deserialize, Serialize};
 
 use crate::rpc::{
     Command, CreateBody, CreatePad, PocketThroughAll,
-    part_design::{ChamferEdges, FilletEdges, InspectBody, LinearPattern, PocketSketch},
+    part_design::{
+        BodyAxis, ChamferEdges, FilletEdges, HelicalProfile, InspectBody, LinearPattern,
+        PocketSketch, PolarPattern, RotateProfile,
+    },
 };
 
 use super::{CadelaServer, output, tool_result};
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ProfileFeature {
+    #[serde(flatten)]
+    identity: output::ObjectIdentity,
+    body_id: String,
+    sketch_id: String,
+    axis: BodyAxis,
+    reversed: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct RotationalFeature {
+    #[serde(flatten)]
+    feature: ProfileFeature,
+    angle_deg: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct HelicalFeature {
+    #[serde(flatten)]
+    feature: ProfileFeature,
+    pitch_mm: f64,
+    height_mm: f64,
+    left_handed: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct PolarFeature {
+    #[serde(flatten)]
+    identity: output::ObjectIdentity,
+    body_id: String,
+    feature_id: String,
+    axis: BodyAxis,
+    angle_deg: f64,
+    occurrences: u32,
+    reversed: bool,
+}
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct BodyState {
@@ -130,6 +171,61 @@ impl CadelaServer {
         Parameters(args): Parameters<LinearPattern>,
     ) -> Result<Json<Pattern>, CallToolResult> {
         tool_result(self.options.model(Command::LinearPattern(args)).await)
+    }
+
+    #[tool(
+        description = "Revolve a closed sketch about a Body origin axis to add material or start a solid. Use a profile on a plane containing the axis.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn revolve_sketch(
+        &self,
+        Parameters(args): Parameters<RotateProfile>,
+    ) -> Result<Json<RotationalFeature>, CallToolResult> {
+        tool_result(self.options.model(Command::RevolveSketch(args)).await)
+    }
+
+    #[tool(
+        description = "Revolve a closed sketch about a Body origin axis and subtract it from the solid. Use a profile on a plane containing the axis.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn groove_sketch(
+        &self,
+        Parameters(args): Parameters<RotateProfile>,
+    ) -> Result<Json<RotationalFeature>, CallToolResult> {
+        tool_result(self.options.model(Command::GrooveSketch(args)).await)
+    }
+
+    #[tool(
+        description = "Sweep a closed sketch along a helix around a Body origin axis to add material, for example to form an external thread.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn additive_helix(
+        &self,
+        Parameters(args): Parameters<HelicalProfile>,
+    ) -> Result<Json<HelicalFeature>, CallToolResult> {
+        tool_result(self.options.model(Command::AdditiveHelix(args)).await)
+    }
+
+    #[tool(
+        description = "Sweep a closed sketch along a helix around a Body origin axis to remove material, for example to cut an internal thread.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn subtractive_helix(
+        &self,
+        Parameters(args): Parameters<HelicalProfile>,
+    ) -> Result<Json<HelicalFeature>, CallToolResult> {
+        tool_result(self.options.model(Command::SubtractiveHelix(args)).await)
+    }
+
+    #[tool(
+        description = "Repeat the feature at the Body tip around a Body origin axis. Specify the total angle and number of occurrences including the source.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn polar_pattern(
+        &self,
+        Parameters(args): Parameters<PolarPattern>,
+    ) -> Result<Json<PolarFeature>, CallToolResult> {
+        tool_result(self.options.model(Command::PolarPattern(args)).await)
     }
 
     #[tool(
