@@ -40,6 +40,10 @@ Result = (
     | sketcher.RectangleSketch
     | part_design.Pad
     | sketcher.CircleSketch
+    | sketcher.SketchState
+    | sketcher.GeometryAddition
+    | sketcher.ConstraintAddition
+    | sketcher.ConstraintChange
     | part_design.Pocket
 )
 
@@ -103,6 +107,16 @@ def execute(request: Request) -> Result | None:
         return part_design.pad_sketch(request)
     if isinstance(request, sketch_requests.CreateCircleSketch):
         return sketcher.circle_sketch(request)
+    if isinstance(request, sketch_requests.CreateSketch):
+        return sketcher.create_sketch(request)
+    if isinstance(request, sketch_requests.AddSketchGeometry):
+        return sketcher.add_sketch_geometry(request)
+    if isinstance(request, sketch_requests.AddSketchConstraints):
+        return sketcher.add_sketch_constraints(request)
+    if isinstance(request, sketch_requests.SetSketchConstraint):
+        return sketcher.set_sketch_constraint(request)
+    if isinstance(request, sketch_requests.SketchTarget):
+        return sketcher.inspect_sketch(request)
     if isinstance(request, part_requests.PocketThroughAll):
         return part_design.cut_through_all(request)
     return None

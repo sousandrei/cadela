@@ -1,3 +1,8 @@
+pub(crate) mod sketcher;
+
+use self::sketcher::{
+    AddSketchConstraints, AddSketchGeometry, CreateSketch, SetSketchConstraint, SketchTarget,
+};
 use std::{fs, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -50,6 +55,11 @@ pub(crate) enum Command {
     CreateRectangleSketch(CreateRectangleSketch),
     CreatePad(CreatePad),
     CreateCircleSketch(CreateCircleSketch),
+    CreateSketch(CreateSketch),
+    InspectSketch(SketchTarget),
+    AddSketchGeometry(AddSketchGeometry),
+    AddSketchConstraints(AddSketchConstraints),
+    SetSketchConstraint(SetSketchConstraint),
     PocketThroughAll(PocketThroughAll),
 }
 
@@ -510,6 +520,8 @@ pub(crate) struct Session {
     object_view_control: bool,
     #[serde(default)]
     interchange: bool,
+    #[serde(default)]
+    sketch_editing: bool,
 }
 
 #[derive(Deserialize)]
@@ -634,6 +646,19 @@ impl Connection {
                 "The running Cadela add-on does not support STEP or STL interchange. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(
+            command,
+            Command::CreateSketch(_)
+                | Command::InspectSketch(_)
+                | Command::AddSketchGeometry(_)
+                | Command::AddSketchConstraints(_)
+                | Command::SetSketchConstraint(_)
+        ) {
+            ensure!(
+                self.session.sketch_editing,
+                "The running Cadela add-on does not support editable sketches. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -729,6 +754,10 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::CreateRectangleSketch(_)
         | Command::CreatePad(_)
         | Command::CreateCircleSketch(_)
+        | Command::CreateSketch(_)
+        | Command::AddSketchGeometry(_)
+        | Command::AddSketchConstraints(_)
+        | Command::SetSketchConstraint(_)
         | Command::PocketThroughAll(_) => (
             10,
             "FreeCAD did not respond in time. The edit outcome is unknown. Check the document before retrying.",

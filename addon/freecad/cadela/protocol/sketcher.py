@@ -1,6 +1,14 @@
 from dataclasses import dataclass
+from typing import Literal, cast
 
-from .arguments import dimension, finite_number, nonempty_string, parameters
+from .arguments import (
+    CommandError,
+    dimension,
+    finite_number,
+    label,
+    nonempty_string,
+    parameters,
+)
 
 
 def _coordinate(value: object, name: str) -> float:
@@ -49,4 +57,228 @@ def parse_create_circle_sketch(params: object) -> CreateCircleSketch:
         _coordinate(args["center_x_mm"], "center_x_mm"),
         _coordinate(args["center_y_mm"], "center_y_mm"),
         dimension(args["diameter_mm"], "diameter_mm"),
+    )
+
+
+Plane = Literal["xy", "xz", "yz"]
+Point2 = tuple[float, float]
+Unit = Literal["mm", "deg"]
+
+
+@dataclass(frozen=True)
+class CreateSketch:
+    document_id: str
+    body_id: str
+    plane: Plane
+    label: str | None
+
+
+@dataclass(frozen=True)
+class SketchTarget:
+    document_id: str
+    sketch_id: str
+
+
+@dataclass(frozen=True)
+class GeometrySpec:
+    kind: str
+    points: tuple[Point2, ...]
+    radius_mm: float
+    construction: bool
+
+
+@dataclass(frozen=True)
+class AddSketchGeometry(SketchTarget):
+    geometry: tuple[GeometrySpec, ...]
+
+
+@dataclass(frozen=True)
+class ConstraintSpec:
+    kind: str
+    indices: tuple[int, ...]
+    name: str | None = None
+    value: float | None = None
+
+
+@dataclass(frozen=True)
+class AddSketchConstraints(SketchTarget):
+    constraints: tuple[ConstraintSpec, ...]
+
+
+@dataclass(frozen=True)
+class SetSketchConstraint(SketchTarget):
+    name: str
+    value: float
+    unit: Unit
+
+
+def parse_create_sketch(params: object) -> CreateSketch:
+    args = parameters(params, "document_id", "body_id", "plane", optional=("label",))
+    plane = args["plane"]
+    if plane not in ("xy", "xz", "yz"):
+        raise CommandError("invalid_arguments", "plane must be xy, xz, or yz.")
+    sketch_label = args.get("label")
+    return CreateSketch(
+        nonempty_string(args["document_id"], "document_id"),
+        nonempty_string(args["body_id"], "body_id"),
+        cast(Plane, plane),
+        label(sketch_label) if sketch_label is not None else None,
+    )
+
+
+def parse_inspect_sketch(params: object) -> SketchTarget:
+    args = parameters(params, "document_id", "sketch_id")
+    return SketchTarget(*_target(args))
+
+
+def _target(args: dict[str, object]) -> tuple[str, str]:
+    return nonempty_string(args["document_id"], "document_id"), nonempty_string(
+        args["sketch_id"], "sketch_id"
+    )
+
+
+def _batch(value: object, name: str) -> list[object]:
+    if not isinstance(value, list) or not 1 <= len(value) <= 16:
+        raise CommandError("invalid_arguments", f"Supply 1 to 16 {name} entries.")
+    return value
+
+
+def _point(value: object) -> Point2:
+    args = parameters(value, "x", "y")
+    return _coordinate(args["x"], "x"), _coordinate(args["y"], "y")
+
+
+def _geometry(value: object) -> GeometrySpec:
+    kind = nonempty_string(
+        value.get("kind") if isinstance(value, dict) else None, "kind"
+    )
+    radius = 0.0
+    if kind == "line":
+        args = parameters(value, "kind", "start", "end", optional=("construction",))
+        points = (_point(args["start"]), _point(args["end"]))
+    elif kind == "circle":
+        args = parameters(
+            value, "kind", "center", "radius_mm", optional=("construction",)
+        )
+        points = (_point(args["center"]),)
+        radius = dimension(args["radius_mm"], "radius_mm")
+    elif kind == "arc":
+        args = parameters(
+            value, "kind", "start", "through", "end", optional=("construction",)
+        )
+        points = (_point(args["start"]), _point(args["through"]), _point(args["end"]))
+    else:
+        raise CommandError("invalid_arguments", "Use line, circle, or arc geometry.")
+    construction = args.get("construction", False)
+    if not isinstance(construction, bool) or len(points) != len(set(points)):
+        raise CommandError(
+            "invalid_arguments",
+            "Use distinct geometry points and a Boolean construction flag.",
+        )
+    return GeometrySpec(kind, points, radius, construction)
+
+
+def parse_add_sketch_geometry(params: object) -> AddSketchGeometry:
+    args = parameters(params, "document_id", "sketch_id", "geometry")
+    return AddSketchGeometry(
+        *_target(args),
+        tuple(_geometry(value) for value in _batch(args["geometry"], "geometry")),
+    )
+
+
+def _index(value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value < 2**31:
+        raise CommandError(
+            "invalid_arguments", "Use a nonnegative zero-based geometry index."
+        )
+    return value
+
+
+def _point_ref(value: object) -> tuple[int, int]:
+    args = parameters(value, "point", optional=("geometry_index",))
+    kind = args["point"]
+    if kind == "origin" and "geometry_index" not in args:
+        return -1, 1
+    positions = {"start": 1, "end": 2, "center": 3}
+    if isinstance(kind, str) and kind in positions:
+        return _index(args.get("geometry_index")), positions[kind]
+    raise CommandError(
+        "invalid_arguments", "Use a start, end, center, or origin point reference."
+    )
+
+
+def _constraint(value: object) -> ConstraintSpec:
+    kind = nonempty_string(
+        value.get("kind") if isinstance(value, dict) else None, "kind"
+    )
+    if kind in ("coincident", "tangent", "distance_x", "distance_y"):
+        if kind in ("distance_x", "distance_y"):
+            args = parameters(value, "kind", "first", "second", "name", "value_mm")
+            return ConstraintSpec(
+                kind,
+                (*_point_ref(args["first"]), *_point_ref(args["second"])),
+                label(args["name"]),
+                _coordinate(args["value_mm"], "value_mm"),
+            )
+        args = parameters(value, "kind", "first", "second")
+        first, second = _point_ref(args["first"]), _point_ref(args["second"])
+        if kind == "tangent" and (
+            first[1] not in (1, 2)
+            or second[1] not in (1, 2)
+            or min(first[0], second[0]) < 0
+        ):
+            raise CommandError(
+                "invalid_arguments",
+                "Endpoint tangency requires two geometry endpoints.",
+            )
+        return ConstraintSpec(kind, (*first, *second))
+    if kind in ("horizontal", "vertical"):
+        args = parameters(value, "kind", "geometry_index")
+        return ConstraintSpec(kind, (_index(args["geometry_index"]),))
+    if kind in ("equal", "parallel", "perpendicular"):
+        args = parameters(value, "kind", "first_index", "second_index")
+        return ConstraintSpec(
+            kind, (_index(args["first_index"]), _index(args["second_index"]))
+        )
+    if kind in ("length", "radius", "diameter"):
+        args = parameters(value, "kind", "geometry_index", "name", "value_mm")
+        return ConstraintSpec(
+            kind,
+            (_index(args["geometry_index"]),),
+            label(args["name"]),
+            dimension(args["value_mm"], "value_mm"),
+        )
+    if kind == "angle":
+        args = parameters(value, "kind", "geometry_index", "name", "value_deg")
+        return ConstraintSpec(
+            kind,
+            (_index(args["geometry_index"]),),
+            label(args["name"]),
+            finite_number(
+                args["value_deg"], "value_deg must be a finite angle in degrees."
+            ),
+        )
+    raise CommandError("invalid_arguments", f"Unsupported sketch constraint {kind!r}.")
+
+
+def parse_add_sketch_constraints(params: object) -> AddSketchConstraints:
+    args = parameters(params, "document_id", "sketch_id", "constraints")
+    return AddSketchConstraints(
+        *_target(args),
+        tuple(
+            _constraint(value) for value in _batch(args["constraints"], "constraints")
+        ),
+    )
+
+
+def parse_set_sketch_constraint(params: object) -> SetSketchConstraint:
+    args = parameters(params, "document_id", "sketch_id", "name", "value", "unit")
+    unit = args["unit"]
+    if unit not in ("mm", "deg"):
+        raise CommandError("invalid_arguments", "unit must be mm or deg.")
+    return SetSketchConstraint(
+        *_target(args),
+        nonempty_string(args["name"], "name"),
+        finite_number(args["value"], "The constraint value must be finite."),
+        cast(Unit, unit),
     )

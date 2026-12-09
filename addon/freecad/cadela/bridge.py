@@ -43,7 +43,14 @@ from .protocol.objects import (
     SetProperty,
 )
 from .protocol.part_design import CreateBody, CreatePad, PocketThroughAll
-from .protocol.sketcher import CreateCircleSketch, CreateRectangleSketch
+from .protocol.sketcher import (
+    AddSketchConstraints,
+    AddSketchGeometry,
+    CreateCircleSketch,
+    CreateRectangleSketch,
+    CreateSketch,
+    SetSketchConstraint,
+)
 from .protocol.viewport import ClearSelection, FitView, SetSelection
 
 _bridge: Bridge | None = None
@@ -154,6 +161,7 @@ class Bridge:
             "document_control": True,
             "object_view_control": True,
             "interchange": True,
+            "sketch_editing": True,
         }
         close = False
         try:
@@ -195,6 +203,10 @@ class Bridge:
                 CreateDocument,
                 CreatePad,
                 CreateRectangleSketch,
+                CreateSketch,
+                AddSketchGeometry,
+                AddSketchConstraints,
+                SetSketchConstraint,
                 PocketThroughAll,
                 SetProperty,
                 SetObjectPlacement,

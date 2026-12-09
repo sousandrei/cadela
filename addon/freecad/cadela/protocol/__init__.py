@@ -51,6 +51,8 @@ Request = (
     | interchange.ExportStl
     | sketcher.CreateRectangleSketch
     | sketcher.CreateCircleSketch
+    | sketcher.CreateSketch
+    | sketcher.SketchTarget
     | part_design.CreateBody
     | part_design.CreatePad
     | part_design.PocketThroughAll
@@ -96,6 +98,11 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     "export_stl": interchange.parse_export_stl,
     "create_rectangle_sketch": sketcher.parse_create_rectangle_sketch,
     "create_circle_sketch": sketcher.parse_create_circle_sketch,
+    "create_sketch": sketcher.parse_create_sketch,
+    "inspect_sketch": sketcher.parse_inspect_sketch,
+    "add_sketch_geometry": sketcher.parse_add_sketch_geometry,
+    "add_sketch_constraints": sketcher.parse_add_sketch_constraints,
+    "set_sketch_constraint": sketcher.parse_set_sketch_constraint,
     "create_body": part_design.parse_create_body,
     "create_pad": part_design.parse_create_pad,
     "pocket_through_all": part_design.parse_pocket_through_all,
