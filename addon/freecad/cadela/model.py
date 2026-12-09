@@ -6,6 +6,7 @@ from typing import TypedDict
 import FreeCAD as App
 
 from . import (
+    assembly,
     components,
     document_files,
     interchange,
@@ -19,6 +20,7 @@ from . import (
 )
 from .native import ObjectIdentity
 from .protocol import Command, Request, documents, viewport
+from .protocol import assembly as assembly_requests
 from .protocol import components as component_requests
 from .protocol import interchange as interchange_requests
 from .protocol import measurement as measurement_requests
@@ -110,10 +112,35 @@ Result = (
     | measurement.Clearance
     | part.ImportedParts
     | part.PartExport
+    | assembly.AssemblyInfo
+    | assembly.AssemblyComponent
+    | assembly.AssemblyJoint
+    | assembly.AssemblySolve
+    | assembly.AssemblyMotion
 )
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, assembly_requests.CreateAssembly):
+        return assembly.create_assembly(request)
+    if isinstance(request, assembly_requests.InspectAssembly):
+        return assembly.inspect_assembly(request)
+    if isinstance(request, assembly_requests.InsertAssemblyComponent):
+        return assembly.insert_assembly_component(request)
+    if isinstance(request, assembly_requests.RelinkAssemblyComponent):
+        return assembly.relink_assembly_component(request)
+    if isinstance(request, assembly_requests.SetComponentGrounded):
+        return assembly.set_component_grounded(request)
+    if isinstance(request, assembly_requests.CreateAssemblyJoint):
+        return assembly.create_assembly_joint(request)
+    if isinstance(request, assembly_requests.EditAssemblyJoint):
+        return assembly.edit_assembly_joint(request)
+    if isinstance(request, assembly_requests.InspectAssemblyJoint):
+        return assembly.inspect_assembly_joint(request)
+    if isinstance(request, assembly_requests.SolveAssembly):
+        return assembly.solve_assembly(request)
+    if isinstance(request, assembly_requests.SetAssemblyJointPosition):
+        return assembly.set_assembly_joint_position(request)
     if isinstance(request, standalone_requests.Request):
         return part.execute(request)
     if isinstance(request, mechanical_requests.Request):

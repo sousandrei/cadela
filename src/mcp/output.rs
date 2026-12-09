@@ -228,6 +228,89 @@ pub(super) struct LinkedComponent {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct AssemblyComponent {
+    #[serde(flatten)]
+    identity: ObjectIdentity,
+    source: Option<ObjectIdentity>,
+    placement: Placement,
+    grounded: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct JointEndpoint {
+    component_id: Option<String>,
+    subelement: Option<String>,
+    frame: Placement,
+    offset: Placement,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct AssemblyJoint {
+    #[serde(flatten)]
+    identity: ObjectIdentity,
+    assembly_id: String,
+    kind: String,
+    first: JointEndpoint,
+    second: JointEndpoint,
+    suppressed: bool,
+    valid: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct AssemblyInfo {
+    #[serde(flatten)]
+    identity: ObjectIdentity,
+    components: Vec<AssemblyComponent>,
+    joints: Vec<ObjectIdentity>,
+    component_count: u32,
+    joint_count: u32,
+    next_offset: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum AssemblySolveStatus {
+    Solved,
+    Underconstrained,
+    SolverError,
+    RedundantConstraints,
+    ConflictingConstraints,
+    Overconstrained,
+    MalformedConstraints,
+    NoGroundedComponent,
+    UnsatisfiedJoints,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum FreedomSource {
+    GroundedJointTree,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct AssemblySolve {
+    document_id: String,
+    assembly_id: String,
+    solver_code: i32,
+    status: AssemblySolveStatus,
+    applied: bool,
+    degrees_of_freedom: Option<u32>,
+    freedom_source: Option<FreedomSource>,
+    unconnected_component_ids: Vec<String>,
+    invalid_joint_ids: Vec<String>,
+    unsatisfied_joint_ids: Vec<String>,
+    diagnostics_truncated: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct AssemblyMotion {
+    joint: AssemblyJoint,
+    position_mm: f64,
+    angle_deg: f64,
+    solve: AssemblySolve,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct PlacementChange {
     document_id: String,
     object_id: String,

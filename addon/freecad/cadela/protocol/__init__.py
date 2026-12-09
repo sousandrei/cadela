@@ -3,6 +3,7 @@ from collections.abc import Callable
 from enum import Enum
 from functools import partial
 
+from . import assembly as assembly
 from . import components as components
 from . import documents as documents
 from . import interchange as interchange
@@ -30,6 +31,7 @@ class Command(Enum):
 
 Request = (
     Command
+    | assembly.Request
     | mechanical.Request
     | part.Request
     | documents.CreateDocument
@@ -83,6 +85,7 @@ Request = (
 
 
 _PARSERS: dict[str, Callable[[object], Request]] = {
+    **assembly.PARSERS,
     **part.PARSERS,
     **mechanical.PARSERS,
     "create_document": documents.parse_create_document,

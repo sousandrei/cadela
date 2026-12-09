@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -23,6 +24,7 @@ from .protocol import (
     Command,
     CommandError,
     Request,
+    assembly,
     decode_request,
     mechanical,
     part,
@@ -89,6 +91,7 @@ class Bridge:
         self.watch: QTimer | None = None
         self.closing = False
         self.executing = False
+        self.native_assembly = find_spec("Assembly") is not None
 
     def start(self) -> None:
         if os.name == "nt":
@@ -193,6 +196,7 @@ class Bridge:
             "engineering_inspection": True,
             "mechanical_design": True,
             "part_modeling": True,
+            "native_assembly": self.native_assembly,
         }
         close = False
         try:
@@ -230,6 +234,7 @@ class Bridge:
             (
                 CreateBox,
                 mechanical.Request,
+                assembly.Mutation,
                 part.Request,
                 DeleteObject,
                 CreateLinkedComponent,

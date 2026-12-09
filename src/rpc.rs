@@ -1,3 +1,4 @@
+pub(crate) mod assembly;
 pub(crate) mod components;
 pub(crate) mod mechanical;
 pub(crate) mod part;
@@ -27,6 +28,16 @@ const MAX_CAPTURE_REPLY: u64 = 1536 * 1024;
 #[derive(Serialize)]
 #[serde(tag = "command", content = "params", rename_all = "snake_case")]
 pub(crate) enum Command {
+    CreateAssembly(assembly::CreateAssembly),
+    InspectAssembly(assembly::InspectAssembly),
+    InsertAssemblyComponent(assembly::InsertAssemblyComponent),
+    RelinkAssemblyComponent(assembly::RelinkAssemblyComponent),
+    SetComponentGrounded(assembly::SetComponentGrounded),
+    CreateAssemblyJoint(assembly::CreateAssemblyJoint),
+    EditAssemblyJoint(assembly::EditAssemblyJoint),
+    InspectAssemblyJoint(assembly::AssemblyJointTarget),
+    SolveAssembly(assembly::AssemblyTarget),
+    SetAssemblyJointPosition(assembly::SetAssemblyJointPosition),
     Ping,
     Close,
     ListDocuments,
@@ -664,6 +675,8 @@ pub(crate) struct Session {
     mechanical_design: bool,
     #[serde(default)]
     part_modeling: bool,
+    #[serde(default)]
+    native_assembly: bool,
 }
 
 #[derive(Deserialize)]
@@ -927,6 +940,24 @@ impl Connection {
                 "Install the current Cadela add-on and restart FreeCAD to use Part modeling tools."
             );
         }
+        if matches!(
+            &command,
+            Command::CreateAssembly(_)
+                | Command::InspectAssembly(_)
+                | Command::InsertAssemblyComponent(_)
+                | Command::RelinkAssemblyComponent(_)
+                | Command::SetComponentGrounded(_)
+                | Command::CreateAssemblyJoint(_)
+                | Command::EditAssemblyJoint(_)
+                | Command::InspectAssemblyJoint(_)
+                | Command::SolveAssembly(_)
+                | Command::SetAssemblyJointPosition(_)
+        ) {
+            ensure!(
+                self.session.native_assembly,
+                "The running Cadela add-on does not expose native Assembly. Use the current add-on and a FreeCAD build with the Assembly workbench."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -994,7 +1025,9 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
             30,
             "FreeCAD did not respond in time. Check the document and destination file before retrying.",
         ),
-        Command::PocketSketch(_)
+        Command::SolveAssembly(_)
+        | Command::SetAssemblyJointPosition(_)
+        | Command::PocketSketch(_)
         | Command::LinearPattern(_)
         | Command::RevolveSketch(_)
         | Command::GrooveSketch(_)

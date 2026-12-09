@@ -1,3 +1,4 @@
+mod assembly;
 mod components;
 mod documents;
 mod interchange;
@@ -31,6 +32,7 @@ impl CadelaServer {
         Self::session_tools()
             + Self::documents_tools()
             + Self::component_tools()
+            + Self::assembly_tools()
             + Self::interchange_tools()
             + Self::objects_tools()
             + Self::viewport_tools()
