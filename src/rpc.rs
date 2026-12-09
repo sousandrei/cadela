@@ -435,12 +435,30 @@ impl Connection {
 }
 
 pub(crate) async fn connections(runtime: &Path, generation: &str) -> Result<Vec<Connection>> {
+    let runtime = runtime.to_owned();
+    let generation = generation.to_owned();
+    let records = tokio::task::spawn_blocking(move || session_records(&runtime, &generation))
+        .await
+        .context("Could not scan FreeCAD bridge sessions")??;
+    let mut connections = Vec::new();
+    for (pid, record) in records {
+        if let Ok(reply) = request(&record.address, pid, Command::Ping).await {
+            connections.push(Connection {
+                session: reply.session,
+                address: record.address,
+            });
+        }
+    }
+    Ok(connections)
+}
+
+fn session_records(runtime: &Path, generation: &str) -> Result<Vec<(u32, Record)>> {
     let entries = match fs::read_dir(runtime) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    let mut connections = Vec::new();
+    let mut records = Vec::new();
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
@@ -460,14 +478,9 @@ pub(crate) async fn connections(runtime: &Path, generation: &str) -> Result<Vec<
         if record.generation != generation {
             continue;
         }
-        if let Ok(reply) = request(&record.address, pid, Command::Ping).await {
-            connections.push(Connection {
-                session: reply.session,
-                address: record.address,
-            });
-        }
+        records.push((pid, record));
     }
-    Ok(connections)
+    Ok(records)
 }
 
 async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
