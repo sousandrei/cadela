@@ -78,7 +78,13 @@ def transaction(
 
 
 def require_shape(obj: App.DocumentObject) -> Part.Shape:
-    if getattr(obj, "TypeId", None) in ("App::Link", "App::LinkPython", "App::Part"):
+    if getattr(obj, "TypeId", None) in (
+        "App::Link",
+        "App::LinkPython",
+        "App::Part",
+        "Assembly::AssemblyObject",
+        "Assembly::AssemblyLink",
+    ):
         import Part
 
         shape = Part.getShape(obj)

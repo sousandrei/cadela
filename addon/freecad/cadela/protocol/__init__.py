@@ -5,6 +5,7 @@ from functools import partial
 
 from . import advanced_design as advanced_design
 from . import assembly as assembly
+from . import assembly_workflows as assembly_workflows
 from . import components as components
 from . import documents as documents
 from . import interchange as interchange
@@ -37,6 +38,7 @@ Request = (
     Command
     | advanced_design.Request
     | assembly.Request
+    | assembly_workflows.Request
     | spreadsheet.Request
     | material.Request
     | techdraw.Request
@@ -96,6 +98,7 @@ Request = (
 _PARSERS: dict[str, Callable[[object], Request]] = {
     **advanced_design.PARSERS,
     **assembly.PARSERS,
+    **assembly_workflows.PARSERS,
     **spreadsheet.PARSERS,
     **material.PARSERS,
     **techdraw.PARSERS,

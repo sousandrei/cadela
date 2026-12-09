@@ -1,9 +1,12 @@
+from __future__ import annotations
+
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
 from .arguments import (
     CommandError,
+    dimension,
     element_name,
     label,
     number,
@@ -13,7 +16,7 @@ from .arguments import (
 )
 from .measurement import geometry_signature
 
-JointKind = Literal["fixed", "revolute", "slider", "cylindrical"]
+JointKind = Literal["fixed", "revolute", "slider", "cylindrical", "screw", "gears"]
 
 
 @dataclass(frozen=True)
@@ -46,6 +49,7 @@ class RelinkAssemblyComponent(AssemblyTarget):
     component_id: str
     source_object_id: str
     source_document_id: str | None = None
+    repairs: tuple[ConnectorRepair, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -64,11 +68,42 @@ class Connector:
 
 
 @dataclass(frozen=True)
+class ConnectorRepair:
+    joint_id: str
+    subelement: str | None = None
+    signature: str | None = None
+
+
+@dataclass(frozen=True)
+class JointLimits:
+    minimum_mm: float | None = None
+    maximum_mm: float | None = None
+    minimum_deg: float | None = None
+    maximum_deg: float | None = None
+
+
+@dataclass(frozen=True)
+class ScrewCoupling:
+    kind: Literal["screw"]
+    lead_mm_per_turn: float
+
+
+@dataclass(frozen=True)
+class GearCoupling:
+    kind: Literal["gears"]
+    first_radius_mm: float
+    second_radius_mm: float
+    same_direction: bool = False
+
+
+@dataclass(frozen=True)
 class JointDefinition:
     kind: JointKind
     first: Connector
     second: Connector
     label: str | None = None
+    coupling: ScrewCoupling | GearCoupling | None = None
+    limits: JointLimits | None = None
 
 
 @dataclass(frozen=True)
@@ -132,8 +167,63 @@ _parse_connector = request_parser(
     translation_mm=vector,
     rotation_deg=_rotation,
 )
+_parse_repair = request_parser(
+    ConnectorRepair,
+    subelement=lambda value: element_name(value, allow_vertex=True),
+    signature=geometry_signature,
+)
+
+
+def _repairs(value: object) -> tuple[ConnectorRepair, ...]:
+    if not isinstance(value, list) or len(value) > 16:
+        raise CommandError("invalid_arguments", "Supply at most 16 connector repairs.")
+    repairs = tuple(_parse_repair(item) for item in value)
+    if len({repair.joint_id for repair in repairs}) != len(repairs):
+        raise CommandError("invalid_arguments", "Use each joint ID once.")
+    if any(
+        repair.signature is not None
+        and not (repair.subelement or "").startswith(("Face", "Edge"))
+        for repair in repairs
+    ):
+        raise CommandError("invalid_arguments", "A signature requires a face or edge.")
+    return repairs
+
+
+_screw = request_parser(ScrewCoupling)
+_gears = request_parser(
+    GearCoupling,
+    first_radius_mm=lambda value: dimension(value, "first_radius_mm"),
+    second_radius_mm=lambda value: dimension(value, "second_radius_mm"),
+)
+
+
+def _coupling(value: object) -> ScrewCoupling | GearCoupling:
+    args = parameters(
+        value,
+        "kind",
+        optional=(
+            "lead_mm_per_turn",
+            "first_radius_mm",
+            "second_radius_mm",
+            "same_direction",
+        ),
+    )
+    if args["kind"] == "screw":
+        result = _screw(value)
+        if result.lead_mm_per_turn != 0:
+            return result
+    elif args["kind"] == "gears":
+        return _gears(value)
+    raise CommandError("invalid_arguments", "Use a screw lead or two gear radii.")
+
+
 _joint = request_parser(
-    JointDefinition, first=_connector, second=_connector, label=label
+    JointDefinition,
+    first=_connector,
+    second=_connector,
+    label=label,
+    coupling=_coupling,
+    limits=request_parser(JointLimits),
 )
 
 Mutation = (
@@ -152,7 +242,9 @@ PARSERS: dict[str, Callable[[object], Request]] = {
     "create_assembly": request_parser(CreateAssembly, label=label),
     "inspect_assembly": request_parser(InspectAssembly, limit=_page_limit),
     "insert_assembly_component": request_parser(InsertAssemblyComponent, label=label),
-    "relink_assembly_component": request_parser(RelinkAssemblyComponent),
+    "relink_assembly_component": request_parser(
+        RelinkAssemblyComponent, repairs=_repairs
+    ),
     "set_component_grounded": request_parser(SetComponentGrounded),
     "create_assembly_joint": request_parser(CreateAssemblyJoint, joint=_joint),
     "edit_assembly_joint": request_parser(EditAssemblyJoint, joint=_joint),

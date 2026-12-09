@@ -254,6 +254,29 @@ pub(super) struct AssemblyJoint {
     second: JointEndpoint,
     suppressed: bool,
     valid: bool,
+    limits: Option<AssemblyJointLimits>,
+    coupling: Option<AssemblyCoupling>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct AssemblyJointLimits {
+    minimum_mm: Option<f64>,
+    maximum_mm: Option<f64>,
+    minimum_deg: Option<f64>,
+    maximum_deg: Option<f64>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum AssemblyCoupling {
+    Screw {
+        lead_mm_per_turn: f64,
+    },
+    Gears {
+        first_radius_mm: f64,
+        second_radius_mm: f64,
+        same_direction: bool,
+    },
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

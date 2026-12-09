@@ -8,6 +8,7 @@ import FreeCAD as App
 from . import (
     advanced_design,
     assembly,
+    assembly_workflows,
     components,
     document_files,
     interchange,
@@ -26,6 +27,7 @@ from .native import ObjectIdentity
 from .protocol import Command, Request, documents, viewport
 from .protocol import advanced_design as advanced_requests
 from .protocol import assembly as assembly_requests
+from .protocol import assembly_workflows as workflow_requests
 from .protocol import components as component_requests
 from .protocol import interchange as interchange_requests
 from .protocol import material as material_requests
@@ -126,6 +128,8 @@ Result = (
     | assembly.AssemblyJoint
     | assembly.AssemblySolve
     | assembly.AssemblyMotion
+    | assembly_workflows.AssemblyMotionStudy
+    | assembly_workflows.AssemblyBom
     | advanced_design.FeatureState
     | spreadsheet.Cells
     | material.MaterialPage
@@ -138,6 +142,20 @@ Result = (
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, workflow_requests.SampleAssemblyMotion):
+        return assembly_workflows.sample_assembly_motion(request)
+    if isinstance(request, workflow_requests.CreateAssemblySnapshot):
+        return assembly_workflows.create_assembly_snapshot(request)
+    if isinstance(request, workflow_requests.RestoreAssemblySnapshot):
+        return assembly_workflows.restore_assembly_snapshot(request)
+    if isinstance(request, workflow_requests.CreateAssemblyExplodedView):
+        return assembly_workflows.create_assembly_exploded_view(request)
+    if isinstance(request, workflow_requests.MaterializeAssemblyExplodedView):
+        return assembly_workflows.materialize_assembly_exploded_view(request)
+    if isinstance(request, workflow_requests.InspectAssemblyBom):
+        return assembly_workflows.inspect_assembly_bom(request)
+    if isinstance(request, workflow_requests.ExportAssemblyBom):
+        return assembly_workflows.export_assembly_bom(request)
     if isinstance(request, drawing_requests.CreateDrawingPage):
         return techdraw.create_drawing_page(request)
     if isinstance(request, drawing_requests.SetDrawingTitleBlock):

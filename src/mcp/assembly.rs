@@ -31,7 +31,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Insert a linked component from the assembly document or another saved FreeCAD document.",
+        description = "Insert a linked component or rigid native subassembly from this document or another saved FreeCAD document.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn insert_assembly_component(
@@ -46,7 +46,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Replace a component's source while preserving its placement and whole-component joints.",
+        description = "Replace a linked component source while preserving placement. Supply explicit repairs for each affected geometric joint reference.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn relink_assembly_component(
@@ -76,7 +76,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Create a fixed, revolute, slider, or cylindrical joint with two native references and local offsets.",
+        description = "Create a native fixed, revolute, slider, cylindrical, screw, or gear joint. Supply local connectors and optional travel or angle limits for guide joints.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn create_assembly_joint(

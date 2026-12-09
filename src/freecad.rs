@@ -31,6 +31,7 @@ pub(crate) enum Action {
 impl Options {
     pub(crate) async fn model(&self, command: rpc::Command) -> Result<Value> {
         rpc::assembly::validate(&command)?;
+        rpc::assembly_workflows::validate(&command)?;
         rpc::sketcher::validate(&command)?;
         rpc::advanced_design::validate(&command)?;
         rpc::spreadsheet::validate(&command)?;

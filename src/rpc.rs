@@ -1,5 +1,6 @@
 pub(crate) mod advanced_design;
 pub(crate) mod assembly;
+pub(crate) mod assembly_workflows;
 pub(crate) mod components;
 pub(crate) mod material;
 pub(crate) mod mechanical;
@@ -32,6 +33,13 @@ const MAX_CAPTURE_REPLY: u64 = 1536 * 1024;
 #[derive(Serialize)]
 #[serde(tag = "command", content = "params", rename_all = "snake_case")]
 pub(crate) enum Command {
+    SampleAssemblyMotion(assembly_workflows::SampleAssemblyMotion),
+    CreateAssemblySnapshot(assembly_workflows::CreateAssemblySnapshot),
+    RestoreAssemblySnapshot(assembly_workflows::AssemblyArtifactTarget),
+    CreateAssemblyExplodedView(assembly_workflows::CreateAssemblyExplodedView),
+    MaterializeAssemblyExplodedView(assembly_workflows::AssemblyArtifactTarget),
+    InspectAssemblyBom(assembly_workflows::InspectAssemblyBom),
+    ExportAssemblyBom(assembly_workflows::ExportAssemblyBom),
     CreateDrawingPage(techdraw::CreateDrawingPage),
     InspectDrawingPage(techdraw::DrawingPageTarget),
     SetDrawingTitleBlock(techdraw::SetDrawingTitleBlock),
@@ -705,6 +713,8 @@ pub(crate) struct Session {
     #[serde(default)]
     native_assembly: bool,
     #[serde(default)]
+    assembly_workflows: bool,
+    #[serde(default)]
     parametric_advanced: bool,
     #[serde(default)]
     spreadsheet_editing: bool,
@@ -884,6 +894,24 @@ impl Connection {
             ensure!(
                 self.session.spreadsheet_editing,
                 "The running Cadela add-on does not support spreadsheet editing. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(
+            &command,
+            Command::SampleAssemblyMotion(_)
+                | Command::CreateAssemblySnapshot(_)
+                | Command::RestoreAssemblySnapshot(_)
+                | Command::CreateAssemblyExplodedView(_)
+                | Command::MaterializeAssemblyExplodedView(_)
+                | Command::InspectAssemblyBom(_)
+                | Command::ExportAssemblyBom(_)
+        ) || matches!(&command, Command::CreateAssemblyJoint(args) if args.joint.uses_mechanism_settings())
+            || matches!(&command, Command::EditAssemblyJoint(args) if args.joint.uses_mechanism_settings())
+            || matches!(&command, Command::RelinkAssemblyComponent(args) if !args.repairs.is_empty())
+        {
+            ensure!(
+                self.session.assembly_workflows,
+                "The running Cadela add-on does not support advanced assembly workflows. Install the current add-on and restart FreeCAD."
             );
         }
         if matches!(&command, Command::AddSketchGeometry(args) if args.uses_advanced_geometry())
@@ -1148,6 +1176,12 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::ImportSpreadsheetCsv(_)
         | Command::ExportSpreadsheetCsv(_)
         | Command::CopyParameterTable(_)
+        | Command::SampleAssemblyMotion(_)
+        | Command::CreateAssemblySnapshot(_)
+        | Command::RestoreAssemblySnapshot(_)
+        | Command::CreateAssemblyExplodedView(_)
+        | Command::MaterializeAssemblyExplodedView(_)
+        | Command::ExportAssemblyBom(_)
         | Command::CreateDrawingPage(_)
         | Command::SetDrawingTitleBlock(_)
         | Command::CreateDrawingView(_)

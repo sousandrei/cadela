@@ -1,8 +1,13 @@
+use std::collections::HashSet;
+
 use anyhow::{Result, ensure};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
-use super::{Command, Rotation, Translation};
+use super::{
+    Command, Rotation, Translation, positive_dimension,
+    validation::{self, valid_id},
+};
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -75,6 +80,25 @@ pub(crate) struct RelinkAssemblyComponent {
     )]
     #[serde(skip_serializing_if = "Option::is_none")]
     source_document_id: Option<String>,
+    #[schemars(
+        length(max = 16),
+        description = "Replacement references for every joint that targets geometry on this component. Omit a replacement subelement to use the component origin."
+    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) repairs: Vec<ConnectorRepair>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ConnectorRepair {
+    #[schemars(length(min = 1))]
+    joint_id: String,
+    #[schemars(pattern("^(Face|Edge|Vertex)[1-9][0-9]{0,8}$"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subelement: Option<String>,
+    #[schemars(pattern("^[0-9a-f]{64}$"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signature: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -96,6 +120,45 @@ enum JointKind {
     Revolute,
     Slider,
     Cylindrical,
+    Screw,
+    Gears,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Coupling {
+    Screw {
+        #[schemars(
+            description = "Signed native FreeCAD screw lead in millimeters per turn. Its sign reverses the coupling direction."
+        )]
+        lead_mm_per_turn: f64,
+    },
+    Gears {
+        #[schemars(transform = positive_dimension)]
+        #[serde(deserialize_with = "validation::positive")]
+        first_radius_mm: f64,
+        #[schemars(transform = positive_dimension)]
+        #[serde(deserialize_with = "validation::positive")]
+        second_radius_mm: f64,
+        #[schemars(description = "Drive parallel-axis gears in the same angular direction.")]
+        #[serde(default)]
+        same_direction: bool,
+    },
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct JointLimits {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minimum_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    maximum_mm: Option<f64>,
+    #[schemars(range(min = -180, max = 180))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    minimum_deg: Option<f64>,
+    #[schemars(range(min = -180, max = 180))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    maximum_deg: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -127,13 +190,29 @@ struct Connector {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct JointDefinition {
+pub(super) struct JointDefinition {
     kind: JointKind,
     first: Connector,
     second: Connector,
     #[schemars(length(min = 1, max = 128))]
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    #[schemars(
+        description = "Required for screw and gear joints. Use existing grounded slider/revolute guides for a screw and revolute guides for gears."
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coupling: Option<Coupling>,
+    #[schemars(
+        description = "Native limits for axial travel or angle. Use an empty object to clear limits, or omit to preserve compatible limits when editing."
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limits: Option<JointLimits>,
+}
+
+impl JointDefinition {
+    pub(super) fn uses_mechanism_settings(&self) -> bool {
+        self.coupling.is_some() || self.limits.is_some()
+    }
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -143,7 +222,7 @@ pub(crate) struct CreateAssemblyJoint {
     document_id: String,
     #[schemars(length(min = 1))]
     assembly_id: String,
-    joint: JointDefinition,
+    pub(super) joint: JointDefinition,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -155,7 +234,7 @@ pub(crate) struct EditAssemblyJoint {
     assembly_id: String,
     #[schemars(length(min = 1))]
     joint_id: String,
-    joint: JointDefinition,
+    pub(super) joint: JointDefinition,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -201,6 +280,33 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
         }
         Command::CreateAssemblyJoint(args) => &args.joint,
         Command::EditAssemblyJoint(args) => &args.joint,
+        Command::RelinkAssemblyComponent(args) => {
+            ensure!(
+                [
+                    &args.document_id,
+                    &args.assembly_id,
+                    &args.component_id,
+                    &args.source_object_id
+                ]
+                .into_iter()
+                .all(|id| valid_id(id))
+                    && args.source_document_id.as_deref().is_none_or(valid_id),
+                "use nonempty assembly and source IDs"
+            );
+            let mut ids = HashSet::new();
+            ensure!(
+                args.repairs.len() <= 16,
+                "supply at most 16 connector repairs"
+            );
+            for repair in &args.repairs {
+                ensure!(
+                    valid_id(&repair.joint_id) && ids.insert(&repair.joint_id),
+                    "use distinct joint IDs in connector repairs"
+                );
+                validate_reference(repair.subelement.as_deref(), repair.signature.as_deref())?;
+            }
+            return Ok(());
+        }
         Command::SetAssemblyJointPosition(args) => {
             ensure!(
                 args.position_mm.is_some() || args.angle_deg.is_some(),
@@ -211,15 +317,72 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
         _ => return Ok(()),
     };
     ensure!(
-        joint.first.component_id != joint.second.component_id,
+        valid_id(&joint.first.component_id)
+            && valid_id(&joint.second.component_id)
+            && joint.first.component_id != joint.second.component_id,
         "a joint requires two different component IDs"
     );
-    validate_connector(&joint.first)?;
-    validate_connector(&joint.second)
+    if let Some(limits) = &joint.limits {
+        ensure!(
+            limits
+                .minimum_mm
+                .zip(limits.maximum_mm)
+                .is_none_or(|(min, max)| min <= max)
+                && limits
+                    .minimum_deg
+                    .zip(limits.maximum_deg)
+                    .is_none_or(|(min, max)| min <= max),
+            "joint minimum limits must not exceed the corresponding maximum"
+        );
+        ensure!(
+            [limits.minimum_deg, limits.maximum_deg]
+                .into_iter()
+                .flatten()
+                .all(|value| (-180.0..=180.0).contains(&value)),
+            "angular limits must be between -180 and 180 degrees"
+        );
+        ensure!(
+            (limits.minimum_mm.is_none() && limits.maximum_mm.is_none()
+                || matches!(joint.kind, JointKind::Slider | JointKind::Cylindrical))
+                && (limits.minimum_deg.is_none() && limits.maximum_deg.is_none()
+                    || matches!(joint.kind, JointKind::Revolute | JointKind::Cylindrical)),
+            "supply travel and angle limits only for supported joint axes"
+        );
+    }
+    let coupling_matches = match (&joint.kind, &joint.coupling) {
+        (JointKind::Screw, Some(Coupling::Screw { lead_mm_per_turn })) => {
+            lead_mm_per_turn.is_finite() && *lead_mm_per_turn != 0.0
+        }
+        (
+            JointKind::Gears,
+            Some(Coupling::Gears {
+                first_radius_mm,
+                second_radius_mm,
+                ..
+            }),
+        ) => (first_radius_mm / second_radius_mm).is_normal(),
+        (
+            JointKind::Fixed | JointKind::Revolute | JointKind::Slider | JointKind::Cylindrical,
+            None,
+        ) => true,
+        _ => false,
+    };
+    ensure!(
+        coupling_matches,
+        "supply coupling settings matching the selected joint kind"
+    );
+    validate_reference(
+        joint.first.subelement.as_deref(),
+        joint.first.signature.as_deref(),
+    )?;
+    validate_reference(
+        joint.second.subelement.as_deref(),
+        joint.second.signature.as_deref(),
+    )
 }
 
-fn validate_connector(connector: &Connector) -> Result<()> {
-    if let Some(name) = connector.subelement.as_deref() {
+fn validate_reference(subelement: Option<&str>, signature: Option<&str>) -> Result<()> {
+    if let Some(name) = subelement {
         let digits = ["Face", "Edge", "Vertex"]
             .into_iter()
             .find_map(|prefix| name.strip_prefix(prefix));
@@ -232,12 +395,9 @@ fn validate_connector(connector: &Connector) -> Result<()> {
             "use a numbered FreeCAD face, edge, or vertex name"
         );
     }
-    if let Some(signature) = &connector.signature {
+    if let Some(signature) = signature {
         ensure!(
-            connector
-                .subelement
-                .as_deref()
-                .is_some_and(|name| name.starts_with("Face") || name.starts_with("Edge")),
+            subelement.is_some_and(|name| name.starts_with("Face") || name.starts_with("Edge")),
             "a signature requires a face or edge"
         );
         ensure!(

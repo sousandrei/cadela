@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from types import ModuleType
 
 _JOINT_DOF = {"Fixed": 0, "Revolute": 1, "Slider": 1, "Cylindrical": 2}
+_COUPLINGS = ("Screw", "Gears")
 _SOLVER_FAILURES = {
     -1: "solver_error",
     -2: "redundant_constraints",
@@ -33,6 +34,12 @@ _SOLVER_FAILURES = {
     -6: "no_grounded_component",
 }
 _LIMITS = ("EnableAngleMax", "EnableAngleMin", "EnableLengthMax", "EnableLengthMin")
+_LIMIT_PROPERTIES = {
+    "minimum_mm": "LengthMin",
+    "maximum_mm": "LengthMax",
+    "minimum_deg": "AngleMin",
+    "maximum_deg": "AngleMax",
+}
 _PAGE_MAX = 50
 
 
@@ -56,6 +63,30 @@ class AssemblyJoint(ObjectIdentity):
     second: JointEndpoint
     suppressed: bool
     valid: bool
+    coupling: CouplingInfo | None
+    limits: LimitInfo
+
+
+class LimitInfo(TypedDict):
+    minimum_mm: float | None
+    maximum_mm: float | None
+    minimum_deg: float | None
+    maximum_deg: float | None
+
+
+class ScrewInfo(TypedDict):
+    kind: str
+    lead_mm_per_turn: float
+
+
+class GearInfo(TypedDict):
+    kind: str
+    first_radius_mm: float
+    second_radius_mm: float
+    same_direction: bool
+
+
+CouplingInfo = ScrewInfo | GearInfo
 
 
 class AssemblyInfo(ObjectIdentity):
@@ -123,12 +154,10 @@ def _members(assembly: App.DocumentObject) -> list[App.DocumentObject]:
     return [
         obj
         for obj in assembly.Group
-        if obj.TypeId != "Assembly::AssemblyLink"
-        and (
-            obj.isDerivedFrom("App::Link")
-            or obj.isDerivedFrom("Part::Feature")
-            or obj.TypeId == "App::Part"
-        )
+        if obj.isDerivedFrom("App::Link")
+        or obj.isDerivedFrom("Part::Feature")
+        or obj.TypeId
+        in ("App::Part", "Assembly::AssemblyLink", "Assembly::AssemblyObject")
     ]
 
 
@@ -144,7 +173,7 @@ def _component(assembly: App.DocumentObject, name: str) -> App.DocumentObject:
 def _component_info(
     assembly: App.DocumentObject, obj: App.DocumentObject
 ) -> AssemblyComponent:
-    source = obj.getLinkedObject(False) if obj.isDerivedFrom("App::Link") else None
+    source = _linked_source(obj)
     return {
         **object_identity(assembly.Document, obj),
         "source": object_identity(source.Document, source)
@@ -153,6 +182,14 @@ def _component_info(
         "placement": placement_info(obj.Placement),
         "grounded": assembly.isPartGrounded(obj),
     }
+
+
+def _linked_source(obj: App.DocumentObject) -> App.DocumentObject | None:
+    if obj.TypeId == "Assembly::AssemblyLink":
+        return obj.LinkedObject
+    if obj.isDerivedFrom("App::Link"):
+        return obj.getLinkedObject(False)
+    return None
 
 
 def _joints(assembly: App.DocumentObject) -> list[App.DocumentObject]:
@@ -190,7 +227,43 @@ def _joint_info(
         "second": _endpoint(joint.Reference2, joint.Placement2, joint.Offset2),
         "suppressed": joint.Suppressed,
         "valid": joint.isValid(),
+        "coupling": _coupling_info(joint),
+        "limits": _limit_info(joint),
     }
+
+
+def _native_number(obj: App.DocumentObject, name: str) -> float:
+    quantity = getattr(obj, name)
+    return float(getattr(quantity, "Value", quantity))
+
+
+def _limit_value(joint: App.DocumentObject, name: str) -> float | None:
+    return (
+        _native_number(joint, name) if getattr(joint, f"Enable{name}", False) else None
+    )
+
+
+def _limit_info(joint: App.DocumentObject) -> LimitInfo:
+    return {
+        "minimum_mm": _limit_value(joint, "LengthMin"),
+        "maximum_mm": _limit_value(joint, "LengthMax"),
+        "minimum_deg": _limit_value(joint, "AngleMin"),
+        "maximum_deg": _limit_value(joint, "AngleMax"),
+    }
+
+
+def _coupling_info(joint: App.DocumentObject) -> CouplingInfo | None:
+    if joint.JointType == "Screw":
+        return {"kind": "screw", "lead_mm_per_turn": _native_number(joint, "Distance")}
+    if joint.JointType == "Gears":
+        second = _native_number(joint, "Distance2")
+        return {
+            "kind": "gears",
+            "first_radius_mm": _native_number(joint, "Distance"),
+            "second_radius_mm": abs(second),
+            "same_direction": second < 0,
+        }
+    return None
 
 
 def _info(
@@ -245,7 +318,7 @@ def _source(
         source == assembly
         or source in assembly.Group
         or assembly in source.OutListRecursive
-        or source.TypeId in ("Assembly::AssemblyObject", "Assembly::AssemblyLink")
+        or source.TypeId == "Assembly::AssemblyLink"
     ):
         raise CommandError(
             "invalid_source", "Choose an independent component outside this Assembly."
@@ -260,11 +333,16 @@ def _set_link(
     source: App.DocumentObject,
     placement: App.Placement | None = None,
 ) -> None:
-    link.setLink(source)
-    if placement is not None:
-        link.LinkPlacement = placement
+    if link.TypeId == "Assembly::AssemblyLink":
+        link.LinkedObject = source
+        if placement is not None:
+            link.Placement = placement
+    else:
+        link.setLink(source)
+        if placement is not None:
+            link.LinkPlacement = placement
     assembly.Document.recompute()
-    if not link.isValid() or link.getLinkedObject(False) != source:
+    if not link.isValid() or _linked_source(link) != source:
         raise CommandError(
             "link_failed",
             f"FreeCAD did not resolve the component: {link.getStatusString()}",
@@ -278,8 +356,12 @@ def insert_assembly_component(
     assembly = _assembly(request)
     source = _source(assembly, request.source_document_id, request.source_object_id)
     with undoable_transaction(assembly.Document, "Cadela: Insert assembly component"):
-        link = assembly.newObject("App::Link", "Component")
-        link.LinkTransform = False
+        if source.TypeId == "Assembly::AssemblyObject":
+            link = assembly.newObject("Assembly::AssemblyLink", "Subassembly")
+            link.Rigid = True
+        else:
+            link = assembly.newObject("App::Link", "Component")
+            link.LinkTransform = False
         _set_link(assembly, link, source)
         link.Label = request.label or source.Label
         return _component_info(assembly, link)
@@ -291,22 +373,47 @@ def relink_assembly_component(
     assembly = _assembly(request)
     link = _component(assembly, request.component_id)
     source = _source(assembly, request.source_document_id, request.source_object_id)
-    if link.TypeId != "App::Link":
-        raise CommandError("invalid_link", "Relinking requires an App Link component.")
-    if source == link.getLinkedObject(False):
+    if link.TypeId not in ("App::Link", "Assembly::AssemblyLink"):
+        raise CommandError("invalid_link", "Relinking requires a linked component.")
+    if (link.TypeId == "Assembly::AssemblyLink") != (
+        source.TypeId == "Assembly::AssemblyObject"
+    ):
+        raise CommandError(
+            "invalid_link",
+            "Replace a subassembly with another assembly, or a component with another component.",
+        )
+    if source == _linked_source(link) and not request.repairs:
         return _component_info(assembly, link)
-    for joint in _joints(assembly):
-        if any(
-            ref and ref[0] == link and any(ref[1])
-            for ref in (joint.Reference1, joint.Reference2)
-        ):
-            raise CommandError(
-                "joint_reference_in_use",
-                f"Joint {joint.Name!r} references component geometry. Edit its connector before relinking.",
-            )
-    placement = link.LinkPlacement
-    with undoable_transaction(assembly.Document, "Cadela: Relink assembly component"):
+    affected = {
+        joint.Name: (joint, side)
+        for joint in _joints(assembly)
+        for side in ("Reference1", "Reference2")
+        if (ref := getattr(joint, side)) and ref[0] == link and any(ref[1])
+    }
+    if affected.keys() != {item.joint_id for item in request.repairs}:
+        missing = sorted(affected.keys() - {item.joint_id for item in request.repairs})
+        raise CommandError(
+            "joint_reference_in_use",
+            f"Supply a replacement reference for each affected geometric joint. Missing: {', '.join(missing) or 'none'}.",
+        )
+    placement = link.Placement
+    with undoable_transaction(
+        assembly.Document, "Cadela: Relink assembly component", refresh_on_abort=link
+    ):
         _set_link(assembly, link, source, placement)
+        for repair in request.repairs:
+            joint, side = affected[repair.joint_id]
+            name = repair.subelement or ""
+            if name:
+                name = validate_subelement(link, name, repair.signature)
+                require_subelement(link, name)
+            setattr(joint, side, (link, [name, name]))
+            joint.recompute()
+            if not joint.isValid():
+                raise CommandError(
+                    "invalid_joint",
+                    f"FreeCAD rejected replacement reference on {joint.Name}.",
+                )
         return _component_info(assembly, link)
 
 
@@ -352,6 +459,82 @@ def _connector(
     return (obj, [name, name]), offset
 
 
+def _configure_limits(joint: App.DocumentObject, limits: requests.JointLimits) -> None:
+    if not all(hasattr(joint, name) for name in _LIMITS):
+        raise CommandError(
+            "joint_limits_unavailable",
+            "This FreeCAD build does not expose native joint limits.",
+        )
+    for lower, upper in (
+        (limits.minimum_mm, limits.maximum_mm),
+        (limits.minimum_deg, limits.maximum_deg),
+    ):
+        if lower is not None and upper is not None and lower > upper:
+            raise CommandError(
+                "invalid_limits",
+                "Minimum limits must not exceed the corresponding maximum.",
+            )
+    for field, name in _LIMIT_PROPERTIES.items():
+        value = getattr(limits, field)
+        if value is not None:
+            kinds = (
+                ("Slider", "Cylindrical")
+                if field.endswith("_mm")
+                else ("Revolute", "Cylindrical")
+            )
+            if joint.JointType not in kinds or (
+                field.endswith("_deg") and not -180 <= value <= 180
+            ):
+                raise CommandError(
+                    "invalid_limits", "The requested limits do not fit the joint axis."
+                )
+            setattr(joint, name, value)
+        setattr(joint, f"Enable{name}", value is not None)
+
+
+def _configure_coupling(
+    assembly: App.DocumentObject,
+    joint: App.DocumentObject,
+    definition: requests.JointDefinition,
+    first: App.DocumentObject,
+    second: App.DocumentObject,
+) -> None:
+    coupling = definition.coupling
+    if isinstance(coupling, requests.ScrewCoupling) and joint.JointType == "Screw":
+        guides = ("Slider", "Revolute")
+        joint.Distance = coupling.lead_mm_per_turn
+    elif isinstance(coupling, requests.GearCoupling) and joint.JointType == "Gears":
+        guides = ("Revolute", "Revolute")
+        joint.Distance = coupling.first_radius_mm
+        joint.Distance2 = (
+            -coupling.second_radius_mm
+            if coupling.same_direction
+            else coupling.second_radius_mm
+        )
+    elif coupling is None and joint.JointType in _JOINT_DOF:
+        return
+    else:
+        raise CommandError(
+            "invalid_coupling", "Supply the matching screw lead or gear radii."
+        )
+    candidates = _joints(assembly)
+    for component, kind in zip((first, second), guides, strict=True):
+        if not any(
+            candidate.JointType == kind
+            and candidate.isValid()
+            and not candidate.Suppressed
+            and any(
+                ref and ref[0] == component
+                for ref in (candidate.Reference1, candidate.Reference2)
+            )
+            for candidate in candidates
+        ):
+            raise CommandError(
+                "missing_guide_joint",
+                f"{component.Name} requires an active {kind.lower()} guide joint.",
+            )
+
+
 def _configure_joint(
     assembly: App.DocumentObject,
     joint: App.DocumentObject,
@@ -364,9 +547,17 @@ def _configure_joint(
             "invalid_joint", "A joint requires two different components."
         )
     # Assign offsets with disconnected references to avoid FreeCAD's interactive pre-solve.
+    previous_kind = joint.JointType
     joint.Reference1 = joint.Reference2 = None
     joint.Detach1 = joint.Detach2 = False
     joint.JointType = definition.kind.capitalize()
+    _configure_coupling(assembly, joint, definition, first[0], second[0])
+    if definition.limits is not None:
+        _configure_limits(joint, definition.limits)
+    elif previous_kind != joint.JointType and all(
+        hasattr(joint, name) for name in _LIMITS
+    ):
+        _configure_limits(joint, requests.JointLimits())
     joint.Offset1 = first_offset
     joint.Offset2 = second_offset
     joint.Reference1 = first
@@ -385,6 +576,10 @@ def create_assembly_joint(request: requests.CreateAssemblyJoint) -> AssemblyJoin
     assembly = _assembly(request)
     modules = _joint_module()
     kind = request.joint.kind.capitalize()
+    if kind not in modules.JointTypes:
+        raise CommandError(
+            "unsupported_joint", f"This FreeCAD build does not expose {kind} joints."
+        )
     with undoable_transaction(assembly.Document, "Cadela: Create assembly joint"):
         joint = _joint_group(assembly).newObject("App::FeaturePython", f"{kind}Joint")
         modules.Joint(joint, modules.JointTypes.index(kind))
@@ -397,10 +592,13 @@ def create_assembly_joint(request: requests.CreateAssemblyJoint) -> AssemblyJoin
 def edit_assembly_joint(request: requests.EditAssemblyJoint) -> AssemblyJoint:
     assembly = _assembly(request)
     joint = _joint(assembly, request.joint_id)
-    if joint.JointType not in _JOINT_DOF:
+    if (
+        joint.JointType not in (*_JOINT_DOF, *_COUPLINGS)
+        or request.joint.kind.capitalize() not in _joint_module().JointTypes
+    ):
         raise CommandError(
             "unsupported_joint",
-            "Choose a fixed, revolute, slider, or cylindrical joint.",
+            "Choose a supported guide or coupled joint.",
         )
     with undoable_transaction(assembly.Document, "Cadela: Edit assembly joint"):
         _configure_joint(assembly, joint, request.joint)
@@ -466,7 +664,7 @@ def _joint_satisfied(joint: App.DocumentObject) -> bool:
         distance = relative.Base.Length
     else:
         distance = App.Vector(relative.Base.x, relative.Base.y, 0).Length
-    if distance > 1e-5:
+    if distance > 1e-5 or not _limits_satisfied(joint, relative):
         return False
     z_axis = App.Vector(0, 0, 1)
     rotated_z = relative.Rotation.multVec(z_axis)
@@ -476,6 +674,20 @@ def _joint_satisfied(joint: App.DocumentObject) -> bool:
     return (rotated_z - z_axis).Length <= 1e-6 and (
         relative.Rotation.multVec(x_axis) - x_axis
     ).Length <= 1e-6
+
+
+def _limits_satisfied(joint: App.DocumentObject, relative: App.Placement) -> bool:
+    position, angle = _axial_pose(relative)
+    for property_name, value, sign in (
+        ("LengthMin", position, 1),
+        ("LengthMax", position, -1),
+        ("AngleMin", angle, 1),
+        ("AngleMax", angle, -1),
+    ):
+        limit = _limit_value(joint, property_name)
+        if limit is not None and (value - limit) * sign < -1e-5:
+            return False
+    return True
 
 
 def _solve(assembly: App.DocumentObject) -> AssemblySolve:
