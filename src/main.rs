@@ -32,12 +32,7 @@ async fn main() -> anyhow::Result<()> {
             "{}",
             serde_json::to_string_pretty(&options.run(action).await?)?
         ),
-        None => {
-            if let Err(error) = options.provision().await {
-                eprintln!("Cadela could not automatically install the add-on: {error:#}");
-            }
-            mcp::serve_stdio(options).await?;
-        }
+        None => mcp::serve_stdio(options).await?,
     }
     Ok(())
 }

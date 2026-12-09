@@ -55,6 +55,9 @@ impl ServerHandler for CadelaServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("cadela", env!("CARGO_PKG_VERSION")))
+            .with_instructions(
+                "Use get_status to check the FreeCAD profile and add-on. If Cadela needs installation or an update, explain that it writes the bundled add-on to the user's FreeCAD profile and get the user's approval before calling install_addon. Installing the MCP server alone does not grant that approval. If install_addon reports restart_required, ask the user to restart FreeCAD before connecting.",
+            )
     }
 }
 

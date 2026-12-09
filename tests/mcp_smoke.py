@@ -1021,6 +1021,16 @@ def components_workflow(client: Client, directory: Path) -> None:
 
 
 def freecad_workflow(client: Client, directory: Path) -> None:
+    status = client.call("get_status")
+    assert status["addon"] == "missing", status
+    for name in ("open_session", "connect_session", "list_documents"):
+        reply = client.request("tools/call", {"name": name, "arguments": {}})
+        assert reply["isError"] and "Ask the user" in reply["content"][0]["text"], reply
+    assert not (directory / "profile").exists()
+    installed = client.call("install_addon")
+    assert installed["addon"] == "installed" and installed["changed"], installed
+    assert not client.call("install_addon")["changed"]
+
     opened = client.call("open_session")
     session = opened["session"]
     try:

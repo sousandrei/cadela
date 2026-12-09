@@ -16,7 +16,7 @@ pub(crate) use discovery::Options;
 pub(crate) enum Action {
     /// Install or update the bundled Cadela add-on.
     Install,
-    /// Remove the Cadela add-on and disable automatic installation.
+    /// Remove the Cadela add-on.
     Uninstall,
     /// Report the FreeCAD profile, add-on, and bridge state.
     Status,
@@ -33,26 +33,7 @@ impl Options {
         let executable = discovery::executable(self.executable.as_deref())?;
         let profile = discovery::profile(self, executable.as_deref()).await?;
         let addon = Addon::new(&profile);
-        let connection = connection(&addon)
-            .await?
-            .context("No Cadela bridge is reachable. Call open_session to start FreeCAD.")?;
-        connection.model(command).await
-    }
-
-    pub(crate) async fn provision(&self) -> Result<()> {
-        let executable = discovery::executable(self.executable.as_deref())?;
-        if executable.is_none() && self.profile.is_none() {
-            return Ok(());
-        }
-        let profile = discovery::profile(self, executable.as_deref()).await?;
-        let addon = Addon::new(&profile);
-        if addon.state()? == State::Missing {
-            let _lock = addon.lock().await?;
-            if addon.state()? == State::Missing {
-                addon.install(false)?;
-            }
-        }
-        Ok(())
+        required_connection(&addon).await?.model(command).await
     }
 
     pub(crate) async fn run(&self, action: Action) -> Result<Value> {
@@ -69,7 +50,7 @@ impl Options {
             Action::Install | Action::Uninstall => {
                 let _lock = addon.lock().await?;
                 let changed = match action {
-                    Action::Install => addon.install(true)?,
+                    Action::Install => addon.install()?,
                     _ => addon.uninstall()?,
                 };
                 Ok(json!({
@@ -95,17 +76,14 @@ impl Options {
                 }))
             }
             Action::Open => {
+                require_installed(&addon)?;
                 let _lock = addon.lock().await?;
+                require_installed(&addon)?;
                 if let Some(connection) = connection(&addon).await? {
                     return Ok(json!({ "launched": false, "session": connection.session }));
                 }
-                ensure!(
-                    addon.state()? != State::Disabled,
-                    "Cadela was uninstalled. Run cadela install or call install_addon to enable it again."
-                );
                 let executable = executable
                     .context("FreeCAD was not found. Set CADELA_FREECAD or use --freecad.")?;
-                addon.install(false)?;
                 ensure!(
                     !discovery::running(executable).await?,
                     "FreeCAD is already running without a reachable Cadela bridge. Restart FreeCAD to load the add-on, then connect."
@@ -127,8 +105,7 @@ impl Options {
                 }
             }
             Action::Connect => {
-                let connection = connection(&addon).await?
-                    .context("No Cadela bridge is reachable. Run cadela open or call open_session to start FreeCAD.")?;
+                let connection = required_connection(&addon).await?;
                 Ok(json!({ "connected": true, "session": connection.session }))
             }
             Action::Close => {
@@ -154,6 +131,27 @@ impl Options {
             }
         }
     }
+}
+
+fn require_installed(addon: &Addon) -> Result<()> {
+    match addon.state()? {
+        State::Installed | State::UpdateAvailable => Ok(()),
+        State::Missing | State::Disabled => bail!(
+            "The Cadela add-on is not installed. Ask the user before calling install_addon, or run cadela install to install it directly."
+        ),
+        State::Unmanaged => bail!(
+            "Cadela cannot manage the add-on at {}. Check the existing add-on before continuing.",
+            addon.root.display()
+        ),
+    }
+}
+
+async fn required_connection(addon: &Addon) -> Result<Connection> {
+    if let Some(connection) = connection(addon).await? {
+        return Ok(connection);
+    }
+    require_installed(addon)?;
+    bail!("No Cadela bridge is reachable. Run cadela open or call open_session to start FreeCAD.")
 }
 
 async fn running(executable: Option<&Path>) -> Result<bool> {

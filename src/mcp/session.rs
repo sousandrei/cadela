@@ -7,7 +7,7 @@ use super::{CadelaServer, output, tool_result};
 #[tool_router(router = session_tools, vis = "pub(super)")]
 impl CadelaServer {
     #[tool(
-        description = "Install or update the bundled Cadela add-on in the selected FreeCAD profile.",
+        description = "Install or update the bundled Cadela add-on in the selected FreeCAD profile. Call only after the user explicitly approves the add-on installation or update.",
         annotations(idempotent_hint = true, open_world_hint = false)
     )]
     async fn install_addon(&self) -> Result<Json<output::AddonChange>, CallToolResult> {
@@ -15,7 +15,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Uninstall Cadela's FreeCAD add-on and disable automatic reinstallation.",
+        description = "Remove Cadela's FreeCAD add-on. Call only when the user explicitly asks to remove it.",
         annotations(
             destructive_hint = true,
             idempotent_hint = true,
@@ -35,7 +35,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Open FreeCAD if needed and wait until the Cadela bridge responds.",
+        description = "Open FreeCAD if needed and wait for the Cadela bridge. Requires the Cadela add-on to have been installed explicitly.",
         annotations(
             destructive_hint = false,
             idempotent_hint = true,

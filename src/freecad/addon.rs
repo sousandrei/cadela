@@ -208,11 +208,10 @@ impl Addon {
         }
     }
 
-    pub(super) fn install(&self, explicit: bool) -> Result<bool> {
+    pub(super) fn install(&self) -> Result<bool> {
         let state = self.state()?;
         match state {
             State::Installed => return Ok(false),
-            State::Disabled if !explicit => return Ok(false),
             State::Unmanaged => bail!(
                 "Cadela did not install {} and cannot replace it",
                 self.root.display()
