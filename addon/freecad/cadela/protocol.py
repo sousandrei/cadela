@@ -117,6 +117,23 @@ class CreatePad:
     thickness_mm: float
 
 
+@dataclass(frozen=True)
+class CreateCircleSketch:
+    document_id: str
+    body_id: str
+    center_x_mm: float
+    center_y_mm: float
+    diameter_mm: float
+
+
+@dataclass(frozen=True)
+class PocketThroughAll:
+    document_id: str
+    body_id: str
+    sketch_id: str
+    reversed: bool = True
+
+
 Request = (
     Command
     | CreateDocument
@@ -133,6 +150,8 @@ Request = (
     | CreateBody
     | CreateRectangleSketch
     | CreatePad
+    | CreateCircleSketch
+    | PocketThroughAll
 )
 
 
@@ -278,6 +297,39 @@ def decode_request(line: bytes) -> Request:
             _nonempty_string(args["sketch_id"], "sketch_id"),
             _dimension(args["thickness_mm"], "thickness_mm"),
         )
+    if command == "create_circle_sketch":
+        args = _parameters(
+            payload.get("params"),
+            "document_id",
+            "body_id",
+            "center_x_mm",
+            "center_y_mm",
+            "diameter_mm",
+        )
+        return CreateCircleSketch(
+            _nonempty_string(args["document_id"], "document_id"),
+            _nonempty_string(args["body_id"], "body_id"),
+            _coordinate(args["center_x_mm"], "center_x_mm"),
+            _coordinate(args["center_y_mm"], "center_y_mm"),
+            _dimension(args["diameter_mm"], "diameter_mm"),
+        )
+    if command == "pocket_through_all":
+        args = _parameters(
+            payload.get("params"),
+            "document_id",
+            "body_id",
+            "sketch_id",
+            optional=("reversed",),
+        )
+        reversed_direction = args.get("reversed", True)
+        if not isinstance(reversed_direction, bool):
+            raise CommandError("invalid_arguments", "reversed must be a Boolean.")
+        return PocketThroughAll(
+            _nonempty_string(args["document_id"], "document_id"),
+            _nonempty_string(args["body_id"], "body_id"),
+            _nonempty_string(args["sketch_id"], "sketch_id"),
+            reversed_direction,
+        )
     raise CommandError(
         "unknown_command", "The FreeCAD bridge does not support this command."
     )
@@ -336,12 +388,23 @@ def _label(value: object) -> str:
 
 def _dimension(value: object, name: str) -> float:
     message = f"{name} must be a finite positive dimension in millimeters."
+    dimension = _finite_number(value, message)
+    if dimension <= 0:
+        raise CommandError("invalid_arguments", message)
+    return dimension
+
+
+def _coordinate(value: object, name: str) -> float:
+    return _finite_number(value, f"{name} must be a finite coordinate in millimeters.")
+
+
+def _finite_number(value: object, message: str) -> float:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         raise CommandError("invalid_arguments", message)
     try:
         dimension = float(value)
     except OverflowError as error:
         raise CommandError("invalid_arguments", message) from error
-    if not math.isfinite(dimension) or dimension <= 0:
+    if not math.isfinite(dimension):
         raise CommandError("invalid_arguments", message)
     return dimension

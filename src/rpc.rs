@@ -34,6 +34,8 @@ pub(crate) enum Command {
     CreateBody(CreateBody),
     CreateRectangleSketch(CreateRectangleSketch),
     CreatePad(CreatePad),
+    CreateCircleSketch(CreateCircleSketch),
+    PocketThroughAll(PocketThroughAll),
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -268,6 +270,50 @@ pub(crate) struct CreatePad {
     thickness_mm: f64,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateCircleSketch {
+    #[schemars(description = "Internal document ID.", length(min = 1))]
+    document_id: String,
+    #[schemars(
+        description = "Object ID of a Part Design body in this document.",
+        length(min = 1)
+    )]
+    body_id: String,
+    #[schemars(
+        description = "Signed X coordinate of the circle center on the body's XY plane, in millimeters."
+    )]
+    center_x_mm: f64,
+    #[schemars(
+        description = "Signed Y coordinate of the circle center on the body's XY plane, in millimeters."
+    )]
+    center_y_mm: f64,
+    #[schemars(description = "Circle diameter in millimeters.", transform = positive_dimension)]
+    diameter_mm: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PocketThroughAll {
+    #[schemars(description = "Internal document ID.", length(min = 1))]
+    document_id: String,
+    #[schemars(
+        description = "Object ID of the Part Design body containing the sketch and a base solid.",
+        length(min = 1)
+    )]
+    body_id: String,
+    #[schemars(
+        description = "Object ID of a closed sketch in the body.",
+        length(min = 1)
+    )]
+    sketch_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Cut along the sketch normal when true and against it when false. Defaults to true for XY sketches underneath a positive Pad."
+    )]
+    reversed: Option<bool>,
+}
+
 #[derive(Serialize)]
 struct Request {
     protocol: u8,
@@ -292,6 +338,8 @@ pub(crate) struct Session {
     viewport_tools: bool,
     #[serde(default)]
     part_design: bool,
+    #[serde(default)]
+    through_pocket: bool,
 }
 
 #[derive(Deserialize)]
@@ -370,6 +418,15 @@ impl Connection {
                 "The running Cadela add-on does not support Part Design tools. Install the current add-on and restart FreeCAD."
             );
         }
+        if matches!(
+            command,
+            Command::CreateCircleSketch(_) | Command::PocketThroughAll(_)
+        ) {
+            ensure!(
+                self.session.through_pocket,
+                "The running Cadela add-on does not support circle sketches and through-pockets. Install the current add-on and restart FreeCAD."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -433,7 +490,9 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::SetProperty(_)
         | Command::CreateBody(_)
         | Command::CreateRectangleSketch(_)
-        | Command::CreatePad(_) => (
+        | Command::CreatePad(_)
+        | Command::CreateCircleSketch(_)
+        | Command::PocketThroughAll(_) => (
             10,
             "FreeCAD did not respond in time. The edit outcome is unknown. Check the document before retrying.",
         ),

@@ -14,6 +14,7 @@ from .protocol import (
     CommandError,
     CreateBody,
     CreateBox,
+    CreateCircleSketch,
     CreateDocument,
     CreatePad,
     CreateRectangleSketch,
@@ -22,6 +23,7 @@ from .protocol import (
     ListObjects,
     MeasureObject,
     OpenDocument,
+    PocketThroughAll,
     Request,
     SaveDocument,
     SaveDocumentAs,
@@ -81,6 +83,20 @@ class Pad(ObjectIdentity):
     thickness_mm: float
 
 
+class CircleSketch(ObjectIdentity):
+    body_id: str
+    center_x_mm: float
+    center_y_mm: float
+    diameter_mm: float
+    fully_constrained: bool
+
+
+class Pocket(ObjectIdentity):
+    body_id: str
+    sketch_id: str
+    reversed: bool
+
+
 Result = (
     document_files.DocumentInfo
     | DocumentList
@@ -94,6 +110,8 @@ Result = (
     | ObjectIdentity
     | RectangleSketch
     | Pad
+    | CircleSketch
+    | Pocket
 )
 
 
@@ -172,6 +190,39 @@ def execute(request: Request) -> Result | None:
                 "body_id": body.Name,
                 "sketch_id": sketch.Name,
                 "thickness_mm": pad.Length.Value,
+            }
+    if isinstance(request, CreateCircleSketch):
+        document = _document(request.document_id)
+        body = _body(document, request.body_id)
+        with _transaction(document, "Cadela: Create circle sketch"):
+            sketch, x, y, diameter = part_design.create_circle_sketch(
+                document,
+                body,
+                request.center_x_mm,
+                request.center_y_mm,
+                request.diameter_mm,
+            )
+            return {
+                **_object_identity(document, sketch),
+                "body_id": body.Name,
+                "center_x_mm": x,
+                "center_y_mm": y,
+                "diameter_mm": diameter,
+                "fully_constrained": sketch.FullyConstrained,
+            }
+    if isinstance(request, PocketThroughAll):
+        document = _document(request.document_id)
+        body = _body(document, request.body_id)
+        sketch = _object(document, request.sketch_id)
+        with _transaction(document, "Cadela: Pocket through all"):
+            pocket = part_design.pocket_through_all(
+                document, body, sketch, request.reversed
+            )
+            return {
+                **_object_identity(document, pocket),
+                "body_id": body.Name,
+                "sketch_id": sketch.Name,
+                "reversed": pocket.Reversed,
             }
     return None
 

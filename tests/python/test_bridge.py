@@ -9,10 +9,12 @@ from unittest.mock import Mock, patch
 from addon.freecad.cadela.protocol import (
     CommandError,
     CreateBox,
+    CreateCircleSketch,
     CreatePad,
     CreateRectangleSketch,
     InspectObject,
     ListObjects,
+    PocketThroughAll,
     SetProperty,
     decode_request,
 )
@@ -82,6 +84,32 @@ class ProtocolTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(CommandError, "height_mm"):
             decode_request(request.replace(b'"height_mm":20', b'"height_mm":0'))
+
+    def test_circle_accepts_signed_coordinates_and_positive_diameter(self) -> None:
+        request = (
+            b'{"protocol":1,"command":"create_circle_sketch","params":'
+            b'{"document_id":"Doc","body_id":"Body","center_x_mm":-5,"center_y_mm":0,"diameter_mm":6}}'
+        )
+        self.assertEqual(
+            decode_request(request), CreateCircleSketch("Doc", "Body", -5, 0, 6)
+        )
+        with self.assertRaisesRegex(CommandError, "diameter_mm"):
+            decode_request(request.replace(b'"diameter_mm":6', b'"diameter_mm":0'))
+
+    def test_pocket_direction_defaults_to_along_the_sketch_normal(self) -> None:
+        request = (
+            b'{"protocol":1,"command":"pocket_through_all","params":'
+            b'{"document_id":"Doc","body_id":"Body","sketch_id":"Sketch"}}'
+        )
+        self.assertEqual(
+            decode_request(request), PocketThroughAll("Doc", "Body", "Sketch", True)
+        )
+        with self.assertRaisesRegex(CommandError, "reversed must be a Boolean"):
+            decode_request(
+                request.replace(
+                    b'"sketch_id":"Sketch"', b'"sketch_id":"Sketch","reversed":1'
+                )
+            )
 
 
 class BridgeTests(unittest.TestCase):
@@ -220,6 +248,46 @@ class BridgeTests(unittest.TestCase):
             self.assertRaisesRegex(CommandError, "could not create one solid"),
         ):
             self.bridge_module.model.execute(CreatePad("Doc", "Body", "Sketch", 5))
+        document.abortTransaction.assert_called_once()
+        document.commitTransaction.assert_not_called()
+
+    def test_pocket_requires_a_base_solid(self) -> None:
+        sketch = Mock(Name="Sketch", isDerivedFrom=Mock(return_value=True))
+        sketch.isValid.return_value = True
+        sketch.Shape.isNull.return_value = False
+        sketch.Shape.isClosed.return_value = True
+        body = Mock(Name="Body", Group=[sketch], Tip=None)
+        with self.assertRaisesRegex(CommandError, "Create a solid in the body"):
+            self.bridge_module.model.part_design.pocket_through_all(
+                Mock(), body, sketch, True
+            )
+        body.newObject.assert_not_called()
+
+    def test_pocket_that_removes_no_material_aborts_the_transaction(self) -> None:
+        base = Mock(Name="ExistingPad", isDerivedFrom=Mock(return_value=True))
+        base.Shape.isNull.return_value = False
+        base.Shape.Solids = [Mock()]
+        base.Shape.Volume = 100
+        sketch = Mock(Name="Sketch", isDerivedFrom=Mock(return_value=True))
+        sketch.isValid.return_value = True
+        sketch.Shape.isNull.return_value = False
+        sketch.Shape.isClosed.return_value = True
+        body = Mock(Name="Body", Group=[base, sketch], Tip=base)
+        body.isDerivedFrom.return_value = True
+        pocket = body.newObject.return_value
+        pocket.isValid.return_value = True
+        pocket.Shape.isNull.return_value = False
+        pocket.Shape.Solids = [Mock()]
+        pocket.Shape.Volume = 100
+        document = Mock(Name="Doc", HasPendingTransaction=False)
+        document.getObject.side_effect = {"Body": body, "Sketch": sketch}.get
+        with (
+            patch.object(
+                self.bridge_module.App, "listDocuments", return_value={"Doc": document}
+            ),
+            self.assertRaisesRegex(CommandError, "did not remove material"),
+        ):
+            self.bridge_module.model.execute(PocketThroughAll("Doc", "Body", "Sketch"))
         document.abortTransaction.assert_called_once()
         document.commitTransaction.assert_not_called()
 

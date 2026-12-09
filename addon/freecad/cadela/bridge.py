@@ -24,10 +24,12 @@ from .protocol import (
     CommandError,
     CreateBody,
     CreateBox,
+    CreateCircleSketch,
     CreateDocument,
     CreatePad,
     CreateRectangleSketch,
     OpenDocument,
+    PocketThroughAll,
     Request,
     SaveDocument,
     SaveDocumentAs,
@@ -139,6 +141,7 @@ class Bridge:
             "bounded_results": True,
             "viewport_tools": True,
             "part_design": True,
+            "through_pocket": True,
         }
         close = False
         try:
@@ -172,9 +175,11 @@ class Bridge:
             (
                 CreateBox,
                 CreateBody,
+                CreateCircleSketch,
                 CreateDocument,
                 CreatePad,
                 CreateRectangleSketch,
+                PocketThroughAll,
                 SetProperty,
                 OpenDocument,
                 SaveDocument,

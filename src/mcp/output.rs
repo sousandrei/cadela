@@ -213,3 +213,23 @@ pub(super) struct Pad {
     sketch_id: String,
     thickness_mm: f64,
 }
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct CircleSketch {
+    #[serde(flatten)]
+    identity: ObjectIdentity,
+    body_id: String,
+    center_x_mm: f64,
+    center_y_mm: f64,
+    diameter_mm: f64,
+    fully_constrained: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Pocket {
+    #[serde(flatten)]
+    identity: ObjectIdentity,
+    body_id: String,
+    sketch_id: String,
+    reversed: bool,
+}

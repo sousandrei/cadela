@@ -15,9 +15,9 @@ use serde::de::DeserializeOwned;
 use crate::{
     freecad::{Action, Options},
     rpc::{
-        CaptureView, Command, CreateBody, CreateBox, CreateDocument, CreatePad,
+        CaptureView, Command, CreateBody, CreateBox, CreateCircleSketch, CreateDocument, CreatePad,
         CreateRectangleSketch, GetSelection, InspectObject, ListObjects, MeasureObject,
-        OpenDocument, SaveDocument, SaveDocumentAs, SetProperty,
+        OpenDocument, PocketThroughAll, SaveDocument, SaveDocumentAs, SetProperty,
     },
 };
 
@@ -273,6 +273,28 @@ impl CadelaServer {
         Parameters(args): Parameters<CreatePad>,
     ) -> Result<Json<output::Pad>, CallToolResult> {
         tool_result(self.options.model(Command::CreatePad(args)).await)
+    }
+
+    #[tool(
+        description = "Create a fully constrained circle on a Part Design body's XY plane with an explicit center and diameter in millimeters.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn freecad_create_circle_sketch(
+        &self,
+        Parameters(args): Parameters<CreateCircleSketch>,
+    ) -> Result<Json<output::CircleSketch>, CallToolResult> {
+        tool_result(self.options.model(Command::CreateCircleSketch(args)).await)
+    }
+
+    #[tool(
+        description = "Cut a Pocket through all material in one undoable step using a closed sketch in the same Part Design body.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn freecad_pocket_through_all(
+        &self,
+        Parameters(args): Parameters<PocketThroughAll>,
+    ) -> Result<Json<output::Pocket>, CallToolResult> {
+        tool_result(self.options.model(Command::PocketThroughAll(args)).await)
     }
 }
 
