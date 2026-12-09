@@ -36,6 +36,9 @@ pub(super) struct FaceSupport {
     object_id: String,
     #[schemars(pattern("^Face[1-9][0-9]{0,8}$"))]
     face: String,
+    #[schemars(pattern("^[0-9a-f]{64}$"))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) signature: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

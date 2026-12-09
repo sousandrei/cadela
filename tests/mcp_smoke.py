@@ -611,13 +611,29 @@ def sketch_refinement_workflow(client: Client, directory: Path) -> None:
         if face["planar"] and face["normal"]["z"] > 0.99
     )
     assert math.isclose(top["center_mm"]["z"], 8), top
+    bottom = next(
+        face
+        for face in faces["subelements"] + rest["subelements"]
+        if face["planar"] and face["normal"]["z"] < -0.99
+    )
+    assert faces["coordinate_frame"] == "document"
+    assert client.call(
+        "resolve_subelement", **pad_target, kind="face", signature=top["signature"]
+    )["candidates"] == [top["name"]]
+    shape = client.call("inspect_shape", **pad_target, density_kg_m3=7800)
+    assert shape["valid"] and shape["solids"] == 1
+    assert math.isclose(shape["mass_kg"], 40 * 24 * 8 * 7800 / 1e9)
     edges = client.call("list_subelements", **pad_target, kind="edge")
     assert edges["total"] == 12 and edges["subelements"][0]["length_mm"] > 0, edges
 
     attached = client.call(
         "create_sketch",
         **args,
-        support={"object_id": pad["object_id"], "face": top["name"]},
+        support={
+            "object_id": pad["object_id"],
+            "face": top["name"],
+            "signature": top["signature"],
+        },
     )
     target = {"document_id": document, "sketch_id": attached["object_id"]}
     client.call(
@@ -631,6 +647,38 @@ def sketch_refinement_workflow(client: Client, directory: Path) -> None:
         constraints=[{"kind": "horizontal", "geometry_index": 0}],
     )
     client.call("set_property", **pad_target, property_name="Length", value=11)
+    stale = client.call(
+        "resolve_subelement", **pad_target, kind="face", signature=top["signature"]
+    )
+    assert stale["status"] == "missing" and not stale["candidates"], stale
+    graph = client.call("inspect_document_dependencies", document_id=document)
+    pad_node = next(
+        node for node in graph["nodes"] if node["object_id"] == pad["object_id"]
+    )
+    assert {"document_id": document, "object_id": profile["object_id"]} in pad_node[
+        "dependencies"
+    ]
+    undo_before = client.call("get_document", document_id=document)["undo_count"]
+    rejected = client.request(
+        "tools/call",
+        {
+            "name": "create_sketch",
+            "arguments": {
+                **args,
+                "support": {
+                    "object_id": pad["object_id"],
+                    "face": top["name"],
+                    "signature": top["signature"],
+                },
+            },
+        },
+    )
+    assert (
+        rejected["isError"] and "reference_stale" in rejected["content"][0]["text"]
+    ), rejected
+    assert (
+        client.call("get_document", document_id=document)["undo_count"] == undo_before
+    )
     placed = client.call(
         "measure_object", document_id=document, object_id=attached["object_id"]
     )
@@ -644,12 +692,23 @@ def sketch_refinement_workflow(client: Client, directory: Path) -> None:
     assert removed["sketch"]["geometry_count"] == 0, removed
     client.call("undo_document", document_id=document)
     assert client.call("inspect_sketch", **target)["geometry_count"] == 1
+    path = str(directory / "Face Attachment.FCStd")
     client.call(
         "save_document_as",
         document_id=document,
-        path=str(directory / "Face Attachment.FCStd"),
+        path=path,
     )
     close_document(client, document)
+    reopened = client.call("open_document", path=path)["document_id"]
+    preserved = client.call(
+        "resolve_subelement",
+        document_id=reopened,
+        object_id=pad["object_id"],
+        kind="face",
+        signature=bottom["signature"],
+    )
+    assert preserved["status"] == "resolved", preserved
+    close_document(client, reopened)
 
 
 def part_design_workflow(client: Client, directory: Path) -> None:
@@ -1226,6 +1285,10 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         assert opened["launched"], opened
         connected = client.call("connect_session")
         assert connected["session"]["pid"] == session["pid"], connected
+        capabilities = client.call("inspect_capabilities")
+        assert {"Part", "Sketcher"}.issubset(capabilities["available_modules"]), (
+            capabilities
+        )
         plate = plate_workflow(client, directory)
         document_workflow(client, directory)
         viewport_workflow(client, directory, plate)

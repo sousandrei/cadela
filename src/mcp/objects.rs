@@ -14,6 +14,20 @@ use super::{CadelaServer, output, tool_result};
 #[tool_router(router = objects_tools, vis = "pub(super)")]
 impl CadelaServer {
     #[tool(
+        description = "Read a page of objects and their outgoing FreeCAD dependencies, including external document IDs. Returns up to 24 nodes and 24 dependencies per node.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn inspect_document_dependencies(
+        &self,
+        Parameters(args): Parameters<ListObjects>,
+    ) -> Result<Json<output::DocumentDependencies>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::InspectDocumentDependencies(args))
+                .await,
+        )
+    }
+    #[tool(
         description = "Add an editable parametric box to a FreeCAD document in one undo step. Specify all three dimensions in millimeters.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]

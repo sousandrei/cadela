@@ -35,6 +35,13 @@ pub(super) struct Status {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct Capabilities {
+    freecad_build: Vec<String>,
+    available_modules: Vec<String>,
+    dependency_executables: std::collections::BTreeMap<String, Option<PathBuf>>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct OpenSession {
     launched: bool,
     session: Session,
@@ -233,6 +240,26 @@ pub(super) struct ObjectDependencies {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+struct DependencyTarget {
+    document_id: String,
+    object_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct DependencyNode {
+    object_id: String,
+    dependencies: Vec<DependencyTarget>,
+    has_more_dependencies: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct DocumentDependencies {
+    document_id: String,
+    nodes: Vec<DependencyNode>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct FittedView {
     document_id: String,
 }
@@ -278,6 +305,11 @@ struct Property {
     editable: bool,
     #[serde(default)]
     value_truncated: bool,
+    expression: Option<String>,
+    #[serde(default)]
+    enum_values: Vec<String>,
+    #[serde(default)]
+    metadata_truncated: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -361,11 +393,15 @@ enum SubelementDescription {
         area_mm2: f64,
         planar: bool,
         normal: Option<Point>,
+        axis: Option<Point>,
+        signature: Option<String>,
     },
     Edge {
         name: String,
         center_mm: Point,
         length_mm: f64,
+        axis: Option<Point>,
+        signature: Option<String>,
     },
 }
 
@@ -376,6 +412,40 @@ pub(super) struct SubelementPage {
     total: u32,
     next_offset: Option<u32>,
     subelements: Vec<SubelementDescription>,
+    coordinate_frame: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ResolutionStatus {
+    Resolved,
+    Missing,
+    Ambiguous,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct ResolvedSubelement {
+    document_id: String,
+    object_id: String,
+    status: ResolutionStatus,
+    candidates: Vec<String>,
+    truncated: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub(super) struct ShapeInspection {
+    document_id: String,
+    object_id: String,
+    shape_type: String,
+    valid: bool,
+    closed: bool,
+    solids: u32,
+    shells: u32,
+    wires: u32,
+    faces: u32,
+    center_of_mass_mm: Option<Point>,
+    density_kg_m3: Option<f64>,
+    mass_kg: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

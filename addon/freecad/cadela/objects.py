@@ -187,6 +187,51 @@ class ObjectDependencies(TypedDict):
     dependents_truncated: bool
 
 
+class DependencyTarget(TypedDict):
+    document_id: str
+    object_id: str
+
+
+class DependencyNode(TypedDict):
+    object_id: str
+    dependencies: list[DependencyTarget]
+    has_more_dependencies: bool
+
+
+class DocumentDependencies(TypedDict):
+    document_id: str
+    nodes: list[DependencyNode]
+    next_cursor: str | None
+
+
+def inspect_document_dependencies(
+    request: requests.ListObjects,
+) -> DocumentDependencies:
+    document = require_document(request.document_id)
+    page = list_objects(
+        requests.ListObjects(document.Name, min(request.limit, 24), request.cursor)
+    )
+    nodes: list[DependencyNode] = []
+    for member in page["objects"]:
+        obj = require_object(document, member["object_id"])
+        links = obj.OutList
+        nodes.append(
+            {
+                "object_id": obj.Name,
+                "dependencies": [
+                    {"document_id": link.Document.Name, "object_id": link.Name}
+                    for link in links[:24]
+                ],
+                "has_more_dependencies": len(links) > 24,
+            }
+        )
+    return {
+        "document_id": document.Name,
+        "nodes": nodes,
+        "next_cursor": page["next_cursor"],
+    }
+
+
 def get_object_dependencies(request: requests.ObjectTarget) -> ObjectDependencies:
     document = require_document(request.document_id)
     obj = require_object(document, request.object_id)

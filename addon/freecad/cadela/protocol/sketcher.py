@@ -10,6 +10,7 @@ from .arguments import (
     nonempty_string,
     parameters,
 )
+from .measurement import geometry_signature
 
 
 def _coordinate(value: object, name: str) -> float:
@@ -70,6 +71,7 @@ Unit = Literal["mm", "deg"]
 class FaceSupport:
     object_id: str
     face: str
+    signature: str | None = None
 
 
 @dataclass(frozen=True)
@@ -134,14 +136,16 @@ def parse_create_sketch(params: object) -> CreateSketch:
         raise CommandError("invalid_arguments", "plane must be xy, xz, or yz.")
     attachment = None
     if support is not None:
-        source = parameters(support, "object_id", "face")
+        source = parameters(support, "object_id", "face", optional=("signature",))
         face = element_name(source["face"])
         if not face.startswith("Face"):
             raise CommandError(
                 "invalid_arguments", "Sketch support must be a numbered face."
             )
         attachment = FaceSupport(
-            nonempty_string(source["object_id"], "object_id"), face
+            nonempty_string(source["object_id"], "object_id"),
+            face,
+            geometry_signature(source["signature"]) if "signature" in source else None,
         )
     sketch_label = args.get("label")
     return CreateSketch(

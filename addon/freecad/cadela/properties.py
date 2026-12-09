@@ -16,8 +16,21 @@ _TYPES = {
     "App::PropertyFloat": float,
     "App::PropertyString": str,
     "App::PropertyLength": float,
+    "App::PropertyDistance": float,
+    "App::PropertyAngle": float,
+    "App::PropertyArea": float,
+    "App::PropertyVolume": float,
+    "App::PropertyEnumeration": str,
 }
 _LENGTH = "App::PropertyLength"
+_ENUM = "App::PropertyEnumeration"
+_UNITS = {
+    _LENGTH: "mm",
+    "App::PropertyDistance": "mm",
+    "App::PropertyAngle": "deg",
+    "App::PropertyArea": "mm^2",
+    "App::PropertyVolume": "mm^3",
+}
 _TEXT_PREVIEW = 512
 
 
@@ -28,21 +41,35 @@ class PropertyInfo(TypedDict):
     unit: str | None
     editable: bool
     value_truncated: bool
+    expression: str | None
+    enum_values: list[str]
+    metadata_truncated: bool
 
 
 def describe(obj: App.DocumentObject, name: str, type_id: str) -> PropertyInfo:
     value = getattr(obj, name)
-    if type_id == _LENGTH:
+    if type_id in _UNITS:
         value = value.Value
     if isinstance(value, float) and not math.isfinite(value):
         value = None
+    expression = next(
+        (formula for path, formula in obj.ExpressionEngine if path == name), None
+    )
+    options = obj.getEnumerationsOfProperty(name) if type_id == _ENUM else []
     return {
         "name": name,
         "type_id": type_id,
         "value": value,
-        "unit": "mm" if type_id == _LENGTH else None,
+        "unit": _UNITS.get(type_id),
         "editable": is_editable(obj, name),
         "value_truncated": False,
+        "expression": expression[:_TEXT_PREVIEW] if expression is not None else None,
+        "enum_values": [option[:128] for option in options[:32]],
+        "metadata_truncated": (
+            expression is not None and len(expression) > _TEXT_PREVIEW
+        )
+        or len(options) > 32
+        or any(len(option) > 128 for option in options[:32]),
     }
 
 
@@ -97,7 +124,7 @@ def coerce(obj: App.DocumentObject, info: PropertyInfo, value: Scalar) -> Scalar
     name, type_id = info["name"], info["type_id"]
     expected = _TYPES[type_id]
     if expected is float:
-        unit = " in millimeters" if type_id == _LENGTH else ""
+        unit = f" in {_UNITS[type_id]}" if type_id in _UNITS else ""
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             try:
                 number = float(value)
@@ -123,6 +150,10 @@ def coerce(obj: App.DocumentObject, info: PropertyInfo, value: Scalar) -> Scalar
             "invalid_arguments", f"{name} requires a signed 32-bit integer."
         )
     if expected is str and isinstance(value, str) and "\0" not in value:
+        if type_id == _ENUM and value not in obj.getEnumerationsOfProperty(name):
+            raise CommandError(
+                "invalid_arguments", f"{value!r} is not a valid option for {name}."
+            )
         return value
     if expected is bool and isinstance(value, bool):
         return value

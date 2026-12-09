@@ -188,6 +188,7 @@ class Bridge:
             "view_orientation": True,
             "document_discard": True,
             "rotational_features": True,
+            "engineering_inspection": True,
         }
         close = False
         try:

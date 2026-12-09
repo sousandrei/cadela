@@ -1,6 +1,12 @@
 from dataclasses import dataclass
 
-from .arguments import CommandError, element_name, nonempty_string, parameters
+from .arguments import (
+    CommandError,
+    dimension,
+    element_name,
+    nonempty_string,
+    parameters,
+)
 
 
 @dataclass(frozen=True)
@@ -36,6 +42,52 @@ class ListSubelements(MeasureObject):
     kind: str
     offset: int
     limit: int
+
+
+@dataclass(frozen=True)
+class ResolveSubelement(MeasureObject):
+    kind: str
+    signature: str
+
+
+@dataclass(frozen=True)
+class InspectShape(MeasureObject):
+    density_kg_m3: float | None
+
+
+def geometry_signature(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(char not in "0123456789abcdef" for char in value)
+    ):
+        raise CommandError(
+            "invalid_arguments", "Use a signature returned by list_subelements."
+        )
+    return value
+
+
+def parse_resolve_subelement(params: object) -> ResolveSubelement:
+    args = parameters(params, "document_id", "object_id", "kind", "signature")
+    kind = nonempty_string(args["kind"], "kind")
+    if kind not in ("face", "edge"):
+        raise CommandError("invalid_arguments", "kind must be face or edge.")
+    return ResolveSubelement(
+        nonempty_string(args["document_id"], "document_id"),
+        nonempty_string(args["object_id"], "object_id"),
+        kind,
+        geometry_signature(args["signature"]),
+    )
+
+
+def parse_inspect_shape(params: object) -> InspectShape:
+    args = parameters(params, "document_id", "object_id", optional=("density_kg_m3",))
+    density = args.get("density_kg_m3")
+    return InspectShape(
+        nonempty_string(args["document_id"], "document_id"),
+        nonempty_string(args["object_id"], "object_id"),
+        dimension(density, "density_kg_m3") if density is not None else None,
+    )
 
 
 def parse_list_subelements(params: object) -> ListSubelements:

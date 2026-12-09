@@ -5,7 +5,8 @@ use rmcp::{
 };
 
 use crate::rpc::{
-    Command, ListSubelements, MeasureObject, MeasureSubelement, components::MeasureClearance,
+    Command, InspectShape, ListSubelements, MeasureObject, MeasureSubelement, ResolveSubelement,
+    components::MeasureClearance,
 };
 
 use super::{CadelaServer, output, tool_result};
@@ -43,6 +44,28 @@ impl CadelaServer {
         Parameters(args): Parameters<ListSubelements>,
     ) -> Result<Json<output::SubelementPage>, CallToolResult> {
         tool_result(self.options.model(Command::ListSubelements(args)).await)
+    }
+
+    #[tool(
+        description = "Resolve an unchanged face or edge on the same object by its document-coordinate signature from list_subelements. Returns candidate names if the result is ambiguous.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn resolve_subelement(
+        &self,
+        Parameters(args): Parameters<ResolveSubelement>,
+    ) -> Result<Json<output::ResolvedSubelement>, CallToolResult> {
+        tool_result(self.options.model(Command::ResolveSubelement(args)).await)
+    }
+
+    #[tool(
+        description = "Validate an object's shape and count solids, shells, wires, and faces. Optionally estimate solid mass using an explicit uniform density.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn inspect_shape(
+        &self,
+        Parameters(args): Parameters<InspectShape>,
+    ) -> Result<Json<output::ShapeInspection>, CallToolResult> {
+        tool_result(self.options.model(Command::InspectShape(args)).await)
     }
 
     #[tool(

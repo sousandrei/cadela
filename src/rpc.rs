@@ -37,6 +37,7 @@ pub(crate) enum Command {
     CreateBox(CreateBox),
     InspectObject(InspectObject),
     ListObjects(ListObjects),
+    InspectDocumentDependencies(ListObjects),
     SetProperty(SetProperty),
     GetObjectDependencies(ObjectTarget),
     SetObjectPlacement(SetObjectPlacement),
@@ -47,6 +48,9 @@ pub(crate) enum Command {
     SetViewOrientation(SetViewOrientation),
     MeasureSubelement(MeasureSubelement),
     ListSubelements(ListSubelements),
+    ResolveSubelement(ResolveSubelement),
+    InspectShape(InspectShape),
+    InspectCapabilities,
     ImportStep(ImportStep),
     ExportStep(ExportStep),
     ExportStl(ExportStl),
@@ -554,6 +558,30 @@ enum SubelementKind {
     Edge,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ResolveSubelement {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    object_id: String,
+    kind: SubelementKind,
+    #[schemars(pattern("^[0-9a-f]{64}$"))]
+    signature: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InspectShape {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    object_id: String,
+    #[schemars(transform = positive_dimension)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    density_kg_m3: Option<f64>,
+}
+
 #[derive(Serialize)]
 struct Request {
     protocol: u8,
@@ -602,6 +630,8 @@ pub(crate) struct Session {
     document_discard: bool,
     #[serde(default)]
     rotational_features: bool,
+    #[serde(default)]
+    engineering_inspection: bool,
 }
 
 #[derive(Deserialize)]
@@ -809,6 +839,19 @@ impl Connection {
             ensure!(
                 self.session.rotational_features,
                 "The running Cadela add-on does not support revolutions, helices, or polar patterns. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(
+            &command,
+            Command::ResolveSubelement(_)
+                | Command::InspectShape(_)
+                | Command::InspectCapabilities
+                | Command::InspectDocumentDependencies(_)
+        ) || matches!(&command, Command::CreateSketch(args) if args.support.as_ref().is_some_and(|support| support.signature.is_some()))
+        {
+            ensure!(
+                self.session.engineering_inspection,
+                "Install the current Cadela add-on and restart FreeCAD to use engineering inspection and signature checks."
             );
         }
         request(&self.address, self.session.pid, command)

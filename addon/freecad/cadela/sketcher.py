@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 
 import FreeCAD as App
 
+from .measurement import validate_subelement
 from .native import (
     ObjectIdentity,
     object_identity,
@@ -590,10 +591,11 @@ def _face_sketch(
         raise CommandError(
             "invalid_support", "Choose a support at or before the Body's current tip."
         )
-    face = require_subelement(support, reference.face)
+    name = validate_subelement(support, reference.face, reference.signature)
+    face = require_subelement(support, name)
     if not isinstance(face.Surface, Part.Plane):
         raise CommandError("invalid_support", "Sketch support must be a planar face.")
-    return _attached_sketch(body, support, reference.face)
+    return _attached_sketch(body, support, name)
 
 
 class SketchRemoval(TypedDict):

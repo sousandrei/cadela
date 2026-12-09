@@ -23,6 +23,7 @@ class Command(Enum):
     PING = "ping"
     CLOSE = "close"
     LIST_DOCUMENTS = "list_documents"
+    INSPECT_CAPABILITIES = "inspect_capabilities"
 
 
 Request = (
@@ -46,6 +47,8 @@ Request = (
     | viewport.GetSelection
     | measurement.MeasureObject
     | measurement.ListSubelements
+    | measurement.ResolveSubelement
+    | measurement.InspectShape
     | objects.ObjectTarget
     | viewport.SetSelection
     | viewport.ClearSelection
@@ -102,6 +105,9 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     "create_box": objects.parse_create_box,
     "inspect_object": objects.parse_inspect_object,
     "list_objects": objects.parse_list_objects,
+    "inspect_document_dependencies": partial(
+        objects.parse_list_objects, target=objects.InspectDocumentDependencies
+    ),
     "set_property": objects.parse_set_property,
     "capture_view": viewport.parse_capture_view,
     "get_selection": viewport.parse_get_selection,
@@ -118,6 +124,8 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     "set_view_orientation": viewport.parse_set_view_orientation,
     "measure_subelement": measurement.parse_measure_subelement,
     "list_subelements": measurement.parse_list_subelements,
+    "resolve_subelement": measurement.parse_resolve_subelement,
+    "inspect_shape": measurement.parse_inspect_shape,
     "remove_sketch_geometry": sketcher.parse_remove_geometry,
     "remove_sketch_constraints": sketcher.parse_remove_constraints,
     "import_step": interchange.parse_import_step,
@@ -171,7 +179,7 @@ def decode_request(line: bytes) -> Request:
         raise CommandError("invalid_request", f"Expected protocol version {PROTOCOL}.")
 
     command = payload.get("command")
-    if command in ("ping", "close", "list_documents"):
+    if command in ("ping", "close", "list_documents", "inspect_capabilities"):
         if "params" in payload:
             raise CommandError("invalid_arguments", f"{command} takes no parameters.")
         return Command(command)

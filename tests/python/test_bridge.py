@@ -218,6 +218,17 @@ class BridgeTests(unittest.TestCase):
             bridge.check_installation()
             stop.assert_called_once()
 
+    def test_coincident_geometry_candidates_are_ambiguous(self) -> None:
+        measurement = self.bridge_module.model.measurement
+        shape = Mock(Faces=[Mock(), Mock()])
+        target = Mock(Name="ImportedPart")
+        with (
+            patch.object(measurement, "shape_in_document", return_value=shape),
+            patch.object(measurement, "_element_signature", return_value="same"),
+            self.assertRaisesRegex(CommandError, "Face1, Face2"),
+        ):
+            measurement.validate_subelement(target, "Face1", "same")
+
     def test_startup_and_cleanup_errors_are_both_reported(self) -> None:
         bridge = Mock()
         bridge.start.side_effect = OSError("publishing session failed")

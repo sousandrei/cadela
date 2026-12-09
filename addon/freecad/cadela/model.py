@@ -1,3 +1,10 @@
+from importlib.util import find_spec
+from pathlib import Path
+from shutil import which
+from typing import TypedDict
+
+import FreeCAD as App
+
 from . import (
     components,
     document_files,
@@ -17,6 +24,36 @@ from .protocol import objects as object_requests
 from .protocol import part_design as part_requests
 from .protocol import sketcher as sketch_requests
 
+
+class Capabilities(TypedDict):
+    freecad_build: list[str]
+    available_modules: list[str]
+    dependency_executables: dict[str, str | None]
+
+
+def _capabilities() -> Capabilities:
+    bin_dir = Path(App.getHomePath()) / "bin"
+    modules = (
+        "Part",
+        "PartDesign",
+        "Sketcher",
+        "Spreadsheet",
+        "Assembly",
+        "Path",
+        "Fem",
+        "TechDraw",
+        "ifcopenshell",
+    )
+    return {
+        "freecad_build": App.Version(),
+        "available_modules": [name for name in modules if find_spec(name) is not None],
+        "dependency_executables": {
+            name: which(name, path=str(bin_dir)) or which(name)
+            for name in ("gmsh", "ccx", "ElmerSolver")
+        },
+    }
+
+
 Result = (
     document_files.DocumentList
     | document_files.DocumentInfo
@@ -29,6 +66,7 @@ Result = (
     | objects.ObjectInspection
     | objects.PropertyChange
     | objects.ObjectDependencies
+    | objects.DocumentDependencies
     | objects.PlacementChange
     | objects.VisibilityChange
     | view.FittedView
@@ -52,6 +90,9 @@ Result = (
     | sketcher.SketchRemoval
     | sketcher.ExternalAddition
     | measurement.SubelementPage
+    | measurement.ResolvedSubelement
+    | measurement.ShapeInspection
+    | Capabilities
     | part_design.Pocket
     | part_design.BodyState
     | part_design.DepthPocket
@@ -67,6 +108,8 @@ Result = (
 
 
 def execute(request: Request) -> Result | None:
+    if request is Command.INSPECT_CAPABILITIES:
+        return _capabilities()
     if request is Command.LIST_DOCUMENTS:
         return document_files.list_documents()
     if isinstance(request, documents.GetDocument):
@@ -89,6 +132,8 @@ def execute(request: Request) -> Result | None:
         return document_files.save_as_request(request)
     if isinstance(request, object_requests.CreateBox):
         return objects.create_box(request)
+    if isinstance(request, object_requests.InspectDocumentDependencies):
+        return objects.inspect_document_dependencies(request)
     if isinstance(request, object_requests.ListObjects):
         return objects.list_objects(request)
     if isinstance(request, object_requests.InspectObject):
@@ -117,6 +162,10 @@ def execute(request: Request) -> Result | None:
         return measurement.measure_subelement(request)
     if isinstance(request, measurement_requests.ListSubelements):
         return measurement.list_subelements(request)
+    if isinstance(request, measurement_requests.ResolveSubelement):
+        return measurement.resolve_subelement(request)
+    if isinstance(request, measurement_requests.InspectShape):
+        return measurement.inspect_shape(request)
     if isinstance(request, measurement_requests.MeasureObject):
         return measurement.measure_object(request)
     if isinstance(request, interchange_requests.ImportStep):

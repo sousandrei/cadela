@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Literal, TypedDict
+from hashlib import sha256
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from .native import (
     require_document,
@@ -119,6 +120,8 @@ class FaceDescription(TypedDict):
     area_mm2: float
     planar: bool
     normal: Point | None
+    axis: Point | None
+    signature: str
 
 
 class EdgeDescription(TypedDict):
@@ -126,6 +129,8 @@ class EdgeDescription(TypedDict):
     name: str
     center_mm: Point
     length_mm: float
+    axis: Point | None
+    signature: str
 
 
 class SubelementPage(TypedDict):
@@ -134,6 +139,137 @@ class SubelementPage(TypedDict):
     total: int
     next_offset: int | None
     subelements: list[FaceDescription | EdgeDescription]
+    coordinate_frame: Literal["document"]
+
+
+def _vector(vector: App.Vector) -> tuple[float, float, float]:
+    return vector.x, vector.y, vector.z
+
+
+def _element_signature(element: Any, kind: str) -> str:
+    geometry = element.Surface if kind == "face" else element.Curve
+    box = element.optimalBoundingBox(False, False)
+    measure = element.Area if kind == "face" else element.Length
+    axis = getattr(geometry, "Axis", None)
+    values = (
+        measure,
+        *_vector(element.CenterOfMass),
+        box.XMin,
+        box.YMin,
+        box.ZMin,
+        box.XMax,
+        box.YMax,
+        box.ZMax,
+        *(_vector(axis) if axis is not None else ()),
+    )
+    vertices = sorted(
+        tuple(round(value, 6) or 0 for value in _vector(vertex.Point))
+        for vertex in element.Vertexes
+    )
+    signature = (
+        type(geometry).__name__,
+        tuple(round(value, 6) or 0 for value in values),
+        vertices,
+    )
+    return sha256(repr(signature).encode()).hexdigest()
+
+
+class ResolvedSubelement(TypedDict):
+    document_id: str
+    object_id: str
+    status: Literal["resolved", "missing", "ambiguous"]
+    candidates: list[str]
+    truncated: bool
+
+
+def _matching_elements(obj: App.DocumentObject, kind: str, signature: str) -> list[str]:
+    shape = shape_in_document(obj)
+    elements = shape.Faces if kind == "face" else shape.Edges
+    matches = []
+    for index, element in enumerate(elements, 1):
+        if _element_signature(element, kind) == signature:
+            matches.append(f"{kind.title()}{index}")
+            if len(matches) > 16:
+                break
+    return matches
+
+
+def validate_subelement(
+    obj: App.DocumentObject, name: str, signature: str | None
+) -> str:
+    if signature is None:
+        return name
+    matches = _matching_elements(
+        obj, "face" if name.startswith("Face") else "edge", signature
+    )
+    if len(matches) == 1:
+        return matches[0]
+    raise CommandError(
+        "reference_ambiguous" if matches else "reference_stale",
+        f"Refresh and select the reference on {obj.Name!r}. Matching elements: {', '.join(matches[:16]) or 'none'}.",
+    )
+
+
+def resolve_subelement(request: requests.ResolveSubelement) -> ResolvedSubelement:
+    document = require_document(request.document_id)
+    obj = require_object(document, request.object_id)
+    matches = _matching_elements(obj, request.kind, request.signature)
+    return {
+        "document_id": document.Name,
+        "object_id": obj.Name,
+        "status": "resolved"
+        if len(matches) == 1
+        else "ambiguous"
+        if matches
+        else "missing",
+        "candidates": matches[:16],
+        "truncated": len(matches) > 16,
+    }
+
+
+class ShapeInspection(TypedDict):
+    document_id: str
+    object_id: str
+    shape_type: str
+    valid: bool
+    closed: bool
+    solids: int
+    shells: int
+    wires: int
+    faces: int
+    center_of_mass_mm: Point | None
+    density_kg_m3: float | None
+    mass_kg: float | None
+
+
+def inspect_shape(request: requests.InspectShape) -> ShapeInspection:
+    document = require_document(request.document_id)
+    obj = require_object(document, request.object_id)
+    shape = shape_in_document(obj)
+    solids = shape.Solids
+    center = mass = None
+    if solids:
+        center = _point(*_vector(shape.CenterOfMass))
+        if request.density_kg_m3 is not None:
+            mass = abs(shape.Volume) * (request.density_kg_m3 / 1e9)
+            if not math.isfinite(mass):
+                raise CommandError(
+                    "measurement_failed", "The calculated mass is out of range."
+                )
+    return {
+        "document_id": document.Name,
+        "object_id": obj.Name,
+        "shape_type": shape.ShapeType,
+        "valid": shape.isValid(),
+        "closed": shape.isClosed(),
+        "solids": len(solids),
+        "shells": len(shape.Shells),
+        "wires": len(shape.Wires),
+        "faces": len(shape.Faces),
+        "center_of_mass_mm": center,
+        "density_kg_m3": request.density_kg_m3,
+        "mass_kg": mass,
+    }
 
 
 def list_subelements(request: requests.ListSubelements) -> SubelementPage:
@@ -158,6 +294,10 @@ def list_subelements(request: requests.ListSubelements) -> SubelementPage:
                     "center_mm": location,
                     "area_mm2": element.Area,
                     "planar": planar,
+                    "signature": _element_signature(element, request.kind),
+                    "axis": _point(*_vector(axis))
+                    if (axis := getattr(element.Surface, "Axis", None)) is not None
+                    else None,
                     "normal": _point(normal.x, normal.y, normal.z)
                     if normal is not None
                     else None,
@@ -170,6 +310,10 @@ def list_subelements(request: requests.ListSubelements) -> SubelementPage:
                     "name": f"Edge{index}",
                     "center_mm": location,
                     "length_mm": element.Length,
+                    "signature": _element_signature(element, request.kind),
+                    "axis": _point(*_vector(axis))
+                    if (axis := getattr(element.Curve, "Axis", None)) is not None
+                    else None,
                 }
             )
     return {
@@ -178,6 +322,7 @@ def list_subelements(request: requests.ListSubelements) -> SubelementPage:
         "total": len(elements),
         "next_offset": end if end < len(elements) else None,
         "subelements": result,
+        "coordinate_frame": "document",
     }
 
 

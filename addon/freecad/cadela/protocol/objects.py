@@ -56,6 +56,10 @@ class ListObjects:
     cursor: str | None = None
 
 
+class InspectDocumentDependencies(ListObjects):
+    pass
+
+
 @dataclass(frozen=True)
 class SetProperty:
     document_id: str
@@ -88,7 +92,9 @@ def parse_inspect_object(params: object) -> InspectObject:
     )
 
 
-def parse_list_objects(params: object) -> ListObjects:
+def parse_list_objects(
+    params: object, *, target: type[ListObjects] = ListObjects
+) -> ListObjects:
     args = parameters(params, "document_id", optional=("limit", "cursor"))
     limit = args.get("limit", DEFAULT_OBJECT_LIMIT)
     if (
@@ -101,7 +107,7 @@ def parse_list_objects(params: object) -> ListObjects:
             f"limit must be an integer from 1 to {MAX_OBJECT_LIMIT}.",
         )
     cursor = args.get("cursor")
-    return ListObjects(
+    return target(
         nonempty_string(args["document_id"], "document_id"),
         limit,
         nonempty_string(cursor, "cursor") if cursor is not None else None,

@@ -1,6 +1,7 @@
 use rmcp::{handler::server::wrapper::Json, model::CallToolResult, tool, tool_router};
 
 use crate::freecad::Action;
+use crate::rpc::Command;
 
 use super::{CadelaServer, output, tool_result};
 
@@ -32,6 +33,14 @@ impl CadelaServer {
     )]
     async fn get_status(&self) -> Result<Json<output::Status>, CallToolResult> {
         tool_result(self.options.run(Action::Status).await)
+    }
+
+    #[tool(
+        description = "Inspect the running FreeCAD build, discoverable modeling modules and external solver or mesher executables. Use get_status to read Cadela feature flags.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn inspect_capabilities(&self) -> Result<Json<output::Capabilities>, CallToolResult> {
+        tool_result(self.options.model(Command::InspectCapabilities).await)
     }
 
     #[tool(
