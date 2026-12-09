@@ -60,6 +60,10 @@ struct SketchState {
     #[serde(flatten)]
     object: output::ObjectIdentity,
     geometry_count: u32,
+    #[serde(default)]
+    closed_wire_count: u32,
+    #[serde(default)]
+    open_wire_count: u32,
     constraint_count: u32,
     degrees_of_freedom: Option<u32>,
     solver_status: SolverStatus,

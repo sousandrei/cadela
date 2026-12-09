@@ -248,6 +248,25 @@ def _constraint(value: object) -> ConstraintSpec:
     kind = nonempty_string(
         value.get("kind") if isinstance(value, dict) else None, "kind"
     )
+    if kind == "point_on_object":
+        args = parameters(value, "kind", "point", "object_index")
+        return ConstraintSpec(
+            kind,
+            (*_point_ref(args["point"]), _geometry_ref_index(args["object_index"])),
+        )
+    if kind == "symmetric":
+        args = parameters(value, "kind", "first", "second", "line_index")
+        return ConstraintSpec(
+            kind,
+            (
+                *_point_ref(args["first"]),
+                *_point_ref(args["second"]),
+                _geometry_ref_index(args["line_index"]),
+            ),
+        )
+    if kind == "block":
+        args = parameters(value, "kind", "geometry_index")
+        return ConstraintSpec(kind, (_index(args["geometry_index"]),))
     if kind in ("coincident", "tangent", "distance_x", "distance_y"):
         if kind in ("distance_x", "distance_y"):
             args = parameters(value, "kind", "first", "second", "name", "value_mm")

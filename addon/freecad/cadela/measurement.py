@@ -249,9 +249,23 @@ def inspect_shape(request: requests.InspectShape) -> ShapeInspection:
     solids = shape.Solids
     center = mass = None
     if solids:
-        center = _point(*_vector(shape.CenterOfMass))
+        weights = [abs(solid.Volume) for solid in solids]
+        volume = sum(weights)
+        if not math.isfinite(volume) or volume <= 0:
+            raise CommandError(
+                "measurement_failed", "The shape has no finite positive solid volume."
+            )
+        moments = [
+            tuple(
+                coordinate * (weight / volume)
+                for coordinate in _vector(solid.CenterOfMass)
+            )
+            for solid, weight in zip(solids, weights, strict=True)
+        ]
+        x, y, z = (sum(axis) for axis in zip(*moments, strict=True))
+        center = _point(x, y, z)
         if request.density_kg_m3 is not None:
-            mass = abs(shape.Volume) * (request.density_kg_m3 / 1e9)
+            mass = volume * (request.density_kg_m3 / 1e9)
             if not math.isfinite(mass):
                 raise CommandError(
                     "measurement_failed", "The calculated mass is out of range."

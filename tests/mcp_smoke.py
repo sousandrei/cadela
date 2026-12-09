@@ -1268,6 +1268,150 @@ def rotational_workflow(client: Client, directory: Path) -> None:
     close_document(client, document)
 
 
+def clamp_jaw_workflow(client: Client, directory: Path) -> None:
+    document = client.call("create_document", label="Guided Clamp Jaw")["document_id"]
+    doc = {"document_id": document}
+    body = client.call("create_body", **doc, label="Clamp Jaw")["object_id"]
+    target = {**doc, "body_id": body}
+    bottom = client.call("create_datum_plane", **target, plane="xy")["object_id"]
+    top = client.call("create_datum_plane", **target, plane="xy", offset_mm=12)[
+        "object_id"
+    ]
+    center = client.call("create_datum_plane", **target, plane="yz", offset_mm=20)[
+        "object_id"
+    ]
+    axis = client.call(
+        "create_datum_axis", **target, axis="z", offset_mm={"x": 20, "y": 12, "z": 0}
+    )
+    assert axis["type_id"] == "PartDesign::Line"
+    jaw = client.call("create_rectangle_sketch", **target, width_mm=40, height_mm=24)[
+        "object_id"
+    ]
+    client.call("attach_sketch", **doc, sketch_id=jaw, support={"object_id": bottom})
+    client.call("set_named_parameter", **doc, alias="JawWidth", value=40, unit="mm")
+    client.call(
+        "bind_parameter",
+        **doc,
+        object_id=jaw,
+        property_name="Constraints.Width",
+        alias="JawWidth",
+    )
+    pad = client.call("pad_sketch", **target, sketch_id=jaw, thickness_mm=12)[
+        "object_id"
+    ]
+    client.call(
+        "set_profile_extent",
+        **doc,
+        object_id=pad,
+        extent={"kind": "symmetric", "length_mm": 12},
+    )
+    symmetric = client.call("measure_object", **doc, object_id=pad)["bounds_mm"]
+    assert math.isclose(symmetric["minimum"]["z"], -6, abs_tol=1e-6), symmetric
+    client.call(
+        "set_profile_extent",
+        **doc,
+        object_id=pad,
+        extent={"kind": "up_to_face", "support": {"object_id": top}},
+    )
+    bounds = client.call("measure_object", **doc, object_id=pad)["bounds_mm"]
+    assert math.isclose(bounds["maximum"]["z"], 12, abs_tol=1e-6), bounds
+    holes = client.call("create_sketch", **target, plane="xy")["object_id"]
+    client.call("attach_sketch", **doc, sketch_id=holes, support={"object_id": top})
+    client.call(
+        "add_sketch_geometry",
+        **doc,
+        sketch_id=holes,
+        geometry=[{"kind": "circle", "center": {"x": 8, "y": 12}, "radius_mm": 2}],
+    )
+    client.call(
+        "add_sketch_constraints",
+        **doc,
+        sketch_id=holes,
+        constraints=[
+            {
+                "kind": "distance_x",
+                "first": {"point": "origin"},
+                "second": {"point": "center", "geometry_index": 0},
+                "name": "HoleOffset",
+                "value_mm": 8,
+            }
+        ],
+    )
+    client.call("set_named_parameter", **doc, alias="FirstHole", value=8, unit="mm")
+    client.call(
+        "bind_parameter",
+        **doc,
+        object_id=holes,
+        property_name="Constraints.HoleOffset",
+        alias="FirstHole",
+    )
+    hole = client.call(
+        "create_hole",
+        **target,
+        sketch_id=holes,
+        diameter_mm=4,
+        recess={"kind": "counterbore", "diameter_mm": 8, "depth_mm": 3},
+    )["object_id"]
+    mirror = client.call("mirror_feature", **target, feature_id=hole, datum_id=center)[
+        "object_id"
+    ]
+    measured = client.call("measure_object", **doc, object_id=mirror)
+    removed = (40 * 24 * 12) - measured["volume_mm3"]
+    assert math.isclose(
+        removed, 2 * math.pi * (2**2 * 12 + (4**2 - 2**2) * 3), abs_tol=1e-5
+    ), measured
+    other = client.call("create_body", **doc, label="Shared Reference")["object_id"]
+    for kind in ("shape", "subshape"):
+        binder = client.call(
+            "create_shape_binder",
+            **doc,
+            body_id=other,
+            support={"object_id": mirror},
+            kind=kind,
+        )
+        assert client.call("inspect_shape", **doc, object_id=binder["object_id"])[
+            "valid"
+        ]
+    guide = client.call("create_sketch", **doc, body_id=other, plane="xy")["object_id"]
+    guide_target = {**doc, "sketch_id": guide}
+    client.call(
+        "add_sketch_geometry",
+        **guide_target,
+        geometry=[{"kind": "line", "start": {"x": 1, "y": 1}, "end": {"x": 3, "y": 2}}],
+    )
+    client.call(
+        "move_sketch_point",
+        **guide_target,
+        geometry_index=0,
+        point="end",
+        x_mm=4,
+        y_mm=3,
+    )
+    client.call(
+        "set_sketch_element_mode",
+        **guide_target,
+        mode={"kind": "construction", "geometry_index": 0, "enabled": True},
+    )
+    client.call("set_named_parameter", **doc, alias="JawWidth", value=46, unit="mm")
+    client.call("set_named_parameter", **doc, alias="FirstHole", value=10, unit="mm")
+    resized = client.call("measure_object", **doc, object_id=mirror)
+    assert math.isclose(resized["bounds_mm"]["size"]["x"], 46), resized
+    state = client.call("inspect_sketch", **doc, sketch_id=holes)
+    assert (
+        next(item for item in state["constraints"] if item["name"] == "HoleOffset")[
+            "value"
+        ]
+        == 10
+    ), state
+    client.call("undo_document", **doc)
+    path = str(directory / "Guided Clamp Jaw.FCStd")
+    client.call("save_document_as", **doc, path=path)
+    close_document(client, document)
+    reopened = client.call("open_document", path=path)["document_id"]
+    assert client.call("recompute_document", document_id=reopened)["failure_count"] == 0
+    close_document(client, reopened)
+
+
 def freecad_workflow(client: Client, directory: Path) -> None:
     status = client.call("get_status")
     assert status["addon"] == "missing", status
@@ -1299,6 +1443,7 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         projection_and_deletion_workflow(client, directory)
         components_workflow(client, directory)
         rotational_workflow(client, directory)
+        clamp_jaw_workflow(client, directory)
     except Exception:
         # The disposable profile may still contain dirty documents after a failed assertion.
         with suppress(Exception):

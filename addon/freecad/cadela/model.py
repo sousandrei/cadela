@@ -10,6 +10,7 @@ from . import (
     document_files,
     interchange,
     measurement,
+    mechanical,
     objects,
     part_design,
     sketcher,
@@ -20,6 +21,7 @@ from .protocol import Command, Request, documents, viewport
 from .protocol import components as component_requests
 from .protocol import interchange as interchange_requests
 from .protocol import measurement as measurement_requests
+from .protocol import mechanical as mechanical_requests
 from .protocol import objects as object_requests
 from .protocol import part_design as part_requests
 from .protocol import sketcher as sketch_requests
@@ -108,6 +110,8 @@ Result = (
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, mechanical_requests.Request):
+        return mechanical.execute(request)
     if request is Command.INSPECT_CAPABILITIES:
         return _capabilities()
     if request is Command.LIST_DOCUMENTS:

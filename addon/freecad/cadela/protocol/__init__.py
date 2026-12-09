@@ -7,6 +7,7 @@ from . import components as components
 from . import documents as documents
 from . import interchange as interchange
 from . import measurement as measurement
+from . import mechanical as mechanical
 from . import objects as objects
 from . import part_design as part_design
 from . import sketcher as sketcher
@@ -28,6 +29,7 @@ class Command(Enum):
 
 Request = (
     Command
+    | mechanical.Request
     | documents.CreateDocument
     | documents.OpenDocument
     | documents.SaveDocument
@@ -79,6 +81,7 @@ Request = (
 
 
 _PARSERS: dict[str, Callable[[object], Request]] = {
+    **mechanical.PARSERS,
     "create_document": documents.parse_create_document,
     "open_document": documents.parse_open_document,
     "save_document": documents.parse_save_document,

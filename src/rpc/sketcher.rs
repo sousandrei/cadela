@@ -136,6 +136,18 @@ enum EndpointRef {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Constraint {
+    PointOnObject {
+        point: PointRef,
+        object_index: i32,
+    },
+    Symmetric {
+        first: PointRef,
+        second: PointRef,
+        line_index: i32,
+    },
+    Block {
+        geometry_index: u32,
+    },
     Coincident {
         first: PointRef,
         second: PointRef,

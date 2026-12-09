@@ -24,6 +24,7 @@ from .protocol import (
     CommandError,
     Request,
     decode_request,
+    mechanical,
 )
 from .protocol.components import CreateLinkedComponent
 from .protocol.documents import (
@@ -189,6 +190,7 @@ class Bridge:
             "document_discard": True,
             "rotational_features": True,
             "engineering_inspection": True,
+            "mechanical_design": True,
         }
         close = False
         try:
@@ -225,6 +227,7 @@ class Bridge:
             request,
             (
                 CreateBox,
+                mechanical.Request,
                 DeleteObject,
                 CreateLinkedComponent,
                 ExternalProjection,

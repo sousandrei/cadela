@@ -233,6 +233,8 @@ _SolverStatus = Literal["empty", "underconstrained", "fully_constrained", "inval
 
 
 class SketchState(ObjectIdentity):
+    closed_wire_count: int
+    open_wire_count: int
     geometry_count: int
     constraint_count: int
     degrees_of_freedom: int | None
@@ -261,6 +263,9 @@ class ConstraintChange(TypedDict):
 
 _PREVIEW = 40
 _CONSTRAINT_TYPES = {
+    "point_on_object": "PointOnObject",
+    "symmetric": "Symmetric",
+    "block": "Block",
     "coincident": "Coincident",
     "tangent": "Tangent",
     "horizontal": "Horizontal",
@@ -341,6 +346,8 @@ def _constraint_info(
 
 def _state(document: App.Document, sketch: App.DocumentObject) -> SketchState:
     geometry_count, constraint_count = sketch.GeometryCount, sketch.ConstraintCount
+    wires = sketch.Shape.Wires
+    closed_wire_count = sum(wire.isClosed() for wire in wires)
     external = getattr(sketch, "ExternalGeo", ())
     freedom = sketch.DoF
     if not geometry_count:
@@ -353,6 +360,8 @@ def _state(document: App.Document, sketch: App.DocumentObject) -> SketchState:
     return {
         **object_identity(document, sketch),
         "geometry_count": geometry_count,
+        "closed_wire_count": closed_wire_count,
+        "open_wire_count": len(wires) - closed_wire_count,
         "constraint_count": constraint_count,
         "degrees_of_freedom": freedom if freedom >= 0 else None,
         "solver_status": status,
@@ -464,6 +473,14 @@ def _native_constraint(
     point_refs: tuple[int, ...] = ()
     if spec.kind in ("coincident", "tangent", "distance_x", "distance_y"):
         point_refs, indices = indices, ()
+    elif spec.kind in ("point_on_object", "symmetric"):
+        point_refs, indices = indices[:-1], indices[-1:]
+        if spec.kind == "symmetric" and not isinstance(
+            _geometry_at(geometry, external, indices[0]), Part.LineSegment
+        ):
+            raise CommandError(
+                "invalid_geometry", "The symmetry axis must be a straight line."
+            )
     elif spec.kind == "distance_to_line":
         point_refs, indices = indices[:2], indices[2:]
         if not isinstance(

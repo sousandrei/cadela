@@ -1,4 +1,5 @@
 pub(crate) mod components;
+pub(crate) mod mechanical;
 pub(crate) mod part_design;
 pub(crate) mod sketcher;
 
@@ -51,6 +52,17 @@ pub(crate) enum Command {
     ResolveSubelement(ResolveSubelement),
     InspectShape(InspectShape),
     InspectCapabilities,
+    CreateDatumPlane(mechanical::CreateDatumPlane),
+    CreateDatumAxis(mechanical::CreateDatumAxis),
+    AttachSketch(mechanical::AttachSketch),
+    CreateShapeBinder(mechanical::CreateShapeBinder),
+    CreateHole(mechanical::CreateHole),
+    SetProfileExtent(mechanical::SetProfileExtent),
+    MirrorFeature(mechanical::MirrorFeature),
+    SetNamedParameter(mechanical::SetNamedParameter),
+    BindParameter(mechanical::BindParameter),
+    MoveSketchPoint(mechanical::MoveSketchPoint),
+    SetSketchElementMode(mechanical::SetSketchElementMode),
     ImportStep(ImportStep),
     ExportStep(ExportStep),
     ExportStl(ExportStl),
@@ -632,6 +644,8 @@ pub(crate) struct Session {
     rotational_features: bool,
     #[serde(default)]
     engineering_inspection: bool,
+    #[serde(default)]
+    mechanical_design: bool,
 }
 
 #[derive(Deserialize)]
@@ -854,6 +868,25 @@ impl Connection {
                 "Install the current Cadela add-on and restart FreeCAD to use engineering inspection and signature checks."
             );
         }
+        if matches!(
+            &command,
+            Command::CreateDatumPlane(_)
+                | Command::CreateDatumAxis(_)
+                | Command::AttachSketch(_)
+                | Command::CreateShapeBinder(_)
+                | Command::CreateHole(_)
+                | Command::SetProfileExtent(_)
+                | Command::MirrorFeature(_)
+                | Command::SetNamedParameter(_)
+                | Command::BindParameter(_)
+                | Command::MoveSketchPoint(_)
+                | Command::SetSketchElementMode(_)
+        ) {
+            ensure!(
+                self.session.mechanical_design,
+                "Install the current Cadela add-on and restart FreeCAD to use mechanical design tools."
+            );
+        }
         request(&self.address, self.session.pid, command)
             .await?
             .result
@@ -928,6 +961,17 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::AdditiveHelix(_)
         | Command::SubtractiveHelix(_)
         | Command::PolarPattern(_)
+        | Command::CreateDatumPlane(_)
+        | Command::CreateDatumAxis(_)
+        | Command::AttachSketch(_)
+        | Command::CreateShapeBinder(_)
+        | Command::CreateHole(_)
+        | Command::SetProfileExtent(_)
+        | Command::MirrorFeature(_)
+        | Command::SetNamedParameter(_)
+        | Command::BindParameter(_)
+        | Command::MoveSketchPoint(_)
+        | Command::SetSketchElementMode(_)
         | Command::ChamferEdges(_)
         | Command::FilletEdges(_)
         | Command::RecomputeDocument(_) => (

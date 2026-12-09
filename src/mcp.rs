@@ -2,6 +2,7 @@ mod components;
 mod documents;
 mod interchange;
 mod measurement;
+mod mechanical;
 mod objects;
 mod output;
 mod part_design;
@@ -33,6 +34,7 @@ impl CadelaServer {
             + Self::objects_tools()
             + Self::viewport_tools()
             + Self::measurement_tools()
+            + Self::mechanical_tools()
             + Self::sketcher_tools()
             + Self::part_design_tools()
     }
