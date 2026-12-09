@@ -1,18 +1,16 @@
 from __future__ import annotations
 
-import math
 from base64 import b64encode
 from pathlib import Path
 from struct import unpack
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, TypedDict
+from typing import TypedDict
 
+import FreeCAD as App
 import FreeCADGui as Gui
 
-from .protocol import CommandError
-
-if TYPE_CHECKING:
-    import FreeCAD as App
+from .native import require_document
+from .protocol import CommandError, viewport
 
 _MAX_IMAGE_BYTES = 1024 * 1024
 _MAX_SELECTION_ITEMS = 50
@@ -25,25 +23,6 @@ class Capture(TypedDict):
     width: int
     height: int
     image_base64: str
-
-
-class Point(TypedDict):
-    x: float
-    y: float
-    z: float
-
-
-class Bounds(TypedDict):
-    minimum: Point
-    maximum: Point
-    size: Point
-
-
-class Measurement(TypedDict):
-    document_id: str
-    object_id: str
-    bounds_mm: Bounds
-    volume_mm3: float | None
 
 
 class SelectionItem(TypedDict):
@@ -92,40 +71,6 @@ def capture(document: App.Document, width: int, height: int) -> Capture:
     }
 
 
-def measure(document: App.Document, obj: App.DocumentObject) -> Measurement:
-    shape = getattr(obj, "Shape", None)
-    if shape is None or not hasattr(shape, "isNull") or shape.isNull():
-        raise CommandError(
-            "shape_unavailable", f"Object {obj.Name!r} has no measurable shape."
-        )
-
-    box = shape.BoundBox
-    minimum = (box.XMin, box.YMin, box.ZMin)
-    maximum = (box.XMax, box.YMax, box.ZMax)
-    size = (box.XLength, box.YLength, box.ZLength)
-    volume = shape.Volume if shape.Solids else None
-    if (
-        not all(math.isfinite(value) for value in (*minimum, *maximum, *size))
-        or any(low > high for low, high in zip(minimum, maximum, strict=True))
-        or (volume is not None and not math.isfinite(volume))
-    ):
-        raise CommandError(
-            "measurement_failed",
-            f"Object {obj.Name!r} has invalid geometry measurements.",
-        )
-
-    return {
-        "document_id": document.Name,
-        "object_id": obj.Name,
-        "bounds_mm": {
-            "minimum": _point(*minimum),
-            "maximum": _point(*maximum),
-            "size": _point(*size),
-        },
-        "volume_mm3": volume,
-    }
-
-
 def selection(document: App.Document | None) -> Selection:
     picked = Gui.Selection.getSelectionEx(document.Name) if document is not None else []
     return {
@@ -142,5 +87,14 @@ def selection(document: App.Document | None) -> Selection:
     }
 
 
-def _point(x: float, y: float, z: float) -> Point:
-    return {"x": x, "y": y, "z": z}
+def capture_view(request: viewport.CaptureView) -> Capture:
+    return capture(require_document(request.document_id), request.width, request.height)
+
+
+def get_selection(request: viewport.GetSelection) -> Selection:
+    document = (
+        require_document(request.document_id)
+        if request.document_id is not None
+        else App.ActiveDocument
+    )
+    return selection(document)

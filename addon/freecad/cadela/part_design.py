@@ -4,7 +4,15 @@ from importlib import import_module
 
 import FreeCAD as App
 
+from .native import (
+    ObjectIdentity,
+    object_identity,
+    require_document,
+    require_object,
+    transaction,
+)
 from .protocol import CommandError
+from .protocol import part_design as requests
 
 
 def create_body(document: App.Document, label: str | None) -> App.DocumentObject:
@@ -14,127 +22,6 @@ def create_body(document: App.Document, label: str | None) -> App.DocumentObject
         body.Label = label
     document.recompute()
     return body
-
-
-def create_rectangle_sketch(
-    document: App.Document, body: App.DocumentObject, width: float, height: float
-) -> tuple[App.DocumentObject, float, float]:
-    import Part
-    import Sketcher
-
-    sketch = _xy_sketch(body)
-    points = (
-        App.Vector(0, 0, 0),
-        App.Vector(width, 0, 0),
-        App.Vector(width, height, 0),
-        App.Vector(0, height, 0),
-    )
-    sketch.addGeometry(
-        [
-            Part.LineSegment(point, points[(index + 1) % 4])
-            for index, point in enumerate(points)
-        ],
-        False,
-    )
-    sketch.addConstraint(
-        [
-            *(
-                Sketcher.Constraint("Coincident", side, 2, (side + 1) % 4, 1)
-                for side in range(4)
-            ),
-            Sketcher.Constraint("Horizontal", 0),
-            Sketcher.Constraint("Vertical", 1),
-            Sketcher.Constraint("Horizontal", 2),
-            Sketcher.Constraint("Vertical", 3),
-            Sketcher.Constraint("Coincident", 0, 1, -1, 1),
-        ]
-    )
-    width_constraint = sketch.addConstraint(
-        Sketcher.Constraint("DistanceX", 0, 1, 0, 2, width)
-    )
-    height_constraint = sketch.addConstraint(
-        Sketcher.Constraint("DistanceY", 1, 1, 1, 2, height)
-    )
-    sketch.renameConstraint(width_constraint, "Width")
-    sketch.renameConstraint(height_constraint, "Height")
-    _solve_sketch(document, sketch, "rectangle")
-    return (
-        sketch,
-        sketch.getDatum(width_constraint).Value,
-        sketch.getDatum(height_constraint).Value,
-    )
-
-
-def create_circle_sketch(
-    document: App.Document,
-    body: App.DocumentObject,
-    x: float,
-    y: float,
-    diameter: float,
-) -> tuple[App.DocumentObject, float, float, float]:
-    import Part
-    import Sketcher
-
-    sketch = _xy_sketch(body)
-    circle = sketch.addGeometry(
-        Part.Circle(App.Vector(x, y, 0), App.Vector(0, 0, 1), diameter / 2), False
-    )
-    diameter_constraint = sketch.addConstraint(
-        Sketcher.Constraint("Diameter", circle, diameter)
-    )
-    sketch.renameConstraint(diameter_constraint, "Diameter")
-
-    if x == 0 and y == 0:
-        sketch.addConstraint(Sketcher.Constraint("Coincident", circle, 3, -1, 1))
-    else:
-        for value, axis, origin_axis in ((x, "X", -2), (y, "Y", -1)):
-            if value == 0:
-                sketch.addConstraint(
-                    Sketcher.Constraint("PointOnObject", circle, 3, origin_axis)
-                )
-            else:
-                constraint = sketch.addConstraint(
-                    Sketcher.Constraint(f"Distance{axis}", circle, 3, value)
-                )
-                sketch.renameConstraint(constraint, f"Center{axis}")
-
-    _solve_sketch(document, sketch, "circle")
-    center = sketch.getPoint(circle, 3)
-    return sketch, center.x, center.y, sketch.getDatum(diameter_constraint).Value
-
-
-def _xy_sketch(body: App.DocumentObject) -> App.DocumentObject:
-    xy_plane = next(
-        (
-            feature
-            for feature in body.Origin.OriginFeatures
-            if feature.Role == "XY_Plane"
-        ),
-        None,
-    )
-    if xy_plane is None:
-        raise CommandError(
-            "plane_unavailable", f"Body {body.Name!r} has no XY origin plane."
-        )
-    sketch = body.newObject("Sketcher::SketchObject", "Sketch")
-    sketch.AttachmentSupport = [(xy_plane, "")]
-    sketch.MapMode = "FlatFace"
-    return sketch
-
-
-def _solve_sketch(
-    document: App.Document, sketch: App.DocumentObject, shape: str
-) -> None:
-    document.recompute()
-    if (
-        not sketch.isValid()
-        or not sketch.FullyConstrained
-        or not sketch.Shape.isClosed()
-    ):
-        raise CommandError(
-            "sketch_failed",
-            f"FreeCAD could not solve a closed, fully constrained {shape}.",
-        )
 
 
 def create_pad(
@@ -219,3 +106,58 @@ def _preceding_features(
             "invalid_profile", "The profile must be a valid, closed sketch."
         )
     return members[:position]
+
+
+class Pad(ObjectIdentity):
+    body_id: str
+    sketch_id: str
+    thickness_mm: float
+
+
+class Pocket(ObjectIdentity):
+    body_id: str
+    sketch_id: str
+    reversed: bool
+
+
+def require_body(document: App.Document, body_id: str) -> App.DocumentObject:
+    body = require_object(document, body_id)
+    if not body.isDerivedFrom("PartDesign::Body"):
+        raise CommandError(
+            "invalid_body", f"Object {body_id!r} is not a Part Design body."
+        )
+    return body
+
+
+def new_body(request: requests.CreateBody) -> ObjectIdentity:
+    document = require_document(request.document_id)
+    with transaction(document, "Cadela: Create body"):
+        return object_identity(document, create_body(document, request.label))
+
+
+def pad_sketch(request: requests.CreatePad) -> Pad:
+    document = require_document(request.document_id)
+    body = require_body(document, request.body_id)
+    sketch = require_object(document, request.sketch_id)
+    with transaction(document, "Cadela: Pad sketch"):
+        pad = create_pad(document, body, sketch, request.thickness_mm)
+        return {
+            **object_identity(document, pad),
+            "body_id": body.Name,
+            "sketch_id": sketch.Name,
+            "thickness_mm": pad.Length.Value,
+        }
+
+
+def cut_through_all(request: requests.PocketThroughAll) -> Pocket:
+    document = require_document(request.document_id)
+    body = require_body(document, request.body_id)
+    sketch = require_object(document, request.sketch_id)
+    with transaction(document, "Cadela: Pocket through all"):
+        pocket = pocket_through_all(document, body, sketch, request.reversed)
+        return {
+            **object_identity(document, pocket),
+            "body_id": body.Name,
+            "sketch_id": sketch.Name,
+            "reversed": pocket.Reversed,
+        }

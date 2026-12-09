@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+from heapq import nsmallest
+from typing import TYPE_CHECKING, TypedDict
+
+from . import properties
+from .native import (
+    ObjectIdentity,
+    object_identity,
+    require_document,
+    require_object,
+    transaction,
+)
+from .protocol import CommandError
+from .protocol import objects as requests
+
+if TYPE_CHECKING:
+    import FreeCAD as App
+
+
+class Dimensions(TypedDict):
+    length: float
+    width: float
+    height: float
+
+
+class ObjectInfo(ObjectIdentity):
+    dimensions_mm: Dimensions | None
+
+
+class ObjectInspection(ObjectInfo):
+    properties: list[properties.PropertyInfo]
+    properties_truncated: bool
+
+
+class ObjectList(TypedDict):
+    objects: list[ObjectIdentity]
+    next_cursor: str | None
+
+
+class PropertyChange(TypedDict):
+    document_id: str
+    object_id: str
+    property: properties.PropertyInfo
+    changed: bool
+
+
+def list_objects(request: requests.ListObjects) -> ObjectList:
+    document = require_document(request.document_id)
+    after = ""
+    if request.cursor is not None:
+        current_document, separator, after = request.cursor.partition(":")
+        if current_document != document.Name or not separator or not after:
+            raise CommandError(
+                "invalid_cursor",
+                "Use a cursor returned for this document by list_objects.",
+            )
+
+    page = nsmallest(
+        request.limit + 1,
+        (obj for obj in document.Objects if obj.Name > after),
+        key=lambda obj: obj.Name,
+    )
+    next_cursor = None
+    if len(page) > request.limit:
+        page.pop()
+        next_cursor = f"{document.Name}:{page[-1].Name}"
+    return {
+        "objects": [object_identity(document, obj) for obj in page],
+        "next_cursor": next_cursor,
+    }
+
+
+def _object_info(document: App.Document, obj: App.DocumentObject) -> ObjectInfo:
+    dimensions: Dimensions | None = None
+    if obj.TypeId == "Part::Box":
+        dimensions = {
+            "length": obj.Length.Value,
+            "width": obj.Width.Value,
+            "height": obj.Height.Value,
+        }
+    return {**object_identity(document, obj), "dimensions_mm": dimensions}
+
+
+def create_box(request: requests.CreateBox) -> ObjectInfo:
+    document = require_document(request.document_id)
+    with transaction(document, "Cadela: Create box"):
+        box = document.addObject("Part::Box", "Box")
+        box.Length = request.length_mm
+        box.Width = request.width_mm
+        box.Height = request.height_mm
+        document.recompute()
+        if box.Shape.isNull():
+            raise CommandError(
+                "modeling_failed",
+                "FreeCAD could not create a solid with those dimensions.",
+            )
+        return _object_info(document, box)
+
+
+def set_property(request: requests.SetProperty) -> PropertyChange:
+    document = require_document(request.document_id)
+    obj = require_object(document, request.object_id)
+    name = request.property_name
+    previous = properties.require_editable(obj, name)
+    value = properties.coerce(obj, previous, request.value)
+    updated = previous
+    changed = previous["value"] != value
+    if changed:
+        with transaction(document, f"Cadela: Set {name}"):
+            setattr(obj, name, value)
+            document.recompute()
+            if not obj.isValid() or (obj.TypeId == "Part::Box" and obj.Shape.isNull()):
+                raise CommandError(
+                    "modeling_failed",
+                    f"FreeCAD could not recompute {obj.Name!r}: {obj.getStatusString()}",
+                )
+            updated = properties.describe(obj, name, previous["type_id"])
+            if updated["value"] != value:
+                raise CommandError(
+                    "property_value_rejected",
+                    f"FreeCAD did not accept the requested value for {name}.",
+                )
+    return {
+        "document_id": document.Name,
+        "object_id": obj.Name,
+        "property": updated,
+        "changed": changed,
+    }
+
+
+def inspect_object(request: requests.InspectObject) -> ObjectInspection:
+    document = require_document(request.document_id)
+    obj = require_object(document, request.object_id)
+    preview, truncated = properties.inspect(obj, request.property_names)
+    return {
+        **_object_info(document, obj),
+        "properties": preview,
+        "properties_truncated": truncated,
+    }

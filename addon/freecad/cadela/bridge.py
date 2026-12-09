@@ -22,20 +22,18 @@ from .protocol import (
     PROTOCOL,
     Command,
     CommandError,
-    CreateBody,
-    CreateBox,
-    CreateCircleSketch,
-    CreateDocument,
-    CreatePad,
-    CreateRectangleSketch,
-    OpenDocument,
-    PocketThroughAll,
     Request,
-    SaveDocument,
-    SaveDocumentAs,
-    SetProperty,
     decode_request,
 )
+from .protocol.documents import (
+    CreateDocument,
+    OpenDocument,
+    SaveDocument,
+    SaveDocumentAs,
+)
+from .protocol.objects import CreateBox, SetProperty
+from .protocol.part_design import CreateBody, CreatePad, PocketThroughAll
+from .protocol.sketcher import CreateCircleSketch, CreateRectangleSketch
 
 _bridge: Bridge | None = None
 

@@ -12,7 +12,7 @@ use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 
 const MARKER: &str = ".cadela-installation";
-const FILES: [(&str, &[u8]); 10] = [
+const FILES: &[(&str, &[u8])] = &[
     ("package.xml", include_bytes!("../../addon/package.xml")),
     (
         "freecad/cadela/__init__.py",
@@ -27,8 +27,52 @@ const FILES: [(&str, &[u8]); 10] = [
         include_bytes!("../../addon/freecad/cadela/bridge.py"),
     ),
     (
-        "freecad/cadela/protocol.py",
-        include_bytes!("../../addon/freecad/cadela/protocol.py"),
+        "freecad/cadela/protocol/__init__.py",
+        include_bytes!("../../addon/freecad/cadela/protocol/__init__.py"),
+    ),
+    (
+        "freecad/cadela/protocol/arguments.py",
+        include_bytes!("../../addon/freecad/cadela/protocol/arguments.py"),
+    ),
+    (
+        "freecad/cadela/protocol/documents.py",
+        include_bytes!("../../addon/freecad/cadela/protocol/documents.py"),
+    ),
+    (
+        "freecad/cadela/protocol/measurement.py",
+        include_bytes!("../../addon/freecad/cadela/protocol/measurement.py"),
+    ),
+    (
+        "freecad/cadela/protocol/objects.py",
+        include_bytes!("../../addon/freecad/cadela/protocol/objects.py"),
+    ),
+    (
+        "freecad/cadela/protocol/part_design.py",
+        include_bytes!("../../addon/freecad/cadela/protocol/part_design.py"),
+    ),
+    (
+        "freecad/cadela/protocol/sketcher.py",
+        include_bytes!("../../addon/freecad/cadela/protocol/sketcher.py"),
+    ),
+    (
+        "freecad/cadela/protocol/viewport.py",
+        include_bytes!("../../addon/freecad/cadela/protocol/viewport.py"),
+    ),
+    (
+        "freecad/cadela/native.py",
+        include_bytes!("../../addon/freecad/cadela/native.py"),
+    ),
+    (
+        "freecad/cadela/objects.py",
+        include_bytes!("../../addon/freecad/cadela/objects.py"),
+    ),
+    (
+        "freecad/cadela/measurement.py",
+        include_bytes!("../../addon/freecad/cadela/measurement.py"),
+    ),
+    (
+        "freecad/cadela/sketcher.py",
+        include_bytes!("../../addon/freecad/cadela/sketcher.py"),
     ),
     (
         "freecad/cadela/model.py",
@@ -166,7 +210,7 @@ impl Addon {
         fs::create_dir_all(modules)?;
         let stage = tempdir_in(modules)?;
         let next = stage.path().join("next");
-        for (name, bytes) in FILES {
+        for &(name, bytes) in FILES {
             let file = next.join(name);
             fs::create_dir_all(file.parent().context("Missing add-on file parent")?)?;
             fs::write(file, bytes)?;

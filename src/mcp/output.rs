@@ -113,7 +113,7 @@ pub(super) struct ObjectPage {
     #[schemars(length(max = 100))]
     objects: Vec<ObjectIdentity>,
     #[schemars(
-        description = "Pass this cursor to freecad_list_objects for the next page, or null at the end."
+        description = "Pass this cursor to list_objects for the next page, or null at the end."
     )]
     next_cursor: Option<String>,
 }

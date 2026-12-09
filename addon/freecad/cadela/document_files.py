@@ -7,7 +7,8 @@ from typing import TypedDict
 import FreeCAD as App
 import FreeCADGui as Gui
 
-from .protocol import CommandError
+from .native import require_document
+from .protocol import CommandError, documents
 
 
 class DocumentInfo(TypedDict):
@@ -58,7 +59,7 @@ def save(document: App.Document) -> DocumentInfo:
     if not document.FileName:
         raise CommandError(
             "document_has_no_path",
-            "Use freecad_save_document_as for an unsaved document.",
+            "Use save_document_as for an unsaved document.",
         )
     _ensure_saveable(document)
     path = _path(document.FileName)
@@ -149,3 +150,27 @@ def _finish_save(document: App.Document) -> DocumentInfo:
     if gui_document is not None:
         gui_document.Modified = False
     return info(document)
+
+
+class DocumentList(TypedDict):
+    documents: list[DocumentInfo]
+
+
+def list_documents() -> DocumentList:
+    return {"documents": [info(doc) for doc in App.listDocuments().values()]}
+
+
+def create_document(request: documents.CreateDocument) -> DocumentInfo:
+    return info(App.newDocument(request.label))
+
+
+def open_request(request: documents.OpenDocument) -> DocumentInfo:
+    return open_document(request.path)
+
+
+def save_request(request: documents.SaveDocument) -> DocumentInfo:
+    return save(require_document(request.document_id))
+
+
+def save_as_request(request: documents.SaveDocumentAs) -> DocumentInfo:
+    return save_as(require_document(request.document_id), request.path)

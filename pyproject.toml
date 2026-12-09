@@ -21,7 +21,7 @@ extend-select = ["I"]
 known-third-party = ["FreeCAD", "FreeCADGui", "Part", "PySide2", "PySide6", "Sketcher"]
 
 [tool.ty.src]
-include = ["addon", "tests/python"]
+include = ["addon", "tests"]
 
 [tool.ty.environment]
 root = [".", "addon"]

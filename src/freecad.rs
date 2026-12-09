@@ -35,7 +35,7 @@ impl Options {
         let addon = Addon::new(&profile);
         let connection = connection(&addon)
             .await?
-            .context("No Cadela bridge is reachable. Call freecad_open to start FreeCAD.")?;
+            .context("No Cadela bridge is reachable. Call open_session to start FreeCAD.")?;
         connection.model(command).await
     }
 
@@ -101,7 +101,7 @@ impl Options {
                 }
                 ensure!(
                     addon.state()? != State::Disabled,
-                    "Cadela was uninstalled. Run cadela install or call freecad_install to enable it again."
+                    "Cadela was uninstalled. Run cadela install or call install_addon to enable it again."
                 );
                 let executable = executable
                     .context("FreeCAD was not found. Set CADELA_FREECAD or use --freecad.")?;
@@ -128,7 +128,7 @@ impl Options {
             }
             Action::Connect => {
                 let connection = connection(&addon).await?
-                    .context("No Cadela bridge is reachable. Run cadela open or call freecad_open to start FreeCAD.")?;
+                    .context("No Cadela bridge is reachable. Run cadela open or call open_session to start FreeCAD.")?;
                 Ok(json!({ "connected": true, "session": connection.session }))
             }
             Action::Close => {

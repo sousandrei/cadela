@@ -52,7 +52,7 @@ pub(crate) struct CreateDocument {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateBox {
     #[schemars(
-        description = "Internal document ID returned by freecad_list_documents or freecad_create_document.",
+        description = "Internal document ID returned by list_documents or create_document.",
         length(min = 1)
     )]
     document_id: String,
@@ -90,7 +90,7 @@ pub(crate) struct InspectObject {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListObjects {
     #[schemars(
-        description = "Internal document ID returned by freecad_list_documents.",
+        description = "Internal document ID returned by list_documents.",
         length(min = 1)
     )]
     document_id: String,
@@ -112,17 +112,17 @@ pub(crate) struct ListObjects {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SetProperty {
     #[schemars(
-        description = "Internal document ID returned by freecad_list_documents.",
+        description = "Internal document ID returned by list_documents.",
         length(min = 1)
     )]
     document_id: String,
     #[schemars(
-        description = "Internal object ID returned by freecad_list_objects.",
+        description = "Internal object ID returned by list_objects.",
         length(min = 1)
     )]
     object_id: String,
     #[schemars(
-        description = "Exact property name returned by freecad_inspect_object.",
+        description = "Exact property name returned by inspect_object.",
         length(min = 1)
     )]
     property_name: String,
@@ -153,7 +153,7 @@ pub(crate) struct OpenDocument {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SaveDocument {
     #[schemars(
-        description = "Internal document ID returned by freecad_list_documents.",
+        description = "Internal document ID returned by list_documents.",
         length(min = 1)
     )]
     document_id: String,
@@ -163,7 +163,7 @@ pub(crate) struct SaveDocument {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SaveDocumentAs {
     #[schemars(
-        description = "Internal document ID returned by freecad_list_documents.",
+        description = "Internal document ID returned by list_documents.",
         length(min = 1)
     )]
     document_id: String,
@@ -178,7 +178,7 @@ pub(crate) struct SaveDocumentAs {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CaptureView {
     #[schemars(
-        description = "Internal document ID returned by freecad_list_documents.",
+        description = "Internal document ID returned by list_documents.",
         length(min = 1)
     )]
     document_id: String,
@@ -202,7 +202,7 @@ pub(crate) struct MeasureObject {
     #[schemars(description = "Internal document ID.", length(min = 1))]
     document_id: String,
     #[schemars(
-        description = "Internal object ID returned by freecad_list_objects.",
+        description = "Internal object ID returned by list_objects.",
         length(min = 1)
     )]
     object_id: String,
@@ -223,7 +223,7 @@ pub(crate) struct GetSelection {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateBody {
     #[schemars(
-        description = "Internal document ID returned by freecad_list_documents.",
+        description = "Internal document ID returned by list_documents.",
         length(min = 1)
     )]
     document_id: String,

@@ -1,0 +1,89 @@
+import json
+from collections.abc import Callable
+from enum import Enum
+
+from . import documents as documents
+from . import measurement as measurement
+from . import objects as objects
+from . import part_design as part_design
+from . import sketcher as sketcher
+from . import viewport as viewport
+from .arguments import CommandError as CommandError
+from .objects import MAX_PROPERTY_NAMES as MAX_PROPERTY_NAMES
+from .objects import Scalar as Scalar
+
+PROTOCOL = 1
+MAX_REQUEST_BYTES = 4096
+
+
+class Command(Enum):
+    PING = "ping"
+    CLOSE = "close"
+    LIST_DOCUMENTS = "list_documents"
+
+
+Request = (
+    Command
+    | documents.CreateDocument
+    | documents.OpenDocument
+    | documents.SaveDocument
+    | documents.SaveDocumentAs
+    | objects.CreateBox
+    | objects.InspectObject
+    | objects.ListObjects
+    | objects.SetProperty
+    | viewport.CaptureView
+    | viewport.GetSelection
+    | measurement.MeasureObject
+    | sketcher.CreateRectangleSketch
+    | sketcher.CreateCircleSketch
+    | part_design.CreateBody
+    | part_design.CreatePad
+    | part_design.PocketThroughAll
+)
+
+
+_PARSERS: dict[str, Callable[[object], Request]] = {
+    "create_document": documents.parse_create_document,
+    "open_document": documents.parse_open_document,
+    "save_document": documents.parse_save_document,
+    "save_document_as": documents.parse_save_document_as,
+    "create_box": objects.parse_create_box,
+    "inspect_object": objects.parse_inspect_object,
+    "list_objects": objects.parse_list_objects,
+    "set_property": objects.parse_set_property,
+    "capture_view": viewport.parse_capture_view,
+    "get_selection": viewport.parse_get_selection,
+    "measure_object": measurement.parse_measure_object,
+    "create_rectangle_sketch": sketcher.parse_create_rectangle_sketch,
+    "create_circle_sketch": sketcher.parse_create_circle_sketch,
+    "create_body": part_design.parse_create_body,
+    "create_pad": part_design.parse_create_pad,
+    "pocket_through_all": part_design.parse_pocket_through_all,
+}
+
+
+def decode_request(line: bytes) -> Request:
+    try:
+        payload: object = json.loads(line)
+    except (ValueError, RecursionError) as error:
+        raise CommandError("invalid_request", "Expected a JSON request.") from error
+    if not isinstance(payload, dict):
+        raise CommandError("invalid_request", "Expected a JSON object.")
+
+    version = payload.get("protocol")
+    if type(version) is not int or version != PROTOCOL:
+        raise CommandError("invalid_request", f"Expected protocol version {PROTOCOL}.")
+
+    command = payload.get("command")
+    if command in ("ping", "close", "list_documents"):
+        if "params" in payload:
+            raise CommandError("invalid_arguments", f"{command} takes no parameters.")
+        return Command(command)
+
+    parser = _PARSERS.get(command) if isinstance(command, str) else None
+    if parser is None:
+        raise CommandError(
+            "unknown_command", "The FreeCAD bridge does not support this command."
+        )
+    return parser(payload.get("params"))

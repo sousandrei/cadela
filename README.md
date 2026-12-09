@@ -1,11 +1,11 @@
 # Cadela
 
-Cadela connects MCP clients to the FreeCAD desktop app through a bundled add-on.
+Cadela lets you create and edit FreeCAD models from an MCP client.
 
 ## Quick setup
 
-Build from source with `cargo build --release`, then configure your MCP client to launch the resulting `target/release/cadela` binary (`cadela.exe` on Windows) over stdio.
+1. Install FreeCAD and Rust.
+2. Build Cadela with `cargo build --release`.
+3. Add `target/release/cadela` (`cadela.exe` on Windows) to your MCP client as a stdio server.
 
-Use `cadela open` or the `freecad_open` MCP tool to open FreeCAD and connect. Cadela installs its add-on on first use. If FreeCAD was already open before installation, restart it once to load the bridge.
-
-Use `cadela status` to check the connection, `cadela close` to request a normal quit, and `cadela uninstall` to remove the add-on. If automatic discovery misses your installation, set `CADELA_FREECAD` to the GUI executable and `CADELA_FREECAD_PROFILE` to the path reported by `App.getUserAppDataDir()`.
+Ask your agent to open FreeCAD and create a 30 × 20 × 5 mm box. From a terminal, use `cadela open` to start FreeCAD or `cadela status` to check the connection.

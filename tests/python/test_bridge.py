@@ -6,17 +6,17 @@ from tempfile import TemporaryDirectory
 from types import ModuleType
 from unittest.mock import Mock, patch
 
-from addon.freecad.cadela.protocol import (
-    CommandError,
+from addon.freecad.cadela.protocol import CommandError, decode_request
+from addon.freecad.cadela.protocol.objects import (
     CreateBox,
-    CreateCircleSketch,
-    CreatePad,
-    CreateRectangleSketch,
     InspectObject,
     ListObjects,
-    PocketThroughAll,
     SetProperty,
-    decode_request,
+)
+from addon.freecad.cadela.protocol.part_design import CreatePad, PocketThroughAll
+from addon.freecad.cadela.protocol.sketcher import (
+    CreateCircleSketch,
+    CreateRectangleSketch,
 )
 
 
@@ -198,7 +198,7 @@ class BridgeTests(unittest.TestCase):
             ),
         )
         shape.isNull.return_value = False
-        measurement = self.bridge_module.model.view.measure(
+        measurement = self.bridge_module.model.measurement.measure(
             Mock(Name="Doc"), Mock(Name="Face", Shape=shape)
         )
         self.assertEqual(measurement["bounds_mm"]["size"], {"x": 4, "y": 4, "z": 0})
@@ -302,11 +302,13 @@ class BridgeTests(unittest.TestCase):
             return_value={"Doc": document, "Other": Mock(Name="Other")},
         ):
             model = self.bridge_module.model
-            first = model._list_objects(ListObjects("Doc", limit=1))
+            first = model.objects.list_objects(ListObjects("Doc", limit=1))
             self.assertEqual(first["objects"][0]["object_id"], "A")
             cursor = first["next_cursor"]
             document.Objects = [objects[0], objects[2]]
-            second = model._list_objects(ListObjects("Doc", limit=2, cursor=cursor))
+            second = model.objects.list_objects(
+                ListObjects("Doc", limit=2, cursor=cursor)
+            )
             self.assertEqual(
                 [obj["object_id"] for obj in second["objects"]], ["B", "Z"]
             )
@@ -314,7 +316,7 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaisesRegex(
                 CommandError, "cursor returned for this document"
             ):
-                model._list_objects(ListObjects("Other", limit=2, cursor=cursor))
+                model.objects.list_objects(ListObjects("Other", limit=2, cursor=cursor))
 
     def test_property_preview_limits_count_and_long_strings(self) -> None:
         names = [f"Text{index}" for index in range(25)]
@@ -324,7 +326,7 @@ class BridgeTests(unittest.TestCase):
         obj.getPropertyStatus.return_value = []
         for name in names:
             setattr(obj, name, "x" * 800)
-        properties = self.bridge_module.model.properties
+        properties = self.bridge_module.model.objects.properties
         preview, truncated = properties.inspect(obj, None)
         self.assertTrue(truncated)
         self.assertEqual(len(preview), 24)
