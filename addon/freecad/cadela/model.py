@@ -9,6 +9,7 @@ from . import (
     advanced_design,
     assembly,
     assembly_workflows,
+    body,
     cam,
     cam_library,
     cam_stock,
@@ -33,6 +34,7 @@ from .protocol import Command, Request, documents, viewport
 from .protocol import advanced_design as advanced_requests
 from .protocol import assembly as assembly_requests
 from .protocol import assembly_workflows as workflow_requests
+from .protocol import body as body_requests
 from .protocol import cam as cam_requests
 from .protocol import components as component_requests
 from .protocol import fem as fem_requests
@@ -293,6 +295,8 @@ def execute(request: Request) -> Result | None:
         return part.execute(request)
     if isinstance(request, mechanical_requests.Request):
         return mechanical.execute(request)
+    if isinstance(request, body_requests.Request):
+        return body.execute(request)
     if request is Command.INSPECT_CAPABILITIES:
         return _capabilities()
     if request is Command.LIST_DOCUMENTS:

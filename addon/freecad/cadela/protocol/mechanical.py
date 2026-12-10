@@ -39,6 +39,7 @@ class Extent:
     kind: str
     length_mm: float | None = None
     support: Support | None = None
+    reverse_length_mm: float | None = None
 
 
 @dataclass(frozen=True)
@@ -90,10 +91,31 @@ def _recess(value: object) -> Recess:
 
 
 def _extent(value: object) -> Extent:
-    kind = tagged_kind(value, ("length", "symmetric", "up_to_face"))
+    kind = tagged_kind(
+        value,
+        (
+            "length",
+            "symmetric",
+            "up_to_face",
+            "up_to_first",
+            "up_to_last",
+            "through_all",
+            "two_sided",
+        ),
+    )
     if kind == "up_to_face":
         args = parameters(value, "kind", "support")
         return Extent(kind, support=_support(args["support"]))
+    if kind in ("up_to_first", "up_to_last", "through_all"):
+        parameters(value, "kind")
+        return Extent(kind)
+    if kind == "two_sided":
+        args = parameters(value, "kind", "length_mm", "reverse_length_mm")
+        return Extent(
+            kind,
+            length_mm=dimension(args["length_mm"], "length_mm"),
+            reverse_length_mm=dimension(args["reverse_length_mm"], "reverse_length_mm"),
+        )
     args = parameters(value, "kind", "length_mm")
     return Extent(kind, length_mm=dimension(args["length_mm"], "length_mm"))
 

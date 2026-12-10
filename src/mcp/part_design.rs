@@ -11,8 +11,10 @@ use crate::rpc::{
     Command, CreateBody, CreatePad, PocketThroughAll,
     advanced_design::{DraftFaces, LoftProfiles, MultiTransform, ShellThickness, SweepProfile},
     part_design::{
-        BodyAxis, ChamferEdges, FilletEdges, HelicalProfile, InspectBody, LinearPattern,
-        PocketSketch, PolarPattern, RotateProfile,
+        BodyAxis, BodyBoolean, ChamferEdges, CloneBody, CreateBodyDatum, CreateBodyPattern,
+        CreateBodyPrimitive, DefeatureBody, FilletEdges, HelicalProfile, InspectBody,
+        LinearPattern, MoveBodyFeature, PocketSketch, PolarPattern, ReorderBodyFeature,
+        RotateProfile, SetBodyFeatureOption, SetBodyTip, SetFeatureSuppressed,
     },
 };
 
@@ -118,6 +120,143 @@ struct SolidFeature {
 #[tool_router(router = part_design_tools, vis = "pub(super)")]
 impl CadelaServer {
     #[tool(
+        description = "Set which solid feature a Part Design Body exposes as its tip. Returns the Body and its updated feature history.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn set_body_tip(
+        &self,
+        Parameters(args): Parameters<SetBodyTip>,
+    ) -> Result<Json<BodyState>, CallToolResult> {
+        tool_result(self.options.model(Command::SetBodyTip(args)).await)
+    }
+
+    #[tool(
+        description = "Suppress or restore a Part Design feature and recompute its dependents. Returns the updated Body.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn set_feature_suppressed(
+        &self,
+        Parameters(args): Parameters<SetFeatureSuppressed>,
+    ) -> Result<Json<BodyState>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::SetFeatureSuppressed(args))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Move a feature after another member of the same Body, or to the start when after_id is omitted. Returns the updated Body.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn reorder_body_feature(
+        &self,
+        Parameters(args): Parameters<ReorderBodyFeature>,
+    ) -> Result<Json<BodyState>, CallToolResult> {
+        tool_result(self.options.model(Command::ReorderBodyFeature(args)).await)
+    }
+
+    #[tool(
+        description = "Create a native datum point or coordinate system in a Body, with a Body-local position in millimeters and optional yaw, pitch and roll in degrees.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn create_body_datum(
+        &self,
+        Parameters(args): Parameters<CreateBodyDatum>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::CreateBodyDatum(args)).await)
+    }
+
+    #[tool(
+        description = "Move a transferable sketch, datum, or solid feature to another Body in the same document. Returns its identity in the destination Body.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn move_body_feature(
+        &self,
+        Parameters(args): Parameters<MoveBodyFeature>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::MoveBodyFeature(args)).await)
+    }
+
+    #[tool(
+        description = "Create a Part Design Body whose native base feature parametrically clones an existing solid or Body.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn clone_body(
+        &self,
+        Parameters(args): Parameters<CloneBody>,
+    ) -> Result<Json<BodyState>, CallToolResult> {
+        tool_result(self.options.model(Command::CloneBody(args)).await)
+    }
+
+    #[tool(
+        description = "Fuse, cut, or intersect a Part Design Body with other Bodies using a native history feature.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn boolean_body(
+        &self,
+        Parameters(args): Parameters<BodyBoolean>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::BodyBoolean(args)).await)
+    }
+
+    #[tool(
+        description = "Add, subtract, or intersect a native Part Design primitive in a Body. Placement is relative to the Body.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn create_body_primitive(
+        &self,
+        Parameters(args): Parameters<CreateBodyPrimitive>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::CreateBodyPrimitive(args)).await)
+    }
+
+    #[tool(
+        description = "Remove selected faces from the current Body tip with native parametric Defeaturing and heal the surrounding faces.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn defeature_body(
+        &self,
+        Parameters(args): Parameters<DefeatureBody>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::DefeatureBody(args)).await)
+    }
+
+    #[tool(
+        description = "Set a native feature's start plane or offset, switch a subtractive feature to Common, or toggle cosmetic threads on a threaded Hole.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn set_body_feature_option(
+        &self,
+        Parameters(args): Parameters<SetBodyFeatureOption>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::SetBodyFeatureOption(args))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Repeat a Part Design feature on selected points, along a path, or in a circular arrangement. Returns the native pattern feature.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn create_body_pattern(
+        &self,
+        Parameters(args): Parameters<CreateBodyPattern>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::CreateBodyPattern(args)).await)
+    }
+
+    #[tool(
         description = "Create a native additive or subtractive loft through ordered closed sketches in a Part Design Body. Pass feature_id to update or repair an existing loft in one Undo step.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
@@ -162,7 +301,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Repeat the Body's tip feature using an ordered combination of linear and polar patterns on Body axes. Each occurrence count includes its source instance.",
+        description = "Repeat the Body's tip feature with ordered linear, polar, mirror, or scale transformations. Each occurrence count includes its source instance.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn multi_transform(

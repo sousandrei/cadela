@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import FreeCAD as App
 
+from .mechanical import _origin_plane
 from .native import (
     ObjectIdentity,
     object_identity,
@@ -323,17 +324,25 @@ def multi_transform(request: requests.MultiTransform) -> FeatureState:
         feature.Originals = [source]
         transformations = []
         for step in request.steps:
-            axis = _origin_axis(body, step.axis)
             if isinstance(step, requests.LinearStep):
                 transform = body.newObject("PartDesign::LinearPattern", "LinearPattern")
-                transform.Direction = (axis, [""])
+                transform.Direction = (_origin_axis(body, step.axis), [""])
                 transform.Length = step.spacing_mm * (step.occurrences - 1)
-            else:
+                transform.Occurrences = step.occurrences
+                transform.Reversed = step.reversed
+            elif isinstance(step, requests.PolarStep):
                 transform = body.newObject("PartDesign::PolarPattern", "PolarPattern")
-                transform.Axis = (axis, [""])
+                transform.Axis = (_origin_axis(body, step.axis), [""])
                 transform.Angle = step.angle_deg
-            transform.Occurrences = step.occurrences
-            transform.Reversed = step.reversed
+                transform.Occurrences = step.occurrences
+                transform.Reversed = step.reversed
+            elif isinstance(step, requests.MirrorStep):
+                transform = body.newObject("PartDesign::Mirrored", "Mirrored")
+                transform.MirrorPlane = (_origin_plane(body, step.plane), [""])
+            else:
+                transform = body.newObject("PartDesign::Scaled", "Scaled")
+                transform.Factor = step.factor
+                transform.Occurrences = step.occurrences
             transformations.append(transform)
         feature.Transformations = transformations
         body.Tip = feature

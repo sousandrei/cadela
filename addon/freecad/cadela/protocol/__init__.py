@@ -6,6 +6,7 @@ from functools import partial
 from . import advanced_design as advanced_design
 from . import assembly as assembly
 from . import assembly_workflows as assembly_workflows
+from . import body as body
 from . import cam as cam
 from . import components as components
 from . import documents as documents
@@ -47,6 +48,7 @@ Request = (
     | cam.Request
     | techdraw.Request
     | mechanical.Request
+    | body.Request
     | part.Request
     | documents.CreateDocument
     | documents.OpenDocument
@@ -110,6 +112,7 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     **techdraw.PARSERS,
     **part.PARSERS,
     **mechanical.PARSERS,
+    **body.PARSERS,
     "create_document": documents.parse_create_document,
     "open_document": documents.parse_open_document,
     "save_document": documents.parse_save_document,

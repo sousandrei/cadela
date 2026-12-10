@@ -168,6 +168,17 @@ pub(crate) enum Command {
     RemoveSketchConstraints(sketcher::SketchRemoval),
     PocketThroughAll(PocketThroughAll),
     InspectBody(part_design::InspectBody),
+    SetBodyTip(part_design::SetBodyTip),
+    SetFeatureSuppressed(part_design::SetFeatureSuppressed),
+    ReorderBodyFeature(part_design::ReorderBodyFeature),
+    CreateBodyDatum(part_design::CreateBodyDatum),
+    MoveBodyFeature(part_design::MoveBodyFeature),
+    CloneBody(part_design::CloneBody),
+    BodyBoolean(part_design::BodyBoolean),
+    CreateBodyPrimitive(part_design::CreateBodyPrimitive),
+    DefeatureBody(part_design::DefeatureBody),
+    SetBodyFeatureOption(part_design::SetBodyFeatureOption),
+    CreateBodyPattern(part_design::CreateBodyPattern),
     PocketSketch(part_design::PocketSketch),
     LinearPattern(part_design::LinearPattern),
     RevolveSketch(part_design::RotateProfile),
@@ -716,6 +727,8 @@ pub(crate) struct Session {
     #[serde(default)]
     advanced_part_design: bool,
     #[serde(default)]
+    part_design_revision: bool,
+    #[serde(default)]
     model_refinement: bool,
     #[serde(default)]
     linked_components: bool,
@@ -784,6 +797,13 @@ impl Connection {
     }
 
     pub(crate) async fn model(&self, command: Command) -> Result<Value> {
+        match &command {
+            Command::CreateBodyPrimitive(args) => args.validate()?,
+            Command::DefeatureBody(args) => args.validate()?,
+            Command::CreateBodyPattern(args) => args.validate()?,
+            Command::ReorderBodyFeature(args) => args.validate()?,
+            _ => {}
+        }
         ensure!(
             self.session.modeling,
             "The running Cadela add-on does not support modeling. Install the current add-on and restart FreeCAD."
@@ -991,6 +1011,28 @@ impl Connection {
             ensure!(
                 self.session.sketch_refinement,
                 "The running Cadela add-on does not support face discovery and sketch refinement. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(&command, Command::SetProfileExtent(args) if args.requires_part_design_revision())
+            || matches!(&command, Command::MultiTransform(args) if args.requires_part_design_revision())
+            || matches!(
+                command,
+                Command::SetBodyTip(_)
+                    | Command::SetFeatureSuppressed(_)
+                    | Command::ReorderBodyFeature(_)
+                    | Command::CreateBodyDatum(_)
+                    | Command::MoveBodyFeature(_)
+                    | Command::CloneBody(_)
+                    | Command::BodyBoolean(_)
+                    | Command::CreateBodyPrimitive(_)
+                    | Command::DefeatureBody(_)
+                    | Command::SetBodyFeatureOption(_)
+                    | Command::CreateBodyPattern(_)
+            )
+        {
+            ensure!(
+                self.session.part_design_revision,
+                "Install the current Cadela add-on and restart FreeCAD to use Part Design revision tools."
             );
         }
         if matches!(
@@ -1202,6 +1244,17 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::PolarPattern(_)
         | Command::CreateDatumPlane(_)
         | Command::CreateDatumAxis(_)
+        | Command::SetBodyTip(_)
+        | Command::SetFeatureSuppressed(_)
+        | Command::ReorderBodyFeature(_)
+        | Command::CreateBodyDatum(_)
+        | Command::MoveBodyFeature(_)
+        | Command::CloneBody(_)
+        | Command::BodyBoolean(_)
+        | Command::CreateBodyPrimitive(_)
+        | Command::DefeatureBody(_)
+        | Command::SetBodyFeatureOption(_)
+        | Command::CreateBodyPattern(_)
         | Command::AttachSketch(_)
         | Command::CreateShapeBinder(_)
         | Command::CreateHole(_)

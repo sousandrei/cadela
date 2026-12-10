@@ -74,9 +74,26 @@ class PolarStep:
 
 
 @dataclass(frozen=True)
+class MirrorStep:
+    kind: Literal["mirror"]
+    plane: Literal["xy", "xz", "yz"]
+    occurrences = 2
+
+
+@dataclass(frozen=True)
+class ScaleStep:
+    kind: Literal["scale"]
+    factor: float
+    occurrences: int
+
+
+PatternStep = LinearStep | PolarStep | MirrorStep | ScaleStep
+
+
+@dataclass(frozen=True)
 class MultiTransform(BodyTarget):
     feature_id: str
-    steps: tuple[LinearStep | PolarStep, ...]
+    steps: tuple[PatternStep, ...]
 
 
 def _references(value: object, min_count: int, max_count: int) -> tuple[str, ...]:
@@ -110,20 +127,24 @@ def _angle(value: object, maximum: float) -> float:
     return angle
 
 
-_linear = request_parser(
-    LinearStep, spacing_mm=lambda value: dimension(value, "spacing_mm")
-)
-_polar = request_parser(PolarStep, angle_deg=lambda value: _angle(value, 360))
+_STEP_PARSERS = {
+    "linear": request_parser(
+        LinearStep, spacing_mm=lambda value: dimension(value, "spacing_mm")
+    ),
+    "polar": request_parser(PolarStep, angle_deg=lambda value: _angle(value, 360)),
+    "mirror": request_parser(MirrorStep),
+    "scale": request_parser(ScaleStep, factor=lambda value: dimension(value, "factor")),
+}
 
 
-def _steps(value: object) -> tuple[LinearStep | PolarStep, ...]:
+def _steps(value: object) -> tuple[PatternStep, ...]:
     if not isinstance(value, list) or not 2 <= len(value) <= 4:
         raise CommandError("invalid_arguments", "Supply 2 to 4 pattern steps.")
-    steps: list[LinearStep | PolarStep] = []
+    steps: list[PatternStep] = []
     total = 1
     for raw in value:
-        kind = tagged_kind(raw, ("linear", "polar"))
-        step = _linear(raw) if kind == "linear" else _polar(raw)
+        kind = tagged_kind(raw, tuple(_STEP_PARSERS))
+        step = _STEP_PARSERS[kind](raw)
         if not 2 <= step.occurrences <= 100:
             raise CommandError(
                 "invalid_arguments", "Each pattern needs 2 to 100 occurrences."

@@ -43,7 +43,7 @@ enum SketchPoint {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Support {
+pub(crate) struct Support {
     #[schemars(length(min = 1))]
     object_id: String,
     #[schemars(pattern("^(Face|Edge|Vertex)[1-9][0-9]{0,8}$"))]
@@ -90,6 +90,17 @@ enum Extent {
     },
     UpToFace {
         support: Support,
+    },
+    UpToFirst,
+    UpToLast,
+    ThroughAll,
+    TwoSided {
+        #[serde(deserialize_with = "validation::positive")]
+        #[schemars(transform = positive_dimension)]
+        length_mm: f64,
+        #[serde(deserialize_with = "validation::positive")]
+        #[schemars(transform = positive_dimension)]
+        reverse_length_mm: f64,
     },
 }
 
@@ -194,6 +205,15 @@ pub(crate) struct SetProfileExtent {
     #[schemars(length(min = 1))]
     object_id: String,
     extent: Extent,
+}
+
+impl SetProfileExtent {
+    pub(crate) fn requires_part_design_revision(&self) -> bool {
+        matches!(
+            self.extent,
+            Extent::UpToFirst | Extent::UpToLast | Extent::ThroughAll | Extent::TwoSided { .. }
+        )
+    }
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

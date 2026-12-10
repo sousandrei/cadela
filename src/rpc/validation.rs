@@ -2,8 +2,33 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Deserializer, de::Error};
 
+pub(super) fn nonblank<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let id = String::deserialize(input)?;
+    if valid_id(&id) {
+        Ok(id)
+    } else {
+        Err(serde::de::Error::custom(
+            "expected a nonempty object or document ID",
+        ))
+    }
+}
+
 pub(super) fn valid_id(id: &str) -> bool {
     !id.trim().is_empty() && !id.contains('\0')
+}
+
+pub(super) fn optional_label<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<String>, D::Error> {
+    let label = Option::<String>::deserialize(input)?;
+    if let Some(label) = label {
+        let label = label.trim();
+        if !valid_id(label) || label.chars().count() > 128 {
+            return Err(D::Error::custom("use a label of 1 to 128 characters"));
+        }
+        return Ok(Some(label.to_owned()));
+    }
+    Ok(None)
 }
 
 pub(super) fn absolute_file(path: &str, extensions: &[&str]) -> bool {

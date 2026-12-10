@@ -236,21 +236,42 @@ def set_profile_extent(
     if feature.TypeId not in ("PartDesign::Pad", "PartDesign::Pocket"):
         raise CommandError("invalid_feature", "Select an existing Pad or Pocket.")
     extent = request.extent
-    symmetric = extent.kind == "symmetric"
-    if "SideType" in feature.PropertiesList:
-        feature.SideType = "Symmetric" if symmetric else "One side"
+    if extent.kind == "two_sided":
+        if "SideType" not in feature.PropertiesList:
+            raise CommandError(
+                "unsupported_extent",
+                "This FreeCAD build does not expose two-sided extents.",
+            )
+        feature.SideType = "Two sides"
+        feature.Type2 = "Length"
+        feature.Length2 = extent.reverse_length_mm
+    elif "SideType" in feature.PropertiesList:
+        feature.SideType = "Symmetric" if extent.kind == "symmetric" else "One side"
     else:
-        feature.Midplane = symmetric
+        feature.Midplane = extent.kind == "symmetric"
     if extent.support is not None:
         body = _body_for(feature)
         source, name = _plane_support(document, body, extent.support)
         _earlier(body, feature, source)
         feature.Type = "UpToFace"
         feature.UpToFace = (source, [name])
-    else:
+    elif extent.length_mm is not None:
         feature.Type = "Length"
         feature.UpToFace = None
         feature.Length = extent.length_mm
+    else:
+        native_extent = {
+            "up_to_first": "UpToFirst",
+            "up_to_last": "UpToLast",
+            "through_all": "ThroughAll",
+        }[extent.kind]
+        if native_extent not in feature.getEnumerationsOfProperty("Type"):
+            raise CommandError(
+                "unsupported_extent",
+                f"{feature.TypeId} does not support {extent.kind}.",
+            )
+        feature.Type = native_extent
+        feature.UpToFace = None
     _update(document, feature)
     if feature.Shape.isNull() or len(feature.Shape.Solids) != 1:
         raise CommandError(

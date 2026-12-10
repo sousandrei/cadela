@@ -224,15 +224,20 @@ class Fillet(ObjectIdentity):
 def inspect_body(request: requests.InspectBody) -> BodyState:
     document = require_document(request.document_id)
     body = require_body(document, request.body_id)
+    return body_state(document, body, request.offset, request.limit)
+
+
+def body_state(
+    document: App.Document, body: App.DocumentObject, offset: int = 0, limit: int = 50
+) -> BodyState:
     members = body.Group
-    end = request.offset + request.limit
+    end = offset + limit
     return {
         **object_identity(document, body),
         "tip_id": body.Tip.Name if body.Tip is not None else None,
         "feature_count": len(members),
         "features": [
-            object_identity(document, member)
-            for member in members[request.offset : end]
+            object_identity(document, member) for member in members[offset:end]
         ],
         "next_offset": end if end < len(members) else None,
     }
@@ -295,8 +300,8 @@ def _finish_feature(
                 "feature_failed", "FreeCAD did not set the new feature as the Body tip."
             )
     if base is not None:
-        base.ViewObject.Visibility = False
-    feature.ViewObject.Visibility = True
+        base.Visibility = False
+    feature.Visibility = True
 
 
 def _origin_axis(body: App.DocumentObject, direction: str) -> App.DocumentObject:

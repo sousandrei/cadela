@@ -137,6 +137,24 @@ enum PatternStep {
         #[serde(default)]
         reversed: bool,
     },
+    Mirror {
+        plane: OriginPlane,
+    },
+    Scale {
+        #[serde(deserialize_with = "validation::positive")]
+        #[schemars(transform = positive_dimension)]
+        factor: f64,
+        #[schemars(range(min = 2, max = 100))]
+        occurrences: u32,
+    },
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum OriginPlane {
+    Xy,
+    Xz,
+    Yz,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -150,6 +168,14 @@ pub(crate) struct MultiTransform {
     feature_id: String,
     #[schemars(length(min = 2, max = 4))]
     steps: Vec<PatternStep>,
+}
+
+impl MultiTransform {
+    pub(crate) fn requires_part_design_revision(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step, PatternStep::Mirror { .. } | PatternStep::Scale { .. }))
+    }
 }
 
 fn distinct_ids<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<()> {
@@ -170,7 +196,7 @@ fn face_name(name: &str) -> bool {
     })
 }
 
-fn validate_faces(faces: &[String]) -> Result<()> {
+pub(super) fn validate_faces(faces: &[String]) -> Result<()> {
     ensure!(
         (1..=16).contains(&faces.len()) && faces.iter().all(|face| face_name(face)),
         "supply 1 to 16 numbered face names"
@@ -244,7 +270,9 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                         );
                         *occurrences
                     }
-                    PatternStep::Polar { occurrences, .. } => *occurrences,
+                    PatternStep::Polar { occurrences, .. }
+                    | PatternStep::Scale { occurrences, .. } => *occurrences,
+                    PatternStep::Mirror { .. } => 2,
                 };
                 ensure!(
                     (2..=100).contains(&count),
