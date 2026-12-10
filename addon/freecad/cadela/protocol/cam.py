@@ -85,7 +85,7 @@ class SimulateCamStock(JobTarget):
 
 @dataclass(frozen=True)
 class AddCamTool(JobTarget):
-    kind: Literal["end_mill", "drill"]
+    kind: Literal["end_mill", "drill", "tap", "thread_mill", "v_bit", "chamfer"]
     tool_number: int
     diameter_mm: float
     cut_length_mm: float
@@ -113,11 +113,20 @@ class ExportCamToolBit(JobTarget):
 
 
 @dataclass(frozen=True)
+class ThreadSettings:
+    major_diameter_mm: float
+    pitch_mm: float
+    passes: int
+
+
+@dataclass(frozen=True)
 class SetCamOperation(JobTarget):
     tool_id: str
     kind: Literal[
         "face",
         "drill",
+        "tapping",
+        "thread_mill",
         "helical_bore",
         "pocket",
         "pocket_shape",
@@ -130,6 +139,10 @@ class SetCamOperation(JobTarget):
     final_z_mm: float
     step_down_mm: float | None = None
     peck_depth_mm: float | None = None
+    chip_break: bool = False
+    feed_retract: bool = False
+    dwell_s: float | None = None
+    thread: ThreadSettings | None = None
     helix_pitch_mm: float | None = None
     operation_id: str | None = None
     object_id: str | None = None
@@ -230,6 +243,7 @@ PARSERS = {
         start_xy_mm=_start_xy,
         edges=_edges,
         slot_points_mm=_slot_points,
+        thread=request_parser(ThreadSettings),
     ),
     "order_cam_operations": request_parser(OrderCamOperations, operation_ids=_names),
     "inspect_cam_path": request_parser(InspectCamPath),

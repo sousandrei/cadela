@@ -137,6 +137,11 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
     for op in cam._active_operations(job):
         cam._audit(op)
         base, _ = cam_dressup.chain(op)
+        if base.ToolController.CadelaToolKind not in ("end_mill", "drill"):
+            raise CommandError(
+                "unsupported_cam_simulation",
+                f"Cylindrical stock simulation does not support the tool geometry for {base.Name}.",
+            )
         radius = cam._value(base.ToolController.Tool.Diameter) / 2
         cuts = []
         for start, end in _segments(op, args.chord_error_mm):

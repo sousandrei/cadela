@@ -23,11 +23,15 @@ from .native import (
 from .protocol import CommandError, cam
 
 Vector = tuple[float, float, float]
-DRILL_CYCLES = {"G81", "G83"}
+TAP_CYCLES = {"G74", "G84"}
+PECK_CYCLES = {"G73", "G83"}
+DRILL_CYCLES = {"G81", "G82", "G85"} | PECK_CYCLES | TAP_CYCLES
 MOTION_CODES = {"G0", "G1", "G2", "G3"} | DRILL_CYCLES
 FACTORIES = {
     "face": "MillFacing",
     "drill": "Drilling",
+    "tapping": "Drilling",
+    "thread_mill": "ThreadMilling",
     "helical_bore": "Helix",
     "pocket": "Pocket",
     "pocket_shape": "PocketShape",
@@ -35,6 +39,15 @@ FACTORIES = {
     "adaptive": "Adaptive",
     "slot": "Slot",
 }
+TOOL_SHAPES = {
+    "end_mill": ("endmill", "endmill"),
+    "drill": ("drill", "drill"),
+    "tap": ("tap", "tap"),
+    "thread_mill": ("thread-mill", "threadmill"),
+    "v_bit": ("v-bit", "vbit"),
+    "chamfer": ("chamfer", "chamfer"),
+}
+OPERATION_TOOLS = {"drill": "drill", "tapping": "tap", "thread_mill": "thread_mill"}
 FACING_PATTERNS = {
     "zigzag": "ZigZag",
     "bidirectional": "Bidirectional",
@@ -74,6 +87,10 @@ class OperationOptions(TypedDict, total=False):
     slot_points_mm: tuple[tuple[float, float], tuple[float, float]]
     facing_pattern: str
     step_over_percent: float
+    chip_break: bool
+    feed_retract: bool
+    dwell_s: float
+    thread: dict[str, float | int]
 
 
 class Operation(OperationOptions):
@@ -114,6 +131,7 @@ class Move(TypedDict):
     code: str
     coordinates_mm: dict[str, float]
     feed_mm_min: float | None
+    dwell_s: float | None
 
 
 class PathPage(TypedDict):
@@ -440,7 +458,7 @@ def add_tool(args: cam.AddCamTool) -> Tool:
             "Choose an unused number. A job supports up to 32 tools.",
         )
     with _active(document), undoable_transaction(document, "Add milling tool"):
-        name = "drill" if args.kind == "drill" else "endmill"
+        name, shape = TOOL_SHAPES[args.kind]
         if args.tool_asset_id is not None:
             from Path.Tool.assets import AssetUri
             from Path.Tool.camassets import cam_assets
@@ -459,10 +477,10 @@ def add_tool(args: cam.AddCamTool) -> Tool:
         else:
             asset = ToolBit.from_file(_absolute_path(args.tool_bit_path, (".fctb",)))
         bit = asset.attach_to_doc(doc=document)
-        if bit.ShapeType.casefold() != name:
+        if bit.ShapeType.casefold() != shape:
             raise CommandError(
                 "unsupported_cam_tool",
-                "Choose a tool bit with the requested drill or end-mill shape.",
+                f"Choose a tool bit with the requested {name} shape.",
             )
         bit.Diameter = f"{args.diameter_mm} mm"
         bit.Length = f"{args.length_mm} mm"
@@ -520,7 +538,7 @@ def _faces(clone: App.DocumentObject, kind: str, names: list[str]) -> None:
     for name in names:
         face = require_subelement(clone, name)
         surface = face.Surface
-        if kind in ("drill", "helical_bore"):
+        if kind in ("drill", "helical_bore", "tapping", "thread_mill"):
             valid = isinstance(surface, Part.Cylinder) and isclose(
                 abs(surface.Axis.z), 1.0, abs_tol=TOLERANCE
             )
@@ -534,7 +552,7 @@ def _faces(clone: App.DocumentObject, kind: str, names: list[str]) -> None:
                 "invalid_cam_face",
                 f"{name} must be a vertical cylinder for drilling or boring, or an upward planar face for facing, pocketing, or profiling.",
             )
-        if kind == "helical_bore":
+        if kind in ("helical_bore", "tapping", "thread_mill"):
             u0, u1, v0, v1 = face.ParameterRange
             u, v = (u0 + u1) / 2, (v0 + v1) / 2
             radial = face.valueAt(u, v) - surface.Center
@@ -641,21 +659,26 @@ def _depths(
                     "invalid_cam_tool",
                     f"The drill diameter must match cylindrical face {name}.",
                 )
-    if kind == "helical_bore":
-        (name,) = names
-        face = require_subelement(clone, name)
-        if _value(tool.Tool.Diameter) >= 2 * face.Surface.Radius - TOLERANCE:
-            raise CommandError(
-                "invalid_cam_tool", f"Choose an end mill smaller than bore {name}."
-            )
-        if (
-            final < face.BoundBox.ZMin - TOLERANCE
-            or final >= face.BoundBox.ZMax - TOLERANCE
-        ):
-            raise CommandError(
-                "invalid_cam_depth",
-                f"Final Z must enter bore {name} without passing its bottom.",
-            )
+    if kind in ("helical_bore", "tapping", "thread_mill"):
+        diameter = _value(tool.Tool.Diameter)
+        for name in names:
+            face = require_subelement(clone, name)
+            bore_diameter = 2 * face.Surface.Radius
+            if (kind == "tapping" and diameter <= bore_diameter + TOLERANCE) or (
+                kind != "tapping" and diameter >= bore_diameter - TOLERANCE
+            ):
+                raise CommandError(
+                    "invalid_cam_tool",
+                    f"The cutter diameter does not fit the pilot bore {name} for this operation.",
+                )
+            if (
+                final < face.BoundBox.ZMin - TOLERANCE
+                or final >= face.BoundBox.ZMax - TOLERANCE
+            ):
+                raise CommandError(
+                    "invalid_cam_depth",
+                    f"Final Z must enter bore {name} without passing its bottom.",
+                )
 
 
 def set_operation(args: cam.SetCamOperation) -> Operation:
@@ -663,12 +686,11 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
     document = job.Document
     document_files._ensure_idle(document)
     tool = _member(job.Tools, args.tool_id, "tool")
-    if (args.kind == "drill" and tool.CadelaToolKind != "drill") or (
-        args.kind != "drill" and tool.CadelaToolKind != "end_mill"
-    ):
+    required_tool = OPERATION_TOOLS.get(args.kind, "end_mill")
+    if tool.CadelaToolKind != required_tool:
         raise CommandError(
             "invalid_cam_tool",
-            "Choose a drill for drilling or an end mill for milling.",
+            f"Use a {required_tool.replace('_', ' ')} tool for {args.kind.replace('_', ' ')}.",
         )
     op = None
     effective = None
@@ -708,14 +730,32 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             op.UseStartPoint = args.start_xy_mm is not None
             if args.start_xy_mm is not None:
                 op.StartPoint = App.Vector(*args.start_xy_mm, args.start_z_mm)
-        if args.kind == "drill":
-            op.Strategy = "Drilling"
+        if args.kind in ("drill", "tapping"):
+            op.Strategy = "Tapping" if args.kind == "tapping" else "Drilling"
             op.PeckEnabled = args.peck_depth_mm is not None
-            op.ChipBreakEnabled = False
+            op.ChipBreakEnabled = args.chip_break
+            op.DwellEnabled = args.dwell_s is not None
+            op.DwellTime = args.dwell_s or 0
+            op.FeedRetractEnabled = args.feed_retract
             if args.peck_depth_mm is not None:
                 op.setExpression("PeckDepth", None)
                 op.PeckDepth = args.peck_depth_mm
             op.KeepToolDown = False
+        elif args.kind == "thread_mill":
+            thread = args.thread
+            if thread is None:
+                raise CommandError("invalid_arguments", "Supply thread dimensions.")
+            minor = 2 * require_subelement(clone, args.faces[0]).Surface.Radius
+            if thread.major_diameter_mm <= minor + TOLERANCE:
+                raise CommandError(
+                    "invalid_cam_thread",
+                    "The thread major diameter must exceed the pilot bore diameter.",
+                )
+            op.MinorDiameter = minor
+            op.MajorDiameter = thread.major_diameter_mm
+            op.Pitch = thread.pitch_mm
+            op.TPI = 0
+            op.Passes = thread.passes
         elif args.kind == "helical_bore":
             if args.helix_pitch_mm is None or args.helix_pitch_mm <= 0:
                 raise CommandError(
@@ -825,6 +865,18 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
     }
     if getattr(op, "PeckEnabled", False):
         result["peck_depth_mm"] = _value(op.PeckDepth)
+    if getattr(op, "ChipBreakEnabled", False):
+        result["chip_break"] = True
+    if getattr(op, "FeedRetractEnabled", False):
+        result["feed_retract"] = True
+    if getattr(op, "DwellEnabled", False):
+        result["dwell_s"] = _value(op.DwellTime)
+    if result["kind"] == "thread_mill":
+        result["thread"] = {
+            "major_diameter_mm": _value(op.MajorDiameter),
+            "pitch_mm": _value(op.Pitch),
+            "passes": op.Passes,
+        }
     if result["kind"] == "helical_bore":
         result["helix_pitch_mm"] = _value(op.HelixMaxPitch)
     if edges := [name for name in names if name.startswith("Edge")]:
@@ -1055,19 +1107,35 @@ def _path_problem(op: App.DocumentObject) -> tuple[int | None, str] | None:
         if move.Name in DRILL_CYCLES:
             retract = params.get("R")
             depth = params.get("Z")
+            mode = getattr(move, "Annotations", {}).get("RetractMode", "G98")
+            tapping = move.Name in TAP_CYCLES
             if (
                 retract is None
                 or depth is None
-                or retract < safe - TOLERANCE
+                or (retract < safe - TOLERANCE and (not tapping or mode != "G98"))
                 or depth >= retract
                 or z < safe - TOLERANCE
-                or (move.Name == "G83" and not 0 < params.get("Q", 0) < retract - depth)
+                or (
+                    move.Name in PECK_CYCLES
+                    and not 0 < params.get("Q", 0) < retract - depth
+                )
+                or (move.Name == "G82" and params.get("P", 0) <= 0)
+                or (
+                    tapping
+                    and (
+                        mode != "G98"
+                        or min(
+                            params.get("F", 0), params.get("S", 0), params.get("P", 0)
+                        )
+                        <= 0
+                    )
+                )
             ):
                 return (
                     index,
                     f"{op.Name} contains an invalid drill depth, peck distance, or retract.",
                 )
-            z = retract
+            z = retract if mode == "G99" else max(z, retract)
         else:
             z = params.get("Z", z)
         cutting |= move.Name != "G0"
@@ -1198,8 +1266,12 @@ def inspect_path(args: cam.InspectCamPath) -> PathPage:
                     for axis, value in cmd.Parameters.items()
                     if axis in "XYZIJKRQ"
                 },
-                "feed_mm_min": cmd.Parameters["F"] * 60
+                "feed_mm_min": cmd.Parameters["F"]
+                * (cmd.Parameters.get("S", 0) if cmd.Name in TAP_CYCLES else 60)
                 if "F" in cmd.Parameters
+                else None,
+                "dwell_s": cmd.Parameters.get("P")
+                if cmd.Name in TAP_CYCLES | {"G82"}
                 else None,
             }
             for cmd in commands[args.offset : end]

@@ -115,6 +115,10 @@ pub(crate) struct CamJobTarget {
 enum ToolKind {
     EndMill,
     Drill,
+    Tap,
+    ThreadMill,
+    VBit,
+    Chamfer,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -184,6 +188,8 @@ pub(crate) struct ExportCamToolBit {
 enum OperationKind {
     Face,
     Drill,
+    Tapping,
+    ThreadMill,
     HelicalBore,
     Pocket,
     PocketShape,
@@ -200,6 +206,15 @@ enum FacingPattern {
     Directional,
     SpiralCircular,
     SpiralRectangular,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ThreadSettings {
+    major_diameter_mm: f64,
+    pitch_mm: f64,
+    #[schemars(range(min = 1, max = 16))]
+    passes: u8,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -265,6 +280,22 @@ pub(crate) struct SetCamOperation {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Depth per peck in millimeters for a full-retract drilling cycle.")]
     peck_depth_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[schemars(description = "Use the G73 chip-breaking cycle with the specified peck depth.")]
+    chip_break: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[schemars(
+        description = "Use G85 feed retract for a drill operation, without pecking or dwell."
+    )]
+    feed_retract: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Dwell in seconds for G82 drilling or floating-chuck tapping.")]
+    dwell_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Internal right-hand thread settings for thread milling. The selected bore defines the minor diameter."
+    )]
+    thread: Option<ThreadSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
         description = "Maximum descent per revolution in millimeters, required for helical boring and at most the step down."
@@ -519,8 +550,11 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                     count == 0 && !outline && !args.whole_model,
                     "facing uses the rectangular stock and takes no faces"
                 ),
-                OperationKind::Drill => {
+                OperationKind::Drill | OperationKind::Tapping => {
                     ensure!(count > 0, "select at least one cylindrical hole face")
+                }
+                OperationKind::ThreadMill => {
+                    ensure!(count == 1, "select one internal cylindrical pilot wall")
                 }
                 OperationKind::Profile => {
                     ensure!(
@@ -575,7 +609,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 "use 1 to 100 percent stepover for facing, pocketing, or adaptive clearing"
             );
             ensure!(
-                if args.kind == OperationKind::Drill {
+                if matches!(
+                    args.kind,
+                    OperationKind::Drill | OperationKind::Tapping | OperationKind::ThreadMill
+                ) {
                     args.step_down_mm.is_none()
                 } else {
                     args.step_down_mm.is_some_and(positive)
@@ -589,6 +626,43 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                         && depth < args.start_z_mm - args.final_z_mm
                 }),
                 "use a positive drill peck depth smaller than the drilling depth"
+            );
+            ensure!(
+                !args.chip_break || args.peck_depth_mm.is_some(),
+                "chip breaking requires a drill peck depth"
+            );
+            ensure!(
+                !args.feed_retract
+                    || (args.kind == OperationKind::Drill
+                        && args.peck_depth_mm.is_none()
+                        && args.dwell_s.is_none()),
+                "feed retract requires a drill without dwell or pecking"
+            );
+            ensure!(
+                args.dwell_s.is_none_or(|seconds| matches!(
+                    args.kind,
+                    OperationKind::Drill | OperationKind::Tapping
+                ) && seconds > 0.0
+                    && seconds <= 60.0
+                    && args.peck_depth_mm.is_none()),
+                "use a positive dwell up to 60 seconds without pecking"
+            );
+            ensure!(
+                args.kind != OperationKind::Tapping || args.dwell_s.is_some(),
+                "floating-chuck tapping requires a dwell in seconds"
+            );
+            ensure!(
+                if args.kind == OperationKind::ThreadMill {
+                    args.thread.as_ref().is_some_and(|thread| {
+                        positive(thread.major_diameter_mm)
+                            && positive(thread.pitch_mm)
+                            && (1..=16).contains(&thread.passes)
+                            && (args.start_z_mm - args.final_z_mm) / thread.pitch_mm <= 1_000.0
+                    })
+                } else {
+                    args.thread.is_none()
+                },
+                "thread milling requires a positive diameter and pitch, up to 16 passes, and at most 1000 pitches of depth"
             );
             ensure!(
                 if args.kind == OperationKind::HelicalBore {

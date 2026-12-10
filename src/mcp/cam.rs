@@ -68,9 +68,24 @@ struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     peck_depth_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    chip_break: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feed_retract: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dwell_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread: Option<ThreadSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     helix_pitch_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dressups: Option<Dressups>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ThreadSettings {
+    major_diameter_mm: f64,
+    pitch_mm: f64,
+    passes: u8,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -153,6 +168,8 @@ struct Move {
     code: String,
     coordinates_mm: BTreeMap<String, f64>,
     feed_mm_min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dwell_s: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -277,7 +294,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Add a native end mill or drill with explicit tool number, geometry, feeds, rapid speed, and spindle speed.",
+        description = "Add a native CAM tool with explicit tool number, geometry, feeds, rapid speed, and spindle speed. Use a matching tool bit asset for specialty cutter geometry and tap pitch.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn add_cam_tool(
