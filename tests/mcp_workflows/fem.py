@@ -30,7 +30,9 @@ def start_fem_run(
     return run
 
 
-def clamp_fem_assembly(client: Client, doc: dict[str, str], jaw: str) -> str:
+def configure_clamp_fem(
+    client: Client, doc: dict[str, str], jaw: str
+) -> tuple[str, str]:
     faces = client.call("list_subelements", **doc, object_id=jaw, kind="face")[
         "subelements"
     ]
@@ -99,7 +101,12 @@ def clamp_fem_assembly(client: Client, doc: dict[str, str], jaw: str) -> str:
         ],
         mesh_regions=[{"target": dependent, "element_size_mm": 3}],
     )
-    run = start_fem_run(client, doc, setup["analysis_id"])
+    return setup["analysis_id"], frame
+
+
+def clamp_fem_assembly(client: Client, doc: dict[str, str], jaw: str) -> str:
+    analysis, _ = configure_clamp_fem(client, doc, jaw)
+    run = start_fem_run(client, doc, analysis)
     support = next(
         item
         for item in run["result"]["reactions"]

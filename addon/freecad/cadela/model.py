@@ -161,6 +161,7 @@ Result = (
     | material.MaterialPage
     | material.ObjectMaterial
     | fem.Analysis
+    | fem.AnalysisInspection
     | fem.Run
     | fem.Results
     | fem.ResultsFile
@@ -208,6 +209,10 @@ def execute(request: Request) -> Result | None:
         return cam.postprocess(request)
     if isinstance(request, fem_requests.CreateFemAnalysis):
         return fem.create_analysis(request)
+    if isinstance(request, fem_requests.RepairFemMaterialRegions):
+        return fem_assembly.repair_material_regions(request)
+    if isinstance(request, fem_requests.InspectFemAnalysis):
+        return fem.inspect_analysis(request)
     if isinstance(request, fem_requests.StartFemAnalysis):
         return fem.start_analysis(request)
     if isinstance(request, fem_requests.InspectFemRun):

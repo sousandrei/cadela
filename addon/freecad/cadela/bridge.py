@@ -242,6 +242,7 @@ class Bridge:
             "spreadsheet_exchange": True,
             "material_cards": find_spec("Materials") is not None,
             "fem_static": self.fem_static,
+            "fem_reference_repair": self.fem_static,
             "cam_milling": self.cam_milling,
             "techdraw_pages": find_spec("TechDraw") is not None
             and find_spec("TechDrawGui") is not None,
@@ -287,6 +288,7 @@ class Bridge:
                 material.AssignMaterial,
                 fem.CreateFemAnalysis,
                 fem.CreateMultipartFemAnalysis,
+                fem.RepairFemMaterialRegions,
                 fem.StartFemAnalysis,
                 fem.ExportFemResults,
                 cam.CreateCamJob,

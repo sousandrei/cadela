@@ -121,6 +121,13 @@ def _mapped_element(shape: Part.Shape, region: Region, name: str) -> str:
     )
 
 
+def _same_region(source: Part.Shape, compound_solid: Part.Shape) -> bool:
+    return (
+        isclose(source.Volume, compound_solid.Volume, rel_tol=1e-8)
+        and (source.CenterOfMass - compound_solid.CenterOfMass).Length <= 1e-5
+    )
+
+
 def _interface(
     document: App.Document,
     item: requests.Tie | requests.Contact,
@@ -143,6 +150,62 @@ def _interface(
             member.StickSlope = f"{item.tangential_stiffness_mpa_per_mm} MPa/mm"
     member.References = [(compound, [name]) for name in refs]
     return member
+
+
+def repair_material_regions(
+    args: requests.RepairFemMaterialRegions,
+) -> fem.AnalysisInspection:
+    setup = fem.analysis_setup(args)
+    document = setup.analysis.Document
+    document_files._ensure_idle(document)
+    material_members = {
+        member.Name: member
+        for member in setup.analysis.Group
+        if member.isDerivedFrom("App::MaterialObjectPython")
+    }
+    components: list[App.DocumentObject] = getattr(setup.source, "Links", [])
+    count = getattr(setup.analysis, "CadelaFemComponentCount", 1)
+    shape = require_shape(setup.source)
+    solid_ids = {obj.Name: index for index, obj in enumerate(components, 1)}
+    if not (
+        2
+        <= count
+        == len(solid_ids)
+        == len(material_members)
+        == len(shape.Solids)
+        == len(args.assignments)
+        and {item.material_id for item in args.assignments} == set(material_members)
+        and {item.object_id for item in args.assignments} == set(solid_ids)
+        and shape.isValid()
+    ):
+        raise CommandError(
+            "invalid_fem_regions",
+            "Assign every existing material to a distinct linked solid in the multipart analysis.",
+        )
+    for obj, solid in zip(components, shape.Solids, strict=True):
+        source = shape_in_document(obj)
+        if len(source.Solids) != 1 or not _same_region(source, solid):
+            raise CommandError(
+                "invalid_fem_regions",
+                f"Could not verify the current compound solid for {obj.Name}.",
+            )
+    with undoable_transaction(document, "Repair FEM material regions"):
+        expected = []
+        for item in args.assignments:
+            member = material_members[item.material_id]
+            name = f"Solid{solid_ids[item.object_id]}"
+            member.References = [(setup.source, [name])]
+            expected.append((member, name))
+        document.recompute()
+        for member, name in expected:
+            if [(obj, tuple(names)) for obj, names in member.References] != [
+                (setup.source, (name,))
+            ]:
+                raise CommandError(
+                    "invalid_fem_regions",
+                    f"FreeCAD did not resolve the material reassignment for {member.Name}.",
+                )
+        return fem.inspect_analysis(args)
 
 
 def create_analysis(args: requests.CreateMultipartFemAnalysis) -> fem.Analysis:
@@ -169,10 +232,7 @@ def create_analysis(args: requests.CreateMultipartFemAnalysis) -> fem.Analysis:
         analysis.CadelaFemComponentCount = len(parts)
         analysis.setEditorMode("CadelaFemComponentCount", 1)
         for part, solid in zip(parts.values(), shape.Solids, strict=True):
-            if (
-                not isclose(part.shape.Volume, solid.Volume, rel_tol=1e-8)
-                or (part.shape.CenterOfMass - solid.CenterOfMass).Length > 1e-5
-            ):
+            if not _same_region(part.shape, solid):
                 raise CommandError(
                     "invalid_fem_geometry",
                     f"Could not verify the mesh region for {part.source.Name}.",

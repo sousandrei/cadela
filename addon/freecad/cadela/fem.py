@@ -43,6 +43,23 @@ class Analysis(TypedDict):
     solver_id: str
 
 
+class AnalysisReference(TypedDict):
+    member_id: str
+    member_label: str
+    property_name: str
+    object_id: str | None
+    element: str | None
+    valid: bool
+
+
+class AnalysisInspection(Analysis):
+    source_id: str
+    region_object_ids: list[str]
+    references: list[AnalysisReference]
+    missing_reference_count: int
+    truncated: bool
+
+
 class MeshSummary(TypedDict):
     nodes: int
     volume_elements: int
@@ -285,6 +302,68 @@ def _setup(analysis: App.DocumentObject) -> Setup:
     return Setup(analysis, mesh, solver, mesh.Shape)
 
 
+def analysis_setup(args: fem.InspectFemAnalysis) -> Setup:
+    return _setup(require_object(require_document(args.document_id), args.analysis_id))
+
+
+def _reference_valid(obj: App.DocumentObject | None, name: str | None) -> bool:
+    if obj is None or not name or name.startswith("?"):
+        return False
+    try:
+        require_subelement(obj, name)
+    except CommandError:
+        return False
+    return True
+
+
+def _analysis_references(setup: Setup) -> list[AnalysisReference]:
+    references: list[AnalysisReference] = []
+    multipart = getattr(setup.analysis, "CadelaFemComponentCount", 1) > 1
+    for member in setup.analysis.Group:
+        if not hasattr(member, "References"):
+            continue
+        if member.isDerivedFrom("App::MaterialObjectPython") and not multipart:
+            continue
+        properties = [("References", member.References)]
+        if member.TypeId == "Fem::ConstraintForce":
+            properties.append(
+                ("Direction", [member.Direction] if member.Direction else [])
+            )
+        for property_name, links in properties:
+            for obj, names in links or [(None, [])]:
+                for name in names or [None]:
+                    references.append(
+                        {
+                            "member_id": member.Name,
+                            "member_label": member.Label[:256],
+                            "property_name": property_name,
+                            "object_id": obj.Name if obj is not None else None,
+                            "element": name,
+                            "valid": _reference_valid(obj, name),
+                        }
+                    )
+    return references
+
+
+def inspect_analysis(args: fem.InspectFemAnalysis) -> AnalysisInspection:
+    setup = analysis_setup(args)
+    references = _analysis_references(setup)
+    return {
+        **analysis_identity(setup),
+        "source_id": setup.source.Name,
+        "region_object_ids": [
+            member.Name for member in getattr(setup.source, "Links", ())
+        ]
+        if getattr(setup.analysis, "CadelaFemComponentCount", 1) > 1
+        else [setup.source.Name],
+        "references": references[:256],
+        "missing_reference_count": sum(
+            not reference["valid"] for reference in references
+        ),
+        "truncated": len(references) > 256,
+    }
+
+
 def _revision(setup: Setup) -> str:
     signature = sha256(require_shape(setup.source).exportBrepToString().encode())
     signature.update(setup.source.Name.encode())
@@ -391,6 +470,18 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
         raise CommandError(
             "invalid_fem_geometry",
             "The analysis no longer has the expected valid solids.",
+        )
+    missing = list(
+        dict.fromkeys(
+            reference["member_id"]
+            for reference in _analysis_references(setup)
+            if not reference["valid"]
+        )
+    )
+    if missing:
+        raise CommandError(
+            "invalid_fem_reference",
+            f"Inspect the FEM analysis and repair unresolved references on {', '.join(missing[:8])}.",
         )
     if any(job.state == "running" for job in _jobs.values()):
         raise CommandError(

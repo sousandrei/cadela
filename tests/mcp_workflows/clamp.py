@@ -6,14 +6,7 @@ from .client import Client, close_document
 from .fem import FEM_STEEL, clamp_fem_assembly, start_fem_run
 
 
-def clamp_jaw_workflow(
-    client: Client,
-    directory: Path,
-    *,
-    analyze: bool = False,
-    machine: bool = False,
-    analyze_assembly: bool = False,
-) -> None:
+def build_clamp_jaw(client: Client) -> tuple[dict[str, str], str, str, str, str]:
     document = client.call("create_document", label="Guided Clamp Jaw")["document_id"]
     doc = {"document_id": document}
     body = client.call("create_body", **doc, label="Clamp Jaw")["object_id"]
@@ -105,6 +98,20 @@ def clamp_jaw_workflow(
     assert math.isclose(
         removed, 2 * math.pi * (2**2 * 12 + (4**2 - 2**2) * 3), abs_tol=1e-5
     ), measured
+    return doc, body, holes, hole, mirror
+
+
+def clamp_jaw_workflow(
+    client: Client,
+    directory: Path,
+    *,
+    analyze: bool = False,
+    machine: bool = False,
+    analyze_assembly: bool = False,
+) -> None:
+    doc, body, holes, hole, mirror = build_clamp_jaw(client)
+    document = doc["document_id"]
+    target = {**doc, "body_id": body}
     other = client.call("create_body", **doc, label="Shared Reference")["object_id"]
     binders = []
     for kind in ("shape", "subshape"):

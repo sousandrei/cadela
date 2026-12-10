@@ -10,8 +10,8 @@ use super::{CadelaServer, tool_result};
 use crate::rpc::{
     Command,
     fem::{
-        CreateFemAnalysis, CreateMultipartFemAnalysis, ExportFemResults, FemRunTarget,
-        ReadFemResults, StartFemAnalysis,
+        CreateFemAnalysis, CreateMultipartFemAnalysis, ExportFemResults, FemAnalysisTarget,
+        FemRunTarget, ReadFemResults, RepairFemMaterialRegions, StartFemAnalysis,
     },
 };
 
@@ -21,6 +21,27 @@ struct Analysis {
     analysis_id: String,
     mesh_id: String,
     solver_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct AnalysisReference {
+    member_id: String,
+    member_label: String,
+    property_name: String,
+    object_id: Option<String>,
+    element: Option<String>,
+    valid: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct AnalysisInspection {
+    #[serde(flatten)]
+    analysis: Analysis,
+    source_id: String,
+    region_object_ids: Vec<String>,
+    references: Vec<AnalysisReference>,
+    missing_reference_count: u32,
+    truncated: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -103,6 +124,32 @@ struct ResultsFile {
 
 #[tool_router(router = fem_tools, vis = "pub(super)")]
 impl CadelaServer {
+    #[tool(
+        description = "Inspect native FEM source solids and material, load, restraint, interface, and local mesh references. Reports unresolved geometry before solving.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn inspect_fem_analysis(
+        &self,
+        Parameters(args): Parameters<FemAnalysisTarget>,
+    ) -> Result<Json<AnalysisInspection>, CallToolResult> {
+        tool_result(self.options.model(Command::InspectFemAnalysis(args)).await)
+    }
+
+    #[tool(
+        description = "Reassign all existing multipart FEM materials to their linked solids in one Undo step. Use material and source IDs from inspect_fem_analysis.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn repair_fem_material_regions(
+        &self,
+        Parameters(args): Parameters<RepairFemMaterialRegions>,
+    ) -> Result<Json<AnalysisInspection>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::RepairFemMaterialRegions(args))
+                .await,
+        )
+    }
+
     #[tool(
         description = "Create a native static FEM analysis across multiple solids. Supply an elastic material for each solid, component-scoped restraints and loads, bonded or contact interfaces, and optional face mesh sizing. Use list_subelements on individual solids.",
         annotations(destructive_hint = false, open_world_hint = false)

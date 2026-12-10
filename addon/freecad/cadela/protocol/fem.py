@@ -130,6 +130,23 @@ class StartFemAnalysis:
 
 
 @dataclass(frozen=True)
+class InspectFemAnalysis:
+    document_id: str
+    analysis_id: str
+
+
+@dataclass(frozen=True)
+class MaterialRegionAssignment:
+    material_id: str
+    object_id: str
+
+
+@dataclass(frozen=True)
+class RepairFemMaterialRegions(InspectFemAnalysis):
+    assignments: tuple[MaterialRegionAssignment, ...]
+
+
+@dataclass(frozen=True)
 class RunTarget:
     document_id: str
     run_id: str
@@ -253,6 +270,8 @@ Request = (
     CreateFemAnalysis
     | CreateMultipartFemAnalysis
     | StartFemAnalysis
+    | InspectFemAnalysis
+    | RepairFemMaterialRegions
     | InspectFemRun
     | CancelFemRun
     | ReadFemResults
@@ -282,6 +301,11 @@ PARSERS = {
     ),
     "start_fem_analysis": request_parser(
         StartFemAnalysis, max_element_size_mm=_positive("max_element_size_mm")
+    ),
+    "inspect_fem_analysis": request_parser(InspectFemAnalysis),
+    "repair_fem_material_regions": request_parser(
+        RepairFemMaterialRegions,
+        assignments=_items(request_parser(MaterialRegionAssignment), 2, 12),
     ),
     "inspect_fem_run": request_parser(InspectFemRun, run_id=_run_id),
     "cancel_fem_run": request_parser(CancelFemRun, run_id=_run_id),

@@ -170,6 +170,32 @@ pub(crate) struct StartFemAnalysis {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct FemAnalysisTarget {
+    document_id: String,
+    analysis_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MaterialRegionAssignment {
+    material_id: String,
+    object_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RepairFemMaterialRegions {
+    document_id: String,
+    analysis_id: String,
+    #[schemars(
+        length(min = 2, max = 12),
+        description = "Assign each existing material to a distinct linked solid in the analysis."
+    )]
+    assignments: Vec<MaterialRegionAssignment>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct FemRunTarget {
     document_id: String,
     #[schemars(pattern("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"))]
@@ -219,6 +245,8 @@ pub(crate) fn is_fem(command: &Command) -> bool {
         Command::CreateFemAnalysis(_)
             | Command::CreateMultipartFemAnalysis(_)
             | Command::StartFemAnalysis(_)
+            | Command::InspectFemAnalysis(_)
+            | Command::RepairFemMaterialRegions(_)
             | Command::InspectFemRun(_)
             | Command::CancelFemRun(_)
             | Command::ReadFemResults(_)
@@ -247,6 +275,26 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             ensure!(
                 args.max_element_size_mm.is_none_or(positive),
                 "use a positive mesh element size"
+            );
+            &args.document_id
+        }
+        Command::InspectFemAnalysis(args) => {
+            ensure!(valid_id(&args.analysis_id), "use a valid analysis ID");
+            &args.document_id
+        }
+        Command::RepairFemMaterialRegions(args) => {
+            ensure!(valid_id(&args.analysis_id), "use a valid analysis ID");
+            let mut materials = HashSet::new();
+            let mut regions = HashSet::new();
+            ensure!(
+                (2..=12).contains(&args.assignments.len())
+                    && args.assignments.iter().all(|item| {
+                        valid_id(&item.material_id)
+                            && valid_id(&item.object_id)
+                            && materials.insert(&item.material_id)
+                            && regions.insert(&item.object_id)
+                    }),
+                "use 2 to 12 assignments with distinct material and solid IDs"
             );
             &args.document_id
         }

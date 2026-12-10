@@ -29,6 +29,7 @@ from .part_design import (
     part_design_26_3_workflow,
     part_design_workflow,
 )
+from .project_revision import clamp_revision_workflow
 from .rotational import rotational_workflow
 from .sketch_references import (
     projection_and_deletion_workflow,
@@ -100,6 +101,8 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         )
         if capabilities["cam_milling"]:
             cam_setup_workflow(client, directory)
+            if run_fem and session["fem_reference_repair"]:
+                clamp_revision_workflow(client, directory)
         standalone_part_workflow(client, directory)
         imported_finishing_workflow(client, directory)
         part_construction_workflow(client, directory)

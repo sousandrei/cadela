@@ -50,6 +50,8 @@ pub(crate) enum Command {
     PostprocessCamJob(cam::PostprocessCamJob),
     CreateFemAnalysis(fem::CreateFemAnalysis),
     CreateMultipartFemAnalysis(fem::CreateMultipartFemAnalysis),
+    InspectFemAnalysis(fem::FemAnalysisTarget),
+    RepairFemMaterialRegions(fem::RepairFemMaterialRegions),
     StartFemAnalysis(fem::StartFemAnalysis),
     InspectFemRun(fem::FemRunTarget),
     CancelFemRun(fem::FemRunTarget),
@@ -794,6 +796,8 @@ pub(crate) struct Session {
     #[serde(default)]
     fem_static: bool,
     #[serde(default)]
+    fem_reference_repair: bool,
+    #[serde(default)]
     cam_milling: bool,
 }
 
@@ -937,6 +941,15 @@ impl Connection {
             ensure!(
                 self.session.cam_milling,
                 "The running FreeCAD add-on does not support milling jobs. Check the CAM workbench and add-on installation."
+            );
+        }
+        if matches!(
+            &command,
+            Command::InspectFemAnalysis(_) | Command::RepairFemMaterialRegions(_)
+        ) {
+            ensure!(
+                self.session.fem_reference_repair,
+                "Install the current Cadela add-on and restart FreeCAD to inspect or repair FEM references."
             );
         }
         if fem::is_fem(&command) {
@@ -1369,6 +1382,7 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::ExportAssemblyBom(_)
         | Command::CreateFemAnalysis(_)
         | Command::CreateMultipartFemAnalysis(_)
+        | Command::RepairFemMaterialRegions(_)
         | Command::CreateCamJob(_)
         | Command::ConfigureCamSetup(_)
         | Command::SimulateCamStock(_)
