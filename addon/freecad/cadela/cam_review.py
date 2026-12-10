@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     import Part
 
 Point = tuple[float | None, float | None, float | None]
+UNKNOWN_POSITION: Point = (None, None, None)
 CHORD_ERROR_MM = 0.05
 MAX_FINDINGS = 50
 
@@ -55,6 +56,7 @@ class Movement:
     end: Point
     retract: float | None
     arc: Part.Edge | None
+    final_position: Point
 
 
 def _finding(
@@ -82,10 +84,9 @@ def _vector(point: Point) -> App.Vector | None:
     )
 
 
-def _moves(op: App.DocumentObject) -> Iterator[Movement]:
+def _moves(op: App.DocumentObject, position: Point) -> Iterator[Movement]:
     import Path.Geom
 
-    position: Point = (None, None, None)
     for index, command in enumerate(cam._motion(op), 1):
         x, y, z = position
         x, y, z = end = (
@@ -102,12 +103,18 @@ def _moves(op: App.DocumentObject) -> Iterator[Movement]:
                     "invalid_cam_path", f"Move {index} has an unresolved arc."
                 )
         retract = command.Parameters["R"] if command.Name in cam.DRILL_CYCLES else None
-        yield Movement(index, position, end, retract, arc)
+        final_position = end
         if retract is not None:
             mode = getattr(command, "Annotations", {}).get("RetractMode", "G98")
-            position = (x, y, retract if mode == "G99" else position[2])
-        else:
-            position = (x, y, z)
+            initial_z = position[2]
+            final_z = (
+                retract
+                if mode == "G99" or initial_z is None
+                else max(retract, initial_z)
+            )
+            final_position = (x, y, final_z)
+        yield Movement(index, position, end, retract, arc, final_position)
+        position = final_position
 
 
 def _travel(move: Movement, limits: Travel, name: str) -> Iterator[Finding]:
@@ -146,13 +153,15 @@ def _segments(move: Movement) -> Iterator[tuple[App.Vector, App.Vector]]:
     if move.arc is not None:
         yield from pairwise(move.arc.discretize(Deflection=CHORD_ERROR_MM))
     elif move.retract is not None:
-        above = move.start[2]
-        if above is not None:
-            approach = App.Vector(end.x, end.y, max(above, move.retract))
-            yield start or approach, approach
-            yield approach, end
-        else:
-            yield App.Vector(end.x, end.y, move.retract), end
+        initial_z = move.start[2]
+        approach_z = move.retract if initial_z is None else max(initial_z, move.retract)
+        approach = App.Vector(end.x, end.y, approach_z)
+        if start is not None:
+            raised = App.Vector(start.x, start.y, approach_z)
+            if initial_z != approach_z:
+                yield start, raised
+            yield raised, approach
+        yield approach, end
     else:
         yield start or end, end
 
@@ -196,6 +205,7 @@ def _inspect_paths(
         shape = cam._local_shape(job, require_object(job.Document, name))
         fixtures.append((name, shape, shape.BoundBox))
     sweep_count = 0
+    position = UNKNOWN_POSITION
     for effective in cam._active_operations(job):
         base, _ = cam_dressup.chain(effective)
         if (problem := cam._path_problem(effective)) is not None:
@@ -203,10 +213,12 @@ def _inspect_paths(
                 _finding("invalid_cam_path", problem[1], base.Name, problem[0])
             )
             result["review_complete"] = False
+            position = UNKNOWN_POSITION
             continue
         radius = cam._value(base.ToolController.Tool.Diameter) / 2
         try:
-            for move in _moves(effective):
+            for move in _moves(effective, position):
+                position = move.final_position
                 if args.travel is not None:
                     findings.extend(_travel(move, args.travel, base.Name))
                 if fixtures:
@@ -239,12 +251,12 @@ def _inspect_paths(
                         for fixture in sorted(hits)
                     )
                 if len(findings) >= MAX_FINDINGS:
-                    del findings[MAX_FINDINGS:]
                     result["review_complete"] = False
                     return
         except CommandError as error:
             findings.append(_finding(error.code, str(error), base.Name))
             result["review_complete"] = False
+            position = UNKNOWN_POSITION
     result["travel_checked"] = result["review_complete"] and args.travel is not None
     result["fixtures_checked"] = result["review_complete"] and bool(fixtures)
 
@@ -309,8 +321,9 @@ def review(args: ReviewCamJob) -> Review:
         "travel_checked": False,
         "fixtures_checked": False,
         "review_complete": current and not findings,
-        "findings": findings[:MAX_FINDINGS],
+        "findings": findings,
     }
     if result["review_complete"]:
         _inspect_paths(job, args, result)
+    del findings[MAX_FINDINGS:]
     return result
