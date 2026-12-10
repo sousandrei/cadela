@@ -1,0 +1,163 @@
+import argparse
+import json
+import os
+import subprocess
+from contextlib import suppress
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .advanced_design import advanced_design_workflow
+from .assembly import native_assembly_workflow
+from .cam import cam_setup_workflow
+from .clamp import clamp_jaw_workflow
+from .client import LEGACY, MODERN, Client
+from .components import components_workflow
+from .documents import document_workflow
+from .drawings import spreadsheet_workflow
+from .fem import fem_workflow, multipart_fem_workflow
+from .interchange import interchange_workflow
+from .mechanisms import assembly_mechanism_workflow
+from .part import plate_workflow, standalone_part_workflow
+from .part_design import (
+    body_revision_workflow,
+    part_design_26_3_workflow,
+    part_design_workflow,
+)
+from .rotational import rotational_workflow
+from .sketch_references import (
+    projection_and_deletion_workflow,
+    sketch_refinement_workflow,
+)
+from .sketches import sketch_workflow
+from .viewport import viewport_workflow
+
+
+def freecad_workflow(client: Client, directory: Path) -> None:
+    status = client.call("get_status")
+    assert status["addon"] == "missing", status
+    for name in ("open_session", "connect_session", "list_documents"):
+        reply = client.request("tools/call", {"name": name, "arguments": {}})
+        assert reply["isError"] and "Ask the user" in reply["content"][0]["text"], reply
+    assert not (directory / "profile").exists()
+    installed = client.call("install_addon")
+    assert installed["addon"] == "installed" and installed["changed"], installed
+    assert not client.call("install_addon")["changed"]
+
+    opened = client.call("open_session")
+    session = opened["session"]
+    try:
+        assert opened["launched"], opened
+        connected = client.call("connect_session")
+        assert connected["session"]["pid"] == session["pid"], connected
+        capabilities = client.call("inspect_capabilities")
+        assert {"Part", "Sketcher"}.issubset(capabilities["available_modules"]), (
+            capabilities
+        )
+        plate = plate_workflow(client, directory)
+        document_workflow(client, directory)
+        viewport_workflow(client, directory, plate)
+        interchange_workflow(client, directory, plate)
+        sketch_workflow(client, directory)
+        sketch_refinement_workflow(client, directory)
+        part_design_workflow(client, directory)
+        body_revision_workflow(client, directory)
+        if tuple(map(int, session["version"].split(".")[:2])) >= (26, 3):
+            part_design_26_3_workflow(client)
+        projection_and_deletion_workflow(client, directory)
+        components_workflow(client, directory)
+        rotational_workflow(client, directory)
+        fem_dependencies = capabilities["dependency_executables"]
+        run_fem = bool(
+            capabilities["static_fem"]
+            and fem_dependencies["gmsh"]
+            and fem_dependencies["ccx"]
+        )
+        if run_fem:
+            fem_workflow(client, directory)
+            multipart_fem_workflow(client, directory)
+        clamp_jaw_workflow(
+            client,
+            directory,
+            analyze=run_fem,
+            machine=capabilities["cam_milling"],
+            analyze_assembly=run_fem,
+        )
+        if capabilities["cam_milling"]:
+            cam_setup_workflow(client, directory)
+        standalone_part_workflow(client, directory)
+        native_assembly_workflow(client, directory)
+        advanced_design_workflow(client, directory)
+        spreadsheet_workflow(client, directory)
+        assembly_mechanism_workflow(client, directory)
+    except Exception:
+        # The disposable profile may still contain dirty documents after a failed assertion.
+        with suppress(Exception):
+            for index, document in enumerate(
+                client.call("list_documents")["documents"]
+            ):
+                with suppress(Exception):
+                    client.call(
+                        "save_document_as",
+                        document_id=document["document_id"],
+                        path=str(directory / f"Cleanup {index}.FCStd"),
+                    )
+        with suppress(Exception):
+            client.call("close_session")
+        raise
+    closed = client.call("close_session")
+    assert closed["state"] == "closed", closed
+    print(
+        f"FreeCAD {session['version']}: verified the threaded bottle, linked components and clearance, Part Design, sketch editing, document and viewport controls, and STEP/STL interchange."
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Exercise the Cadela MCP server over stdio."
+    )
+    executable = "cadela.exe" if os.name == "nt" else "cadela"
+    parser.add_argument(
+        "--binary", type=Path, default=Path("target/debug") / executable
+    )
+    parser.add_argument("--protocol", choices=(LEGACY, MODERN), default=LEGACY)
+    parser.add_argument(
+        "--catalog",
+        action="store_true",
+        help="Print tool definitions without opening FreeCAD.",
+    )
+    arguments = parser.parse_args()
+    binary = arguments.binary.resolve(strict=True)
+
+    with TemporaryDirectory(
+        prefix="cadela-smoke-", ignore_cleanup_errors=True
+    ) as temporary:
+        directory = Path(temporary).resolve()
+        process = subprocess.Popen(
+            [str(binary), "--profile", str(directory / "profile")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
+        try:
+            client = Client(process, arguments.protocol)
+            client.initialize()
+            catalog = client.tools()
+            if arguments.catalog:
+                print(json.dumps(catalog, indent=2, sort_keys=True))
+            else:
+                assert all(
+                    tool["inputSchema"] and tool["outputSchema"] for tool in catalog
+                )
+                freecad_workflow(client, directory)
+        finally:
+            if process.stdin is not None:
+                process.stdin.close()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                raise
+        if process.returncode:
+            raise RuntimeError(f"Cadela exited with status {process.returncode}.")
