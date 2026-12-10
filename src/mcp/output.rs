@@ -47,6 +47,8 @@ pub(super) struct Capabilities {
     cam_setups: bool,
     #[serde(default)]
     fem_interfaces: bool,
+    #[serde(default)]
+    fem_result_pipelines: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

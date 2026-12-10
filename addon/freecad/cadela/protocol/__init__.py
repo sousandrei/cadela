@@ -12,6 +12,7 @@ from . import components as components
 from . import documents as documents
 from . import fem as fem
 from . import fem_mesh as fem_mesh
+from . import fem_post as fem_post
 from . import interchange as interchange
 from . import material as material
 from . import measurement as measurement
@@ -48,6 +49,7 @@ Request = (
     | material.Request
     | fem.Request
     | fem_mesh.Request
+    | fem_post.Request
     | cam.Request
     | techdraw.Request
     | mechanical.Request
@@ -113,6 +115,7 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     **material.PARSERS,
     **fem.PARSERS,
     **fem_mesh.PARSERS,
+    **fem_post.PARSERS,
     **cam.PARSERS,
     **techdraw.PARSERS,
     **part.PARSERS,

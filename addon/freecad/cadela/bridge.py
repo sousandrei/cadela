@@ -20,6 +20,7 @@ except ImportError:
 from . import cam as cam_runtime
 from . import document_files, model
 from . import fem as fem_runtime
+from . import fem_post as fem_post_runtime
 from .protocol import (
     MAX_REQUEST_BYTES,
     PROTOCOL,
@@ -33,6 +34,7 @@ from .protocol import (
     decode_request,
     fem,
     fem_mesh,
+    fem_post,
     material,
     mechanical,
     part,
@@ -165,6 +167,7 @@ class Bridge:
             self.watch.stop()
         self.server.close()
         fem_runtime.stop_runs()
+        fem_post_runtime.stop_animations()
         for path in (self.record, self.record.with_suffix(".tmp")):
             try:
                 path.unlink(missing_ok=True)
@@ -296,6 +299,9 @@ class Bridge:
                 fem.ConfigureFemMesh,
                 fem.SetFemMeshRegion,
                 fem.SaveFemResult,
+                fem_post.Create,
+                fem_post.SetFrame,
+                fem_post.Export,
                 fem_mesh.Mutation,
                 fem_mesh.ExportFemMesh,
                 fem.StartFemAnalysis,

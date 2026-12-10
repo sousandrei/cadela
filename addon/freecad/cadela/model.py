@@ -20,6 +20,8 @@ from . import (
     fem_frames,
     fem_mesh,
     fem_meshing,
+    fem_post,
+    fem_post_data,
     fem_results,
     interchange,
     material,
@@ -44,6 +46,7 @@ from .protocol import cam as cam_requests
 from .protocol import components as component_requests
 from .protocol import fem as fem_requests
 from .protocol import fem_mesh as fem_mesh_requests
+from .protocol import fem_post as fem_post_requests
 from .protocol import interchange as interchange_requests
 from .protocol import material as material_requests
 from .protocol import measurement as measurement_requests
@@ -65,6 +68,7 @@ class Capabilities(TypedDict):
     cam_milling: bool
     cam_setups: bool
     fem_interfaces: bool
+    fem_result_pipelines: bool
 
 
 def _capabilities() -> Capabilities:
@@ -93,6 +97,7 @@ def _capabilities() -> Capabilities:
         "cam_milling": cam.available(),
         "cam_setups": cam.available(),
         "fem_interfaces": fem.available(),
+        "fem_result_pipelines": fem_post.available(),
     }
 
 
@@ -176,6 +181,9 @@ Result = (
     | fem_mesh.GeometryGroup
     | fem_mesh.MeshWithSet
     | fem_results.SavedResult
+    | fem_post.Pipeline
+    | fem_post_data.Query
+    | fem_post_data.Exported
     | cam.Job
     | cam.Tool
     | cam.Operation
@@ -262,6 +270,16 @@ def execute(request: Request) -> Result | None:
         return fem_results.read(request)
     if isinstance(request, fem_requests.InspectSavedFemResult):
         return fem_results.inspect(request)
+    if isinstance(request, fem_post_requests.Create):
+        return fem_post.create(request)
+    if isinstance(request, fem_post_requests.SetFrame):
+        return fem_post.set_frame(request)
+    if isinstance(request, fem_post_requests.Query):
+        return fem_post_data.query(request)
+    if isinstance(request, fem_post_requests.Export):
+        return fem_post_data.export(request)
+    if isinstance(request, fem_post_requests.Inspect):
+        return fem_post.inspect(request)
     if isinstance(request, workflow_requests.SampleAssemblyMotion):
         return assembly_workflows.sample_assembly_motion(request)
     if isinstance(request, workflow_requests.CreateAssemblySimulation):

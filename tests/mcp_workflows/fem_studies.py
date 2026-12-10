@@ -3,6 +3,7 @@ from pathlib import Path
 
 from .client import Client, close_document
 from .fem import FEM_STEEL, start_fem_run
+from .fem_post import available, check_mode_playback
 
 
 def fem_eigen_workflow(client: Client, directory: Path) -> None:
@@ -35,6 +36,7 @@ def fem_eigen_workflow(client: Client, directory: Path) -> None:
         invalid
     )
     saved_frames = []
+    post = None
     for kind, boundaries in (("modal", [fixed]), ("buckling", [fixed, pressure])):
         analysis = client.call(
             "create_fem_analysis",
@@ -98,6 +100,11 @@ def fem_eigen_workflow(client: Client, directory: Path) -> None:
         assert save["frame"] == frame and save["result"] is None, save
         assert client.call("save_fem_result", **target, frame=frame["index"]) == save
         saved_frames.append((save["result_id"], page))
+        if kind == "modal" and available(client):
+            last_saved = client.call("save_fem_result", **target, frame=last["index"])
+            post = check_mode_playback(
+                client, doc, save["result_id"], last_saved["result_id"]
+            )
         csv_path = directory / f"{kind} mode.csv"
         client.call(
             "export_fem_results", **target, frame=frame["index"], path=str(csv_path)
@@ -108,9 +115,22 @@ def fem_eigen_workflow(client: Client, directory: Path) -> None:
         )
         print(f"CalculiX {kind}: {values[0]:.5f} {unit} vs. {expected:.5f} analytical.")
     path = str(directory / "Mode shapes.FCStd")
+    before_save = None
+    if post is not None:
+        before_save = client.call("inspect_fem_result_pipeline", **doc, **post)
+        assert client.call(
+            "set_fem_result_frame", **doc, **post, index=1, mode_period_ms=5000
+        )["playing"]
     client.call("save_document_as", **doc, path=path)
     close_document(client, doc["document_id"])
     doc["document_id"] = client.call("open_document", path=path)["document_id"]
+    if post is not None and before_save is not None:
+        pipeline = client.call("inspect_fem_result_pipeline", **doc, **post)
+        assert pipeline["frame"]["mode"] == 2 and not pipeline["stale"], pipeline
+        assert (
+            not pipeline["playing"]
+            and pipeline["bounds_mm"] == before_save["bounds_mm"]
+        ), pipeline
     for result_id, live in saved_frames:
         result = client.call("inspect_saved_fem_result", **doc, result_id=result_id)
         assert result["frame"] == live["frame"] and not result["stale"], result

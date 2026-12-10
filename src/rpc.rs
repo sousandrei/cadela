@@ -5,6 +5,7 @@ pub(crate) mod cam;
 pub(crate) mod components;
 pub(crate) mod fem;
 pub(crate) mod fem_mesh;
+pub(crate) mod fem_post;
 pub(crate) mod material;
 pub(crate) mod mechanical;
 pub(crate) mod part;
@@ -72,6 +73,11 @@ pub(crate) enum Command {
     ReadFemResults(fem::ReadFemResults),
     ExportFemResults(fem::ExportFemResults),
     ExportFemSolverFiles(fem::ExportFemSolverFiles),
+    CreateFemResultPipeline(fem_post::Create),
+    InspectFemResultPipeline(fem_post::Target),
+    SetFemResultFrame(fem_post::SetFrame),
+    QueryFemResultPipeline(fem_post::Query),
+    ExportFemResultPipeline(fem_post::Export),
     SampleAssemblyMotion(assembly_workflows::SampleAssemblyMotion),
     CreateAssemblySimulation(assembly_workflows::CreateAssemblySimulation),
     InspectAssemblySimulation(assembly_workflows::InspectAssemblySimulation),
@@ -1445,6 +1451,9 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::AddFemMeshSet(_)
         | Command::SetFemMeshRegion(_)
         | Command::SaveFemResult(_)
+        | Command::CreateFemResultPipeline(_)
+        | Command::SetFemResultFrame(_)
+        | Command::ExportFemResultPipeline(_)
         | Command::CreateCamJob(_)
         | Command::ConfigureCamSetup(_)
         | Command::SimulateCamStock(_)

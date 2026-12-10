@@ -3,6 +3,7 @@ from pathlib import Path
 
 from .client import Client, close_document
 from .fem import FEM_STEEL, start_fem_run
+from .fem_post import available, check_refinement
 
 
 def fem_refinement_workflow(client: Client, directory: Path) -> None:
@@ -136,6 +137,11 @@ def fem_refinement_workflow(client: Client, directory: Path) -> None:
     assert not saved["stale"] and saved["mesh_revision"] == fine["mesh_revision"], saved
     assert saved["result"] == fine["result"] and saved["mesh"] == fine["mesh"], saved
     assert client.call("save_fem_result", **doc, run_id=fine["run_id"]) == saved
+    post = (
+        check_refinement(client, directory, doc, saved, coarse["run_id"])
+        if available(client)
+        else None
+    )
     path = str(directory / "Two-material FEM Refinement.FCStd")
     client.call("save_document_as", **doc, path=path)
     close_document(client, doc["document_id"])
@@ -167,9 +173,14 @@ def fem_refinement_workflow(client: Client, directory: Path) -> None:
         assert math.dist(new["position_mm"], old["position_mm"]) < 1e-6
         assert math.dist(new["displacement_mm"], old["displacement_mm"]) < 1e-8
         assert math.isclose(new["von_mises_mpa"], old["von_mises_mpa"], abs_tol=1e-5)
-    assert client.call("inspect_fem_analysis", **doc, analysis_id=setup["analysis_id"])[
-        "saved_result_ids"
-    ] == [saved["result_id"]]
+    result_ids = client.call(
+        "inspect_fem_analysis", **doc, analysis_id=setup["analysis_id"]
+    )["saved_result_ids"]
+    assert saved["result_id"] in result_ids
+    if post is not None:
+        report = client.call("inspect_fem_result_pipeline", **doc, **post)
+        assert not report["stale"] and report["cell_count"] > 0, report
+        assert report["visible"] and report["displayed_field"] == "Displacement", report
     client.call(
         "set_object_placement",
         **doc,
@@ -177,6 +188,8 @@ def fem_refinement_workflow(client: Client, directory: Path) -> None:
         translation_mm={"x": 20.002, "y": 0, "z": 0},
     )
     assert client.call("inspect_saved_fem_result", **result)["stale"]
+    if post is not None:
+        assert client.call("inspect_fem_result_pipeline", **doc, **post)["stale"]
     assert client.call("discard_document", **doc)["state"] == "closed"
     print(
         f"FEM refinement: {first['mesh']['volume_elements']} to {second['mesh']['volume_elements']} "

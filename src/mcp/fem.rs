@@ -16,6 +16,7 @@ use crate::rpc::{
         ReadSavedFemResult, RepairFemMaterialRegions, SaveFemResult, SavedFemResultTarget,
         SetFemMeshRegion, StartFemAnalysis,
     },
+    fem_post,
 };
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -290,6 +291,89 @@ struct SavedResult {
     stale: bool,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ResultPipeline {
+    document_id: String,
+    pipeline_id: String,
+    output_id: String,
+    result_ids: Vec<String>,
+    filter_ids: Vec<String>,
+    run_id: String,
+    input_revision: String,
+    mesh_revision: String,
+    gmsh_version: String,
+    calculix_version: String,
+    element_order: u8,
+    field: fem_post::Field,
+    unit: String,
+    displayed_field: String,
+    visible: bool,
+    frame: Option<ResultFrame>,
+    frame_index: u32,
+    frame_count: u32,
+    point_count: u32,
+    cell_count: u32,
+    #[schemars(description = "Minimum and maximum for X, Y, and Z, in that order.")]
+    bounds_mm: Option<[f64; 6]>,
+    playing: bool,
+    stale: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct FieldExtremum {
+    position_mm: [f64; 3],
+    value: Vec<f64>,
+    #[schemars(description = "Vector norm for vector fields, or the signed scalar value.")]
+    magnitude: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct FieldSample {
+    position_mm: [f64; 3],
+    #[schemars(description = "Null if the point is outside the evaluated mesh.")]
+    value: Option<Vec<f64>>,
+    reference_value: Option<Vec<f64>>,
+    difference_magnitude: Option<f64>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct FieldIntegral {
+    #[schemars(
+        description = "Length, area, or volume unit. Multiply it by the field unit for the integral."
+    )]
+    measure: String,
+    size: f64,
+    value: Vec<f64>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ResultPipelineQuery {
+    pipeline: ResultPipeline,
+    reference: Option<ResultPipeline>,
+    minimum: Option<FieldExtremum>,
+    maximum: Option<FieldExtremum>,
+    samples: Vec<FieldSample>,
+    rms_difference: Option<f64>,
+    integral: Option<FieldIntegral>,
+    #[schemars(description = "Unfiltered source reactions and section resultants when available.")]
+    source_summary: Option<Summary>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ResultPipelineFile {
+    path: String,
+    size_bytes: u64,
+    #[schemars(
+        description = "Unit of the selected field in the exported VTU. Coordinates are in millimeters."
+    )]
+    field_unit: String,
+    #[schemars(
+        description = "Multiply exported field values by this number to get pipeline.unit."
+    )]
+    scale_to_query_unit: f64,
+    pipeline: ResultPipeline,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CompareFemRuns {
@@ -431,6 +515,77 @@ async fn convergence(
 
 #[tool_router(router = fem_tools, vis = "pub(super)")]
 impl CadelaServer {
+    #[tool(
+        description = "Create a saveable native FreeCAD result pipeline from saved results of one run, with field coloring and optional warp, scalar clip, or plane filter.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn create_fem_result_pipeline(
+        &self,
+        Parameters(args): Parameters<fem_post::Create>,
+    ) -> Result<Json<ResultPipeline>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::CreateFemResultPipeline(args))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Inspect the current output, filter IDs, active frame and provenance of a saved FEM result pipeline.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn inspect_fem_result_pipeline(
+        &self,
+        Parameters(args): Parameters<fem_post::Target>,
+    ) -> Result<Json<ResultPipeline>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::InspectFemResultPipeline(args))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Select a zero-based pipeline frame, play the remaining frames at an interval, or animate one oscillation of a warped mode shape.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn set_fem_result_frame(
+        &self,
+        Parameters(args): Parameters<fem_post::SetFrame>,
+    ) -> Result<Json<ResultPipeline>, CallToolResult> {
+        tool_result(self.options.model(Command::SetFemResultFrame(args)).await)
+    }
+
+    #[tool(
+        description = "Find extrema on the evaluated FEM output, interpolate at points, optionally integrate over the output mesh, and compare the same field on another pipeline at shared coordinates.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn query_fem_result_pipeline(
+        &self,
+        Parameters(args): Parameters<fem_post::Query>,
+    ) -> Result<Json<ResultPipelineQuery>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::QueryFemResultPipeline(args))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Export the current FEM pipeline frame, including filtered geometry and fields, to a new VTU file. Return the run, mesh, frame and model provenance.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn export_fem_result_pipeline(
+        &self,
+        Parameters(args): Parameters<fem_post::Export>,
+    ) -> Result<Json<ResultPipelineFile>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::ExportFemResultPipeline(args))
+                .await,
+        )
+    }
+
     #[tool(
         description = "Compare completed runs from one current analysis revision, ordered from coarsest to finest maximum element size. Reports mesh quality, reactions, and signed changes in peak displacement and stress.",
         annotations(read_only_hint = true, open_world_hint = false)

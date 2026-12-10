@@ -430,6 +430,11 @@ pub(crate) fn is_fem(command: &Command) -> bool {
             | Command::ReadFemResults(_)
             | Command::ExportFemResults(_)
             | Command::ExportFemSolverFiles(_)
+            | Command::CreateFemResultPipeline(_)
+            | Command::InspectFemResultPipeline(_)
+            | Command::SetFemResultFrame(_)
+            | Command::QueryFemResultPipeline(_)
+            | Command::ExportFemResultPipeline(_)
     )
 }
 

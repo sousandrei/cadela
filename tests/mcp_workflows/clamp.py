@@ -4,6 +4,7 @@ from pathlib import Path
 from .cam import clamp_cam_workflow
 from .client import Client, close_document
 from .fem import FEM_STEEL, clamp_fem_assembly, start_fem_run
+from .fem_post import available
 
 
 def build_clamp_jaw(client: Client) -> tuple[dict[str, str], str, str, str, str]:
@@ -234,6 +235,44 @@ def clamp_jaw_workflow(
         print(
             "Reopened clamp transferred the 100 N load with its saved material regions."
         )
+        if available(client):
+            reopened = check_clamp_pipeline(client, reopened, rerun["run_id"], path)
         client.call("discard_document", document_id=reopened)
     else:
         close_document(client, reopened)
+
+
+def check_clamp_pipeline(
+    client: Client, document_id: str, run_id: str, path: str
+) -> str:
+    doc = {"document_id": document_id}
+    result = client.call("save_fem_result", **doc, run_id=run_id)
+    pipeline = client.call(
+        "create_fem_result_pipeline",
+        **doc,
+        result_ids=[result["result_id"]],
+        field="von_mises",
+        warp_scale=10,
+    )
+    client.call("save_document", **doc)
+    close_document(client, document_id)
+    doc["document_id"] = client.call("open_document", path=path)["document_id"]
+    query = client.call(
+        "query_fem_result_pipeline", **doc, pipeline_id=pipeline["pipeline_id"]
+    )
+    restored = query["pipeline"]
+    assert restored["visible"] and not restored["stale"], restored
+    assert restored["displayed_field"] == "von Mises Stress", restored
+    assert restored["bounds_mm"] == pipeline["bounds_mm"], restored
+    assert math.isclose(
+        query["maximum"]["magnitude"],
+        result["result"]["max_von_mises_mpa"],
+        rel_tol=1e-6,
+    ), query
+    support = next(
+        row
+        for row in query["source_summary"]["reactions"]
+        if row["node_set"].startswith("FIXED")
+    )
+    assert math.isclose(support["force_n"][0], -100, rel_tol=1e-4), support
+    return doc["document_id"]

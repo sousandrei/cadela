@@ -3,6 +3,7 @@ from pathlib import Path
 
 from .client import Client, close_document
 from .fem import FEM_STEEL, start_fem_run
+from .fem_post import available, check_thermal
 from .fem_structural import _nodes
 
 INCREMENTS = {
@@ -162,10 +163,21 @@ def fem_thermal_workflow(client: Client, directory: Path) -> None:
     ), early
     transient = client.call("save_fem_result", **target, frame=frames[0]["index"])
     assert transient["frame"] == early["frame"], transient
+    post = None
+    if available(client):
+        final = client.call("save_fem_result", **target)
+        post = check_thermal(
+            client, doc, transient["result_id"], final["result_id"], expected
+        )
     path = str(directory / "Thermoelastic result.FCStd")
     client.call("save_document_as", **doc, path=path)
     close_document(client, doc["document_id"])
     doc["document_id"] = client.call("open_document", path=path)["document_id"]
+    if post is not None:
+        pipeline = client.call("inspect_fem_result_pipeline", **doc, **post)
+        assert pipeline["frame"]["time_s"] == duration and not pipeline["stale"], (
+            pipeline
+        )
     assert (
         client.call(
             "read_saved_fem_result", **doc, result_id=transient["result_id"], limit=3

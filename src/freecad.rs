@@ -39,6 +39,7 @@ impl Options {
         rpc::spreadsheet::validate(&command)?;
         rpc::material::validate(&command)?;
         rpc::fem::validate(&command)?;
+        rpc::fem_post::validate(&command)?;
         rpc::fem_mesh::validate(&command)?;
         rpc::cam::validate(&command)?;
         rpc::techdraw::validate(&command)?;
