@@ -66,10 +66,24 @@ def _material(
     ]
 
 
+def _check_region_overlap(
+    name: str, shape: Part.Shape, earlier: dict[str, Part.Shape]
+) -> None:
+    for other_name, other in earlier.items():
+        if (
+            shape.BoundBox.intersect(other.BoundBox)
+            and shape.common(other).Volume > 1e-8
+        ):
+            raise CommandError(
+                "overlapping_fem_regions", f"{other_name} and {name} overlap."
+            )
+
+
 def _regions(
     document: App.Document, configured: tuple[requests.SolidRegion, ...]
 ) -> dict[str, Region]:
     regions = {}
+    shapes: dict[str, Part.Shape] = {}
     for index, item in enumerate(configured, 1):
         obj = require_object(document, item.object_id)
         shape = shape_in_document(obj)
@@ -78,15 +92,8 @@ def _regions(
                 "invalid_fem_geometry",
                 f"{obj.Name} must resolve to one valid closed solid.",
             )
-        for earlier in regions.values():
-            if (
-                shape.BoundBox.intersect(earlier.shape.BoundBox)
-                and shape.common(earlier.shape).Volume > 1e-8
-            ):
-                raise CommandError(
-                    "overlapping_fem_regions",
-                    f"{earlier.source.Name} and {obj.Name} overlap.",
-                )
+        _check_region_overlap(obj.Name, shape, shapes)
+        shapes[obj.Name] = shape
         values, card_id = _material(item.material)
         regions[obj.Name] = Region(obj, shape.Solids[0], index, values, card_id)
     return regions
@@ -128,6 +135,80 @@ def _same_region(source: Part.Shape, compound_solid: Part.Shape) -> bool:
     )
 
 
+def material_references(
+    setup: fem.Setup, member: App.DocumentObject
+) -> list[tuple[App.DocumentObject, tuple[str, ...]]]:
+    references = member.References
+    if len(references) == 1:
+        obj, names = references[0]
+        if obj is not None and tuple(names) == ("",):
+            for index, component in enumerate(getattr(setup.source, "Links", []), 1):
+                if obj == component:
+                    return [(setup.source, (f"Solid{index}",))]
+    return references
+
+
+def _material_members(setup: fem.Setup) -> dict[str, App.DocumentObject]:
+    return {
+        member.Name: member
+        for member in setup.analysis.Group
+        if member.isDerivedFrom("App::MaterialObjectPython")
+    }
+
+
+def _current_components(setup: fem.Setup) -> dict[str, App.DocumentObject]:
+    components: list[App.DocumentObject] = getattr(setup.source, "Links", [])
+    by_name = {obj.Name: obj for obj in components if obj is not None}
+    count = getattr(setup.analysis, "CadelaFemComponentCount", 1)
+    shape = require_shape(setup.source)
+    if not (
+        2 <= count == len(by_name) == len(components) == len(shape.Solids)
+        and shape.isValid()
+    ):
+        raise CommandError(
+            "invalid_fem_regions",
+            "The multipart analysis needs distinct, valid linked solids.",
+        )
+    shapes: dict[str, Part.Shape] = {}
+    for obj, solid in zip(components, shape.Solids, strict=True):
+        source = shape_in_document(obj)
+        if len(source.Solids) != 1 or not _same_region(source, solid):
+            raise CommandError(
+                "invalid_fem_regions",
+                f"Could not verify the current compound solid for {obj.Name}.",
+            )
+        _check_region_overlap(obj.Name, source, shapes)
+        shapes[obj.Name] = source
+    return by_name
+
+
+def prepare_material_references(setup: fem.Setup) -> None:
+    components = _current_components(setup)
+    members = _material_members(setup)
+    expected = {f"Solid{index}" for index in range(1, len(components) + 1)}
+    assigned: set[str] = set()
+    for member in members.values():
+        references = material_references(setup, member)
+        if len(references) != 1:
+            break
+        obj, names = references[0]
+        if (
+            obj != setup.source
+            or len(names) != 1
+            or names[0] not in expected - assigned
+        ):
+            break
+        assigned.add(names[0])
+        member.References = [(obj, list(names))]
+    else:
+        if assigned == expected:
+            return
+    raise CommandError(
+        "invalid_fem_regions",
+        "Assign one material to each linked solid in the multipart analysis.",
+    )
+
+
 def _interface(
     document: App.Document,
     item: requests.Tie | requests.Contact,
@@ -158,48 +239,28 @@ def repair_material_regions(
     setup = fem.analysis_setup(args)
     document = setup.analysis.Document
     document_files._ensure_idle(document)
-    material_members = {
-        member.Name: member
-        for member in setup.analysis.Group
-        if member.isDerivedFrom("App::MaterialObjectPython")
-    }
-    components: list[App.DocumentObject] = getattr(setup.source, "Links", [])
-    count = getattr(setup.analysis, "CadelaFemComponentCount", 1)
-    shape = require_shape(setup.source)
-    solid_ids = {obj.Name: index for index, obj in enumerate(components, 1)}
+    material_members = _material_members(setup)
+    components = _current_components(setup)
     if not (
-        2
-        <= count
-        == len(solid_ids)
-        == len(material_members)
-        == len(shape.Solids)
-        == len(args.assignments)
+        len(material_members) == len(components) == len(args.assignments)
         and {item.material_id for item in args.assignments} == set(material_members)
-        and {item.object_id for item in args.assignments} == set(solid_ids)
-        and shape.isValid()
+        and {item.object_id for item in args.assignments} == set(components)
     ):
         raise CommandError(
             "invalid_fem_regions",
             "Assign every existing material to a distinct linked solid in the multipart analysis.",
         )
-    for obj, solid in zip(components, shape.Solids, strict=True):
-        source = shape_in_document(obj)
-        if len(source.Solids) != 1 or not _same_region(source, solid):
-            raise CommandError(
-                "invalid_fem_regions",
-                f"Could not verify the current compound solid for {obj.Name}.",
-            )
     with undoable_transaction(document, "Repair FEM material regions"):
         expected = []
         for item in args.assignments:
             member = material_members[item.material_id]
-            name = f"Solid{solid_ids[item.object_id]}"
-            member.References = [(setup.source, [name])]
-            expected.append((member, name))
+            component = components[item.object_id]
+            member.References = [(component, [""])]
+            expected.append((member, component))
         document.recompute()
-        for member, name in expected:
+        for member, component in expected:
             if [(obj, tuple(names)) for obj, names in member.References] != [
-                (setup.source, (name,))
+                (component, ("",))
             ]:
                 raise CommandError(
                     "invalid_fem_regions",
@@ -242,7 +303,8 @@ def create_analysis(args: requests.CreateMultipartFemAnalysis) -> fem.Analysis:
             member.Material = fem.elastic_values(
                 replace(part.values, name=f"Region{part.solid_index}")
             )
-            member.References = [(compound, [f"Solid{part.solid_index}"])]
+            # Saving a compound subshape link can lose its mapped name after restore.
+            member.References = [(part.source, [""])]
             if part.card_id is not None:
                 member.UUID = part.card_id
             analysis.addObject(member)

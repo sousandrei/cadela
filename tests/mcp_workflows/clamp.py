@@ -175,9 +175,12 @@ def clamp_jaw_workflow(
         fem_run = start_fem_run(client, doc, setup["analysis_id"])
     cam_job = clamp_cam_workflow(client, directory, doc, mirror) if machine else None
     assembly_run = clamp_fem_assembly(client, doc, body) if analyze_assembly else None
+    assembly_analysis = None
     client.call("set_named_parameter", **doc, alias="JawWidth", value=46, unit="mm")
     if assembly_run is not None:
-        assert client.call("inspect_fem_run", **doc, run_id=assembly_run)["stale"]
+        report = client.call("inspect_fem_run", **doc, run_id=assembly_run)
+        assert report["stale"], report
+        assembly_analysis = report["analysis_id"]
     if cam_job is not None:
         assert client.call("inspect_cam_job", **cam_job)["stale"]
         response = client.request(
@@ -217,7 +220,20 @@ def clamp_jaw_workflow(
         client.call("inspect_body", document_id=reopened, body_id=body)["tip_id"]
         == mirror
     )
-    if analyze_assembly:
+    if assembly_analysis is not None:
+        target = {"document_id": reopened, "analysis_id": assembly_analysis}
+        report = client.call("inspect_fem_analysis", **target)
+        assert report["missing_reference_count"] == 0, report
+        rerun = start_fem_run(client, {"document_id": reopened}, assembly_analysis)
+        support = next(
+            row
+            for row in rerun["result"]["reactions"]
+            if row["node_set"].startswith("FIXED")
+        )
+        assert math.isclose(support["force_n"][0], -100, rel_tol=1e-4), support
+        print(
+            "Reopened clamp transferred the 100 N load with its saved material regions."
+        )
         client.call("discard_document", document_id=reopened)
     else:
         close_document(client, reopened)

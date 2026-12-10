@@ -250,6 +250,20 @@ def multipart_fem_workflow(client: Client, directory: Path) -> None:
     assert math.isclose(
         rerun["result"]["max_displacement_mm"], expected, rel_tol=0.06
     ), rerun
+    client.call(
+        "set_object_placement",
+        document_id=reopened,
+        object_id=right,
+        translation_mm={"x": 19.5, "y": 0, "z": 0},
+    )
+    overlap = client.request(
+        "tools/call",
+        {
+            "name": "start_fem_analysis",
+            "arguments": {"document_id": reopened, "analysis_id": setup["analysis_id"]},
+        },
+    )
+    assert overlap["isError"] and "overlapping_fem_regions" in str(overlap), overlap
     client.call("discard_document", document_id=reopened)
 
 

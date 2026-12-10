@@ -450,17 +450,23 @@ def _reference_valid(obj: App.DocumentObject | None, name: str | None) -> bool:
 
 
 def _analysis_references(setup: Setup) -> list[AnalysisReference]:
+    from .fem_assembly import material_references
+
     references: list[AnalysisReference] = []
     multipart = getattr(setup.analysis, "CadelaFemComponentCount", 1) > 1
     for member in [*setup.analysis.Group, *setup.mesh.MeshGroupList]:
         if not hasattr(member, "References"):
             continue
-        if member.isDerivedFrom("App::MaterialObjectPython") and not (
-            multipart or setup.is_elmer
-        ):
+        is_material = member.isDerivedFrom("App::MaterialObjectPython")
+        if is_material and not (multipart or setup.is_elmer):
             continue
         proxy_type = getattr(getattr(member, "Proxy", None), "Type", "")
-        properties = [("References", member.References)]
+        links = (
+            material_references(setup, member)
+            if multipart and is_material
+            else member.References
+        )
+        properties = [("References", links)]
         if not member.References and proxy_type in {
             "Fem::ElementGeometry1D",
             "Fem::ElementGeometry2D",
@@ -671,7 +677,20 @@ def _revision(setup: Setup) -> str:
                 "_ElementMapVersion",
             }:
                 continue
-            signature.update(repr((name, getattr(obj, name))).encode())
+            value = getattr(obj, name)
+            if (
+                name == "References"
+                and obj.isDerivedFrom("App::MaterialObjectPython")
+                and getattr(setup.analysis, "CadelaFemComponentCount", 1) > 1
+                and any(
+                    ref is not None and tuple(names) == ("",) for ref, names in value
+                )
+            ):
+                value = [
+                    (ref.Name if ref is not None else None, names)
+                    for ref, names in value
+                ]
+            signature.update(repr((name, value)).encode())
     return signature.hexdigest()
 
 
@@ -776,6 +795,7 @@ def register_run(job: Job) -> Run:
 
 def start_analysis(args: fem.StartFemAnalysis) -> Run:
     from . import fem_elmer
+    from .fem_assembly import prepare_material_references
     from .fem_meshing import expected_hexahedra
     from .fem_structural import validate_element_order, validate_source
 
@@ -856,6 +876,8 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
                 "invalid_fem_geometry",
                 "The FEM source could not be copied into the snapshot.",
             )
+        if component_count > 1:
+            prepare_material_references(cloned)
         if not cloned.is_elmer:
             cloned.solver.SplitInputWriter = False
         if args.max_element_size_mm is not None:
