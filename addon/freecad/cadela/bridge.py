@@ -300,6 +300,7 @@ class Bridge:
                 fem_mesh.ExportFemMesh,
                 fem.StartFemAnalysis,
                 fem.ExportFemResults,
+                fem.ExportFemSolverFiles,
                 cam.CreateCamJob,
                 cam.ConfigureCamSetup,
                 cam.SimulateCamStock,

@@ -12,7 +12,7 @@ use crate::rpc::{
     Command,
     fem::{
         ConfigureFemMesh, CreateFemAnalysis, CreateMultipartFemAnalysis, ExportFemResults,
-        FemAnalysisTarget, FemRunTarget, ReadFemResults, ReadSavedFemResult,
+        ExportFemSolverFiles, FemAnalysisTarget, FemRunTarget, ReadFemResults, ReadSavedFemResult,
         RepairFemMaterialRegions, SavedFemResultTarget, SetFemMeshRegion, StartFemAnalysis,
     },
 };
@@ -42,6 +42,8 @@ struct AnalysisInspection {
     source_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     analysis_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    solver: Option<String>,
     region_object_ids: Vec<String>,
     references: Vec<AnalysisReference>,
     missing_reference_count: u32,
@@ -84,6 +86,7 @@ enum State {
 #[serde(rename_all = "snake_case")]
 enum Phase {
     Meshing,
+    Converting,
     Solving,
 }
 
@@ -189,6 +192,10 @@ pub(super) struct Run {
     stale: bool,
     gmsh_version: Option<String>,
     calculix_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    solver: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    solver_version: Option<String>,
     mesh: Option<MeshSummary>,
     result: Option<Summary>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -560,5 +567,20 @@ impl CadelaServer {
         Parameters(args): Parameters<ExportFemResults>,
     ) -> Result<Json<ResultsFile>, CallToolResult> {
         tool_result(self.options.model(Command::ExportFemResults(args)).await)
+    }
+
+    #[tool(
+        description = "Export a completed FEM run's native solver input or result files to a new ZIP archive. Elmer input includes its SIF and named mesh. CalculiX input includes its INP deck.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn export_fem_solver_files(
+        &self,
+        Parameters(args): Parameters<ExportFemSolverFiles>,
+    ) -> Result<Json<ResultsFile>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::ExportFemSolverFiles(args))
+                .await,
+        )
     }
 }

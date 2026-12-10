@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Any, Literal, TypedDict
 from uuid import uuid4
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import FreeCAD as App
 
@@ -30,8 +31,9 @@ from .native import (
 from .protocol import CommandError, fem
 
 State = Literal["running", "completed", "failed", "canceled"]
-Phase = Literal["meshing", "solving"]
+Phase = Literal["meshing", "converting", "solving"]
 Vector = tuple[float, float, float]
+Backend = Literal["calculix", "calculix_native", "elmer"]
 MAX_NODES = 150_000
 MAX_RETAINED_RUNS = 4
 PHASE_TIMEOUT_SECONDS = 600
@@ -70,6 +72,7 @@ class MeshSettings(TypedDict):
 
 class AnalysisInspection(Analysis):
     analysis_type: str
+    solver: str
     source_id: str
     region_object_ids: list[str]
     references: list[AnalysisReference]
@@ -127,6 +130,8 @@ class Run(TypedDict):
     stale: bool
     gmsh_version: str | None
     calculix_version: str | None
+    solver: str | None
+    solver_version: str | None
     mesh: MeshSummary | None
     result: Summary | None
     analysis_type: str | None
@@ -168,6 +173,22 @@ class Setup:
     solver: App.DocumentObject
     source: App.DocumentObject
 
+    @property
+    def is_elmer(self) -> bool:
+        return self.solver.Proxy.Type == "Fem::SolverElmer"
+
+    @property
+    def backend(self) -> Backend:
+        if self.is_elmer:
+            return "elmer"
+        if self.solver.Proxy.Type == "Fem::SolverCalculiX":
+            return "calculix_native"
+        return "calculix"
+
+    @property
+    def analysis_type(self) -> str:
+        return "static" if self.is_elmer else self.solver.AnalysisType
+
 
 @dataclass
 class Job:
@@ -181,9 +202,12 @@ class Job:
     snapshot_id: str | None
     directory: TemporaryDirectory[str]
     mesh_driver: Any
-    ccx: str | None
+    solver_executable: str | None
     gmsh_version: str | None
     calculix_version: str | None
+    solver: Backend | None = None
+    solver_version: str | None = None
+    elmer_grid: str | None = None
     source_id: str | None = None
     mesher: Literal["gmsh", "netgen"] = "gmsh"
     hex_divisions: int | None = None
@@ -287,11 +311,13 @@ def create_analysis(args: fem.CreateFemAnalysis) -> Analysis:
     if args.geometry is None:
         _validate_solid(source)
     with undoable_transaction(document, "Create FEM analysis"):
-        setup = create_setup(document, source, args.max_element_size_mm)
+        setup = create_setup(document, source, args.max_element_size_mm, args.solver)
         if args.geometry is not None:
             configure(setup, args.geometry)
         material = ObjectsFem.makeMaterialSolid(document)
         material.Material = elastic_values(args.material)
+        if setup.is_elmer:
+            material.References = [(source, ["Solid1"])]
         setup.analysis.addObject(material)
         if args.study is not None:
             fem_studies.configure(setup, material, args.study)
@@ -306,7 +332,10 @@ def create_analysis(args: fem.CreateFemAnalysis) -> Analysis:
 
 
 def create_setup(
-    document: App.Document, source: App.DocumentObject, size_mm: float
+    document: App.Document,
+    source: App.DocumentObject,
+    size_mm: float,
+    backend: Backend = "calculix",
 ) -> Setup:
     import ObjectsFem
 
@@ -314,11 +343,20 @@ def create_setup(
     analysis.addProperty("App::PropertyString", "CadelaFemId", "Cadela")
     analysis.CadelaFemId = str(uuid4())
     analysis.setEditorMode("CadelaFemId", 1)
-    solver = ObjectsFem.makeSolverCalculiXCcxTools(document)
-    solver.AnalysisType = "static"
-    solver.GeometricalNonlinearity = False
-    solver.MaterialNonlinearity = False
-    solver.SplitInputWriter = False
+    if backend == "elmer":
+        from .fem_elmer import create_solver
+
+        solver = create_solver(document)
+    else:
+        solver = (
+            ObjectsFem.makeSolverCalculiX(document)
+            if backend == "calculix_native"
+            else ObjectsFem.makeSolverCalculiXCcxTools(document)
+        )
+        solver.AnalysisType = "static"
+        solver.GeometricalNonlinearity = False
+        solver.MaterialNonlinearity = False
+        solver.SplitInputWriter = False
     mesh = ObjectsFem.makeMeshGmsh(document)
     mesh.Shape = source
     mesh.ElementDimension = "3D"
@@ -365,18 +403,32 @@ def _setup(analysis: App.DocumentObject) -> Setup:
     solvers = [
         obj
         for obj in group
-        if getattr(getattr(obj, "Proxy", None), "Type", "") == "Fem::SolverCcxTools"
+        if getattr(getattr(obj, "Proxy", None), "Type", "")
+        in {"Fem::SolverCcxTools", "Fem::SolverCalculiX", "Fem::SolverElmer"}
     ]
     if len(meshes) != 1 or len(solvers) != 1 or meshes[0].Shape is None:
         raise CommandError(
-            "invalid_fem_analysis", "Keep one native Gmsh mesh and one CalculiX solver."
+            "invalid_fem_analysis",
+            "Keep one native Gmsh mesh and one supported solver.",
         )
     mesh, solver = meshes[0], solvers[0]
-    if solver.AnalysisType not in {"static", "frequency", "buckling", "thermomech"}:
+    setup = Setup(analysis, mesh, solver, mesh.Shape)
+    if setup.analysis_type not in {"static", "frequency", "buckling", "thermomech"}:
         raise CommandError(
             "invalid_fem_analysis", "Use a supported CalculiX analysis type."
         )
-    return Setup(analysis, mesh, solver, mesh.Shape)
+    if setup.is_elmer and (
+        mesh.ElementDimension != "3D"
+        or solver.SimulationType != "Steady State"
+        or len(solver.Group) != 1
+        or solver.Group[0].Proxy.Type != "Fem::EquationElmerElasticity"
+        or solver.Group[0].EigenAnalysis
+    ):
+        raise CommandError(
+            "invalid_fem_analysis",
+            "Use one steady Elmer elasticity equation on a solid mesh.",
+        )
+    return setup
 
 
 def analysis_setup(args: fem.InspectFemAnalysis) -> Setup:
@@ -399,7 +451,9 @@ def _analysis_references(setup: Setup) -> list[AnalysisReference]:
     for member in [*setup.analysis.Group, *setup.mesh.MeshGroupList]:
         if not hasattr(member, "References"):
             continue
-        if member.isDerivedFrom("App::MaterialObjectPython") and not multipart:
+        if member.isDerivedFrom("App::MaterialObjectPython") and not (
+            multipart or setup.is_elmer
+        ):
             continue
         proxy_type = getattr(getattr(member, "Proxy", None), "Type", "")
         properties = [("References", member.References)]
@@ -455,7 +509,8 @@ def inspect_analysis(args: fem.InspectFemAnalysis) -> AnalysisInspection:
         ),
         "truncated": len(references) > 256,
         "mesh_settings": _mesh_settings(setup),
-        "analysis_type": setup.solver.AnalysisType,
+        "analysis_type": setup.analysis_type,
+        "solver": setup.backend,
         "saved_result_ids": [
             item.Name
             for item in setup.analysis.InList
@@ -484,7 +539,7 @@ def _mesh_settings(setup: Setup) -> MeshSettings:
         "element_order": 1 if setup.mesh.ElementOrder == "1st" else 2,
         "hex_divisions": transfinite_divisions(setup.mesh),
         "element_dimension": setup.mesh.ElementDimension,
-        "model_space": setup.solver.ModelSpace,
+        "model_space": "3D" if setup.is_elmer else setup.solver.ModelSpace,
         "regions": [
             {
                 "region_id": member.Name,
@@ -500,6 +555,8 @@ def configure_mesh(args: fem.ConfigureFemMesh) -> AnalysisInspection:
     from .fem_structural import validate_element_order
 
     setup = analysis_setup(args)
+    if setup.is_elmer and args.hex_divisions is not None:
+        raise CommandError("invalid_fem_mesh", "Use tetrahedral elements for Elmer.")
     if args.hex_divisions is not None and setup.mesh.ElementDimension != "3D":
         raise CommandError(
             "invalid_hexa_geometry", "Choose a solid analysis for hexahedra."
@@ -581,7 +638,8 @@ def _revision(setup: Setup) -> str:
                 (group.Name, group.Label, group.UseLabel, group.Suppressed, references)
             ).encode()
         )
-    for obj in sorted(setup.analysis.Group, key=lambda member: member.Name):
+    members = [*setup.analysis.Group, *(setup.solver.Group if setup.is_elmer else [])]
+    for obj in sorted(members, key=lambda member: member.Name):
         signature.update(repr((obj.Name, obj.TypeId)).encode())
         if (plasticity := getattr(obj, "Nonlinear", None)) is not None:
             signature.update(
@@ -713,6 +771,7 @@ def register_run(job: Job) -> Run:
 
 
 def start_analysis(args: fem.StartFemAnalysis) -> Run:
+    from . import fem_elmer
     from .fem_meshing import expected_hexahedra
     from .fem_structural import validate_element_order, validate_source
 
@@ -768,9 +827,14 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
             f"Inspect the FEM analysis and repair unresolved references on {', '.join(missing[:8])}.",
         )
     ensure_run_available()
-    gmsh, ccx = _binary("Gmsh", "gmsh"), _binary("Ccx", "ccx")
+    gmsh = _binary("Gmsh", "gmsh")
     gmsh_version = _version(gmsh, "--version", "Gmsh")
-    ccx_version = _version(ccx, "-v", "CalculiX")
+    if setup.is_elmer:
+        executable, grid = fem_elmer.require_dependencies()
+        version = _version(executable, "-v", "Elmer")
+    else:
+        executable, grid = _binary("Ccx", "ccx"), None
+        version = _version(executable, "-v", "CalculiX")
     revision = _revision(setup)
     run_id = str(uuid4())
     work = TemporaryDirectory(prefix="cadela-fem-")
@@ -788,7 +852,8 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
                 "invalid_fem_geometry",
                 "The FEM source could not be copied into the snapshot.",
             )
-        cloned.solver.SplitInputWriter = False
+        if not cloned.is_elmer:
+            cloned.solver.SplitInputWriter = False
         if args.max_element_size_mm is not None:
             cloned.mesh.CharacteristicLengthMax = f"{args.max_element_size_mm} mm"
         driver = prepare_gmsh(cloned.mesh, work.name)
@@ -804,16 +869,20 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
             snapshot_id,
             work,
             driver,
-            ccx,
+            executable,
             gmsh_version,
-            ccx_version,
+            None if setup.is_elmer else version,
+            solver=setup.backend,
+            solver_version=version,
+            elmer_grid=grid,
             element_order=settings["element_order"],
             hex_divisions=divisions,
             expected_hex_count=expected_hex_count,
-            analysis_type=setup.solver.AnalysisType,
-            pure_heat=setup.solver.AnalysisType == "thermomech"
+            analysis_type=setup.analysis_type,
+            pure_heat=setup.analysis_type == "thermomech"
             and setup.solver.ThermoMechType == "pure heat transfer",
-            track_increments=(
+            track_increments=not setup.is_elmer
+            and (
                 setup.solver.GeometricalNonlinearity
                 or setup.solver.MaterialNonlinearity
                 or setup.solver.AnalysisType == "thermomech"
@@ -872,7 +941,11 @@ def _start_solver(job: Job) -> None:
     from .fem_mesh import snapshot_mesh
     from .fem_meshing import hexa_summary, triangle_summary
 
-    if job.snapshot_id is None or job.analysis_id is None or job.ccx is None:
+    if (
+        job.snapshot_id is None
+        or job.analysis_id is None
+        or job.solver_executable is None
+    ):
         raise RuntimeError("The FEM run has no solver snapshot.")
     driver = job.mesh_driver
     driver.update_properties()
@@ -904,21 +977,45 @@ def _start_solver(job: Job) -> None:
     multipart = getattr(analysis, "CadelaFemComponentCount", 1) > 1
     material_elements = _prepare_material_groups(setup) if multipart else {}
     job.mesh_snapshot = snapshot_mesh(setup.mesh, setup.source)
-    solver = FemToolsCcx(analysis, setup.solver)
-    solver.setup_working_dir(job.directory.name)
-    solver.update_objects()
-    if diagnostic := solver.check_prerequisites():
-        raise RuntimeError(diagnostic)
-    if multipart:
-        deck = _write_multipart_deck(solver, material_elements)
+    if setup.is_elmer:
+        from .fem_elmer import convert_mesh
+
+        convert_mesh(job, setup)
+        return
+    if setup.backend == "calculix_native":
+        deck = _prepare_native_calculix(setup, job.directory.name)
     else:
-        solver.write_inp_file()
-        deck = Path(solver.inp_file_name)
+        solver = FemToolsCcx(analysis, setup.solver)
+        solver.setup_working_dir(job.directory.name)
+        solver.update_objects()
+        if diagnostic := solver.check_prerequisites():
+            raise RuntimeError(diagnostic)
+        if multipart:
+            deck = _write_multipart_deck(solver, material_elements)
+        else:
+            solver.write_inp_file()
+            deck = Path(solver.inp_file_name)
     if not deck.is_file() or deck.stat().st_size == 0:
         raise RuntimeError("FreeCAD did not produce a CalculiX input deck.")
     job.deck = deck
     job.phase = "solving"
-    _launch(job, job.ccx, ["-i", deck.stem])
+    _launch(job, job.solver_executable, ["-i", deck.stem])
+
+
+def _prepare_native_calculix(setup: Setup, work: str) -> Path:
+    from importlib import import_module
+
+    checks = import_module("femtools.checksanalysis")
+    members = import_module("femtools.membertools")
+    tools = import_module("femsolver.calculix.calculixtools")
+    if diagnostic := checks.check_member_for_solver_calculix(
+        setup.analysis, setup.solver, setup.mesh, members.AnalysisMember(setup.analysis)
+    ):
+        raise RuntimeError(diagnostic)
+    setup.solver.WorkingDirectory = work
+    driver = tools.CalculiXTools(setup.solver)
+    driver.prepare()
+    return Path(driver.model_file)
 
 
 def mesh_file_revision(path: Path) -> str:
@@ -1209,8 +1306,17 @@ def advance_runs() -> None:
                 _finish(job, "completed")
             elif job.phase == "meshing":
                 _start_solver(job)
+            elif job.phase == "converting":
+                from .fem_elmer import start_solver
+
+                start_solver(job)
             else:
-                _read_solution(job)
+                if job.solver == "elmer":
+                    from .fem_elmer import read_solution
+
+                    read_solution(job)
+                else:
+                    _read_solution(job)
                 _finish(job, "completed")
         except Exception as error:  # noqa: BLE001 -- Isolate native and process errors to the job.
             job.diagnostic = str(error)[:2048]
@@ -1274,6 +1380,8 @@ def _report(job: Job) -> Run:
         "stale": _stale(job),
         "gmsh_version": job.gmsh_version,
         "calculix_version": job.calculix_version,
+        "solver": job.solver,
+        "solver_version": job.solver_version,
         "mesh": job.mesh,
         "result": job.summary,
         "analysis_type": job.analysis_type,
@@ -1356,3 +1464,32 @@ def _completed_fields(args: fem.RunTarget) -> Job:
             "fem_results_unavailable", "Choose a completed FEM run with nodal fields."
         )
     return job
+
+
+def export_solver_files(args: fem.ExportFemSolverFiles) -> ResultsFile:
+    job = _job(args)
+    if job.state != "completed" or job.deck is None:
+        raise CommandError(
+            "fem_results_unavailable", "Choose a completed native solver run."
+        )
+    work = Path(job.directory.name)
+    if job.solver == "elmer":
+        from .fem_elmer import solver_files
+
+        files = solver_files(work, args.kind)
+    elif args.kind == "input":
+        files = [job.deck]
+    else:
+        files = [job.deck.with_suffix(ext) for ext in (".frd", ".dat", ".sta")]
+    files = [file for file in files if file.is_file()]
+    if not files:
+        raise CommandError(
+            "fem_results_unavailable", "The requested native files are unavailable."
+        )
+    with (
+        _export_file(args.path, (".zip",)) as (staged, path),
+        ZipFile(staged, "w", compression=ZIP_DEFLATED, compresslevel=1) as archive,
+    ):
+        for file in files:
+            archive.write(file, file.relative_to(work).as_posix())
+    return {"path": str(path), "size_bytes": path.stat().st_size, "stale": _stale(job)}

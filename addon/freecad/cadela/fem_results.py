@@ -187,6 +187,11 @@ def save(args: requests.SaveFemResult) -> SavedResult:
     resulttools = import_module("femresult.resulttools")
 
     job = fem._completed(args)
+    if job.solver == "elmer":
+        raise CommandError(
+            "fem_results_unavailable",
+            "Use the Elmer nodal or native result export for this run.",
+        )
     document = require_document(args.document_id)
     document_files._ensure_idle(document)
     if document != job.document or job.deck is None or job.analysis_id is None:

@@ -321,7 +321,7 @@ def start(args: requests.StartFemMesh) -> fem.Run:
         snapshot_id=None,
         directory=TemporaryDirectory(prefix="cadela-mesh-"),
         mesh_driver=None,
-        ccx=None,
+        solver_executable=None,
         gmsh_version=None,
         calculix_version=None,
         source_id=source.Name,

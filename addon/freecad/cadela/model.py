@@ -1,6 +1,4 @@
 from importlib.util import find_spec
-from pathlib import Path
-from shutil import which
 from typing import TypedDict
 
 import FreeCAD as App
@@ -18,6 +16,7 @@ from . import (
     document_files,
     fem,
     fem_assembly,
+    fem_elmer,
     fem_mesh,
     fem_meshing,
     fem_results,
@@ -68,7 +67,6 @@ class Capabilities(TypedDict):
 
 
 def _capabilities() -> Capabilities:
-    bin_dir = Path(App.getHomePath()) / "bin"
     modules = (
         "Part",
         "PartDesign",
@@ -88,8 +86,7 @@ def _capabilities() -> Capabilities:
             "gmsh": fem.dependency_path("Gmsh", "gmsh"),
             "ccx": fem.dependency_path("Ccx", "ccx"),
             "netgen_console": fem_meshing.netgen_console(),
-            "ElmerSolver": which("ElmerSolver", path=str(bin_dir))
-            or which("ElmerSolver"),
+            **fem_elmer.dependencies(),
         },
         "static_fem": fem.available(),
         "cam_milling": cam.available(),
@@ -253,6 +250,8 @@ def execute(request: Request) -> Result | None:
         return fem.read_results(request)
     if isinstance(request, fem_requests.ExportFemResults):
         return fem.export_results(request)
+    if isinstance(request, fem_requests.ExportFemSolverFiles):
+        return fem.export_solver_files(request)
     if isinstance(request, fem_requests.SaveFemResult):
         return fem_results.save(request)
     if isinstance(request, fem_requests.ReadSavedFemResult):

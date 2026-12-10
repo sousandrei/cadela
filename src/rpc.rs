@@ -70,6 +70,7 @@ pub(crate) enum Command {
     CancelFemRun(fem::FemRunTarget),
     ReadFemResults(fem::ReadFemResults),
     ExportFemResults(fem::ExportFemResults),
+    ExportFemSolverFiles(fem::ExportFemSolverFiles),
     SampleAssemblyMotion(assembly_workflows::SampleAssemblyMotion),
     CreateAssemblySimulation(assembly_workflows::CreateAssemblySimulation),
     InspectAssemblySimulation(assembly_workflows::InspectAssemblySimulation),
@@ -1454,6 +1455,7 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::StartFemAnalysis(_)
         | Command::StartFemMesh(_)
         | Command::ExportFemResults(_)
+        | Command::ExportFemSolverFiles(_)
         | Command::CreateDrawingPage(_)
         | Command::SetDrawingTitleBlock(_)
         | Command::CreateDrawingView(_)

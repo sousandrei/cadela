@@ -96,6 +96,8 @@ pub(crate) struct CreateFemAnalysis {
         description = "Object ID of a solid, beam or truss centerline, or shell or 2D face."
     )]
     object_id: String,
+    #[serde(default)]
+    solver: Backend,
     #[serde(skip_serializing_if = "Option::is_none")]
     study: Option<Study>,
     #[schemars(description = "Element section or surface model. Omit for a solid analysis.")]
@@ -109,6 +111,15 @@ pub(crate) struct CreateFemAnalysis {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 32))]
     mechanical_conditions: Vec<MechanicalCondition>,
+}
+
+#[derive(Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Backend {
+    #[default]
+    Calculix,
+    CalculixNative,
+    Elmer,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -333,6 +344,23 @@ pub(crate) struct ExportFemResults {
     path: String,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum SolverArtifact {
+    Input,
+    Result,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExportFemSolverFiles {
+    #[serde(flatten)]
+    target: FemRunTarget,
+    kind: SolverArtifact,
+    #[schemars(description = "Absolute path for a new ZIP archive.")]
+    path: String,
+}
+
 fn element(s: &str, prefix: &str) -> bool {
     s.strip_prefix(prefix).is_some_and(|number| {
         !number.starts_with('0')
@@ -358,6 +386,7 @@ pub(crate) fn is_fem(command: &Command) -> bool {
             | Command::CancelFemRun(_)
             | Command::ReadFemResults(_)
             | Command::ExportFemResults(_)
+            | Command::ExportFemSolverFiles(_)
     )
 }
 
@@ -365,6 +394,26 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
     let document_id = match command {
         Command::CreateFemAnalysis(args) => {
             ensure!(valid_id(&args.object_id), "use a valid analysis source ID");
+            if matches!(args.solver, Backend::Elmer) {
+                ensure!(
+                    args.geometry.is_none()
+                        && args.study.is_none()
+                        && args.mechanical_conditions.is_empty(),
+                    "use a single solid and supported face conditions for Elmer elasticity"
+                );
+                ensure!(
+                    args.boundaries.iter().all(|boundary| {
+                        let target = match boundary {
+                            Boundary::Fixed { element }
+                            | Boundary::Displacement { element, .. }
+                            | Boundary::Force { element, .. }
+                            | Boundary::Pressure { element, .. } => element,
+                        };
+                        element(target, "Face")
+                    }),
+                    "use numbered face boundaries for Elmer elasticity"
+                );
+            }
             validate_material(&args.material)?;
             ensure!(
                 positive(args.max_element_size_mm),
@@ -509,6 +558,14 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 "use an absolute CSV path"
             );
             &args.document_id
+        }
+        Command::ExportFemSolverFiles(args) => {
+            validate_run_id(&args.target.run_id)?;
+            ensure!(
+                absolute_file(&args.path, &["zip"]),
+                "use an absolute ZIP path"
+            );
+            &args.target.document_id
         }
         _ => return Ok(()),
     };

@@ -293,6 +293,7 @@ class CreateFemAnalysis:
     geometry: StructuralGeometry | None = None
     mechanical_conditions: tuple[MechanicalCondition, ...] = ()
     study: Study | None = None
+    solver: Literal["calculix", "calculix_native", "elmer"] = "calculix"
 
 
 @dataclass(frozen=True)
@@ -438,6 +439,12 @@ class ReadFemResults(RunTarget):
 
 @dataclass(frozen=True)
 class ExportFemResults(RunTarget):
+    path: str
+
+
+@dataclass(frozen=True)
+class ExportFemSolverFiles(RunTarget):
+    kind: Literal["input", "result"]
     path: str
 
 
@@ -666,6 +673,7 @@ Request = (
     | CancelFemRun
     | ReadFemResults
     | ExportFemResults
+    | ExportFemSolverFiles
 )
 
 PARSERS = {
@@ -717,4 +725,5 @@ PARSERS = {
     "cancel_fem_run": request_parser(CancelFemRun, run_id=_run_id),
     "read_fem_results": request_parser(ReadFemResults, run_id=_run_id),
     "export_fem_results": request_parser(ExportFemResults, run_id=_run_id),
+    "export_fem_solver_files": request_parser(ExportFemSolverFiles, run_id=_run_id),
 }
