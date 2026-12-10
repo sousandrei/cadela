@@ -121,6 +121,7 @@ enum ToolKind {
     ThreadMill,
     VBit,
     Chamfer,
+    Probe,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -203,6 +204,21 @@ enum OperationKind {
     VCarve,
     Flute,
     PlanarSurface,
+    Probe,
+    FromShape,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProbeGrid {
+    #[schemars(range(min = 2, max = 32))]
+    columns: u8,
+    #[schemars(range(min = 2, max = 32))]
+    rows: u8,
+    #[schemars(
+        description = "Controller-local .txt log filename, without directories. Posting creates only the offline CNC program."
+    )]
+    log_name: String,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
@@ -300,6 +316,8 @@ pub(crate) struct SetCamOperation {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Finished chamfer width in millimeters for deburring.")]
     chamfer_width_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe_grid: Option<ProbeGrid>,
     #[schemars(
         description = "Depth per pass in millimeters. Supply for facing, pocketing, profiling, and helical boring."
     )]
@@ -347,6 +365,14 @@ pub(crate) struct OrderCamOperations {
     operation_ids: Vec<String>,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CopyCamOperation {
+    document_id: String,
+    job_id: String,
+    operation_id: String,
+}
+
 fn limit_default() -> u32 {
     40
 }
@@ -392,6 +418,21 @@ pub(crate) struct PostprocessCamJob {
         description = "Optional selection of active operations. The job order is preserved."
     )]
     operation_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 160), description = "Single-line CNC program comment.")]
+    program_comment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Queue an optional or mandatory pause after the last operation has retracted."
+    )]
+    pause_after: Option<ProgramPause>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ProgramPause {
+    Optional,
+    Mandatory,
 }
 
 fn positive(v: f64) -> bool {
@@ -421,6 +462,7 @@ pub(crate) fn applies(command: &Command) -> bool {
             | Command::SetCamDressups(_)
             | Command::ReviewCamJob(_)
             | Command::OrderCamOperations(_)
+            | Command::CopyCamOperation(_)
             | Command::GenerateCamPaths(_)
             | Command::InspectCamPath(_)
             | Command::PostprocessCamJob(_)
@@ -579,9 +621,9 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             let outline = !args.edges.is_empty();
             let count = args.faces.len();
             match args.kind {
-                OperationKind::Face => ensure!(
+                OperationKind::Face | OperationKind::Probe => ensure!(
                     count == 0 && !outline && !args.whole_model,
-                    "facing uses the rectangular stock and takes no faces"
+                    "facing and probing use the stock geometry without selected faces"
                 ),
                 OperationKind::Drill | OperationKind::Tapping => {
                     ensure!(count > 0, "select at least one cylindrical hole face")
@@ -616,6 +658,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 OperationKind::Engrave | OperationKind::Deburr | OperationKind::Flute => ensure!(
                     count > 0 || outline,
                     "select faces or edges for this finishing operation"
+                ),
+                OperationKind::FromShape => ensure!(
+                    count > 0 || outline,
+                    "select planar faces or edges for the uncompensated shape path"
                 ),
                 OperationKind::VCarve | OperationKind::PlanarSurface => {
                     ensure!(count > 0, "select planar source faces")
@@ -664,6 +710,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                         | OperationKind::Tapping
                         | OperationKind::ThreadMill
                         | OperationKind::Deburr
+                        | OperationKind::Probe
                 ) {
                     args.step_down_mm.is_none()
                 } else {
@@ -735,6 +782,24 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 },
                 "only deburring requires a positive chamfer width"
             );
+            ensure!(
+                if args.kind == OperationKind::Probe {
+                    args.probe_grid.as_ref().is_some_and(|grid| {
+                        (2..=32).contains(&grid.columns)
+                            && (2..=32).contains(&grid.rows)
+                            && grid.log_name.len() <= 64
+                            && grid.log_name.strip_suffix(".txt").is_some_and(|stem| {
+                                !stem.is_empty()
+                                    && stem.bytes().all(|byte| {
+                                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+                                    })
+                            })
+                    })
+                } else {
+                    args.probe_grid.is_none()
+                },
+                "probe grids require 2 to 32 rows and columns and a simple .txt log filename"
+            );
             (&args.document_id, &args.job_id)
         }
         Command::SetCamDressups(args) => {
@@ -743,6 +808,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
         }
         Command::ReviewCamJob(args) => {
             args.validate()?;
+            (&args.document_id, &args.job_id)
+        }
+        Command::CopyCamOperation(args) => {
+            ensure!(valid_id(&args.operation_id), "use a valid CAM operation ID");
             (&args.document_id, &args.job_id)
         }
         Command::OrderCamOperations(args) => {
@@ -770,6 +839,16 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             ensure!(
                 absolute_file(&args.path, &["ngc", "nc"]),
                 "use an absolute .ngc or .nc path"
+            );
+            ensure!(
+                args.program_comment.as_ref().is_none_or(|comment| {
+                    !comment.trim().is_empty()
+                        && comment.len() <= 160
+                        && comment.bytes().all(|byte| {
+                            (b' '..=b'~').contains(&byte) && !matches!(byte, b'(' | b')' | b';')
+                        })
+                }),
+                "use 1 to 160 printable ASCII characters without CNC comment delimiters"
             );
             let mut ids = HashSet::new();
             ensure!(

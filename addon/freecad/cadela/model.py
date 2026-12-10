@@ -243,6 +243,8 @@ def execute(request: Request) -> Result | None:
         return cam_review.review(request)
     if isinstance(request, cam_requests.OrderCamOperations):
         return cam.order_operations(request)
+    if isinstance(request, cam_requests.CopyCamOperation):
+        return cam.copy_operation(request)
     if isinstance(request, cam_requests.GenerateCamPaths):
         return cam.generate_paths(request)
     if isinstance(request, cam_requests.InspectCamPath):

@@ -48,6 +48,7 @@ pub(crate) enum Command {
     ListCamToolAssets(cam::ListCamToolAssets),
     ExportCamToolBit(cam::ExportCamToolBit),
     SetCamOperation(cam::SetCamOperation),
+    CopyCamOperation(cam::CopyCamOperation),
     SetCamDressups(cam_dressup::SetCamDressups),
     ReviewCamJob(cam_review::ReviewCamJob),
     OrderCamOperations(cam::OrderCamOperations),
@@ -1463,6 +1464,7 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::SimulateCamStock(_)
         | Command::AddCamTool(_)
         | Command::SetCamOperation(_)
+        | Command::CopyCamOperation(_)
         | Command::SetCamDressups(_)
         | Command::OrderCamOperations(_)
         | Command::GenerateCamPaths(_)

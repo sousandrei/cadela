@@ -85,7 +85,9 @@ class SimulateCamStock(JobTarget):
 
 @dataclass(frozen=True)
 class AddCamTool(JobTarget):
-    kind: Literal["end_mill", "drill", "tap", "thread_mill", "v_bit", "chamfer"]
+    kind: Literal[
+        "end_mill", "drill", "tap", "thread_mill", "v_bit", "chamfer", "probe"
+    ]
     tool_number: int
     diameter_mm: float
     cut_length_mm: float
@@ -120,6 +122,13 @@ class ThreadSettings:
 
 
 @dataclass(frozen=True)
+class ProbeGrid:
+    columns: int
+    rows: int
+    log_name: str
+
+
+@dataclass(frozen=True)
 class SetCamOperation(JobTarget):
     tool_id: str
     kind: Literal[
@@ -138,11 +147,14 @@ class SetCamOperation(JobTarget):
         "v_carve",
         "flute",
         "planar_surface",
+        "probe",
+        "from_shape",
     ]
     faces: list[str]
     start_z_mm: float | None = None
     final_z_mm: float | None = None
     chamfer_width_mm: float | None = None
+    probe_grid: ProbeGrid | None = None
     step_down_mm: float | None = None
     peck_depth_mm: float | None = None
     chip_break: bool = False
@@ -177,6 +189,11 @@ class OrderCamOperations(JobTarget):
 
 
 @dataclass(frozen=True)
+class CopyCamOperation(JobTarget):
+    operation_id: str
+
+
+@dataclass(frozen=True)
 class InspectCamPath(JobTarget):
     operation_id: str
     offset: int = 0
@@ -189,6 +206,8 @@ class PostprocessCamJob(JobTarget):
     units: Literal["mm", "inch"]
     path: str
     operation_ids: tuple[str, ...] = ()
+    program_comment: str | None = None
+    pause_after: Literal["optional", "mandatory"] | None = None
 
 
 def _ids(value: object) -> tuple[str, ...]:
@@ -227,6 +246,7 @@ Request = (
     | ExportCamToolBit
     | SetCamOperation
     | OrderCamOperations
+    | CopyCamOperation
     | InspectCamPath
     | PostprocessCamJob
 )
@@ -251,8 +271,10 @@ PARSERS = {
         edges=_edges,
         slot_points_mm=_slot_points,
         thread=request_parser(ThreadSettings),
+        probe_grid=request_parser(ProbeGrid),
     ),
     "order_cam_operations": request_parser(OrderCamOperations, operation_ids=_names),
+    "copy_cam_operation": request_parser(CopyCamOperation),
     "inspect_cam_path": request_parser(InspectCamPath),
     "postprocess_cam_job": request_parser(PostprocessCamJob, operation_ids=_ids),
 }

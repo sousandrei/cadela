@@ -26,7 +26,7 @@ Vector = tuple[float, float, float]
 TAP_CYCLES = {"G74", "G84"}
 PECK_CYCLES = {"G73", "G83"}
 DRILL_CYCLES = {"G81", "G82", "G85"} | PECK_CYCLES | TAP_CYCLES
-MOTION_CODES = {"G0", "G1", "G2", "G3"} | DRILL_CYCLES
+MOTION_CODES = {"G0", "G1", "G2", "G3", "G38.2"} | DRILL_CYCLES
 FACTORIES = {
     "face": "MillFacing",
     "drill": "Drilling",
@@ -43,6 +43,7 @@ FACTORIES = {
     "v_carve": "Vcarve",
     "flute": "Flute",
     "planar_surface": "PlanarSurface",
+    "probe": "Probe",
 }
 TOOL_SHAPES = {
     "end_mill": ("endmill", "endmill"),
@@ -51,6 +52,7 @@ TOOL_SHAPES = {
     "thread_mill": ("thread-mill", "threadmill"),
     "v_bit": ("v-bit", "vbit"),
     "chamfer": ("chamfer", "chamfer"),
+    "probe": ("probe", "probe"),
 }
 OPERATION_TOOLS = {
     "drill": "drill",
@@ -58,6 +60,7 @@ OPERATION_TOOLS = {
     "thread_mill": "thread_mill",
     "v_carve": "v_bit",
     "deburr": "chamfer",
+    "probe": "probe",
 }
 EDGE_FINISHING = {"engrave", "deburr", "flute"}
 FACING_PATTERNS = {
@@ -105,6 +108,7 @@ class OperationOptions(TypedDict, total=False):
     thread: dict[str, float | int]
     chamfer_width_mm: float
     profile_side: str
+    probe_grid: dict[str, int | str]
 
 
 class Operation(OperationOptions):
@@ -566,7 +570,7 @@ def _operation_clone(
 def _faces(clone: App.DocumentObject, kind: str, names: list[str]) -> None:
     import Part
 
-    if kind == "face":
+    if kind in ("face", "probe"):
         if names:
             raise CommandError("invalid_cam_face", "Use the full stock for facing.")
         return
@@ -623,7 +627,7 @@ def _selection(
         return
     if edges:
         selected = [require_subelement(clone, name) for name in edges]
-        if kind in EDGE_FINISHING:
+        if kind in EDGE_FINISHING or kind == "from_shape":
             return
         for chain in Part.sortEdges(selected):
             wire = Part.Wire(chain)
@@ -654,6 +658,18 @@ def _pocket_floors(clone: App.DocumentObject, final: float) -> list[str]:
             "Final Z must match an upward pocket floor on the selected model.",
         )
     return floors
+
+
+def _check_shape_depth(
+    clone: App.DocumentObject, names: list[str], final: float
+) -> None:
+    for name in names:
+        box = require_subelement(clone, name).BoundBox
+        if box.ZLength > TOLERANCE or not isclose(box.ZMin, final, abs_tol=TOLERANCE):
+            raise CommandError(
+                "invalid_cam_depth",
+                f"{name} must lie in the XY plane at the requested final Z.",
+            )
 
 
 def _depths(
@@ -749,6 +765,8 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
         _selection(clone, args.kind, args.faces, args.edges, args.whole_model)
         if start is not None and final is not None:
             _depths(job, clone, args.kind, args.faces, start, final, tool)
+            if args.kind == "from_shape":
+                _check_shape_depth(clone, args.faces or args.edges, final)
         if op is None:
             op = _create_operation(job, args.kind)
             _property(op, "String", "CadelaOperationKind", args.kind)
@@ -833,6 +851,20 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
         elif args.kind == "planar_surface":
             op.Strategy = "SurfaceScan"
             op.KeepToolDownRatio = 0
+        elif args.kind == "probe":
+            grid = args.probe_grid
+            if (
+                grid is None
+                or min(grid.columns, grid.rows) < 2
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,60}\.txt", grid.log_name)
+            ):
+                raise CommandError(
+                    "invalid_arguments",
+                    "Supply a stock probe grid and a simple .txt log filename.",
+                )
+            op.PointCountX = grid.columns
+            op.PointCountY = grid.rows
+            op.OutputFileName = grid.log_name
         if args.facing_pattern is not None:
             op.ClearingPattern = FACING_PATTERNS[args.facing_pattern]
             _property(op, "Bool", "CadelaExplicitFacingPattern", True)
@@ -846,8 +878,9 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             op.StartDepth = start
             op.FinalDepth = final
         if args.step_down_mm is not None:
-            op.setExpression("StepDown", None)
-            op.StepDown = args.step_down_mm
+            depth_prop = "StepDepth" if args.kind == "from_shape" else "StepDown"
+            op.setExpression(depth_prop, None)
+            setattr(op, depth_prop, args.step_down_mm)
         _heights(job, op)
         op.CadelaReviewedGeometry = _source_revision(job)
         job.CadelaGeneratedRevision = ""
@@ -857,6 +890,26 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
 
 def _create_operation(job: App.DocumentObject, kind: str) -> App.DocumentObject:
     from PathScripts import PathUtils
+
+    if kind == "from_shape":
+        try:
+            path_shape = import_module("Path.Op.Gui.PathShape")
+        except ImportError as error:
+            raise CommandError(
+                "cam_operation_unavailable",
+                "This FreeCAD build does not provide CAM From Shape.",
+            ) from error
+
+        op = job.Document.addObject("Path::FeaturePython", "PathShape")
+        job.Proxy.addOperation(op)
+        path_shape.ObjectPathShape(op, job)
+        path_shape.ViewProviderPathShape(op.ViewObject)
+        op.ArcPlane = "XY"
+        op.EmitPreamble = False
+        op.AbsoluteArcCenter = False
+        op.SafetyFinish = True
+        op.addProperty("App::PropertyDistance", "FinalDepth", "Cadela")
+        return op
 
     if kind == "v_carve":
         path = import_module("Path")
@@ -956,6 +1009,12 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
         result["chamfer_width_mm"] = _value(op.Width)
     if kind == "profile" and op.Side == "Inside":
         result["profile_side"] = "inside"
+    if kind == "probe":
+        result["probe_grid"] = {
+            "columns": op.PointCountX,
+            "rows": op.PointCountY,
+            "log_name": op.OutputFileName,
+        }
     if result["kind"] == "helical_bore":
         result["helix_pitch_mm"] = _value(op.HelixMaxPitch)
     if edges := [name for name in names if name.startswith("Edge")]:
@@ -1034,11 +1093,13 @@ def _revision(job: App.DocumentObject, source: str) -> str:
             digest.update(op.Path.toGCode().encode())
         for layer in layers:
             if layer.CadelaDressupKind == "boundary" and layer.Boundary is not None:
-                digest.update(
-                    cam_revision.geometry(
-                        shape_in_document(layer.Boundary), legacy=legacy
+                boundary = getattr(layer, "CadelaBoundarySource", layer.Boundary)
+                if boundary is not None:
+                    digest.update(
+                        cam_revision.geometry(
+                            shape_in_document(boundary), legacy=legacy
+                        )
                     )
-                )
             config = [
                 (
                     name,
@@ -1050,7 +1111,15 @@ def _revision(job: App.DocumentObject, source: str) -> str:
                 )
                 for name in sorted(layer.PropertiesList)
                 if name
-                not in {"Base", "Label", "Label2", "Path", "Proxy", "Visibility"}
+                not in {
+                    "Base",
+                    "Label",
+                    "Label2",
+                    "Path",
+                    "Proxy",
+                    "Visibility",
+                    "interpSurface",
+                }
             ]
             digest.update(repr((layer.Name, config)).encode())
     return ("" if legacy else cam_revision.VERSION) + digest.hexdigest()
@@ -1142,6 +1211,34 @@ def _motion(op: App.DocumentObject) -> list[Any]:
     return [command for command in op.Path.Commands if command.Name in MOTION_CODES]
 
 
+def copy_operation(args: cam.CopyCamOperation) -> Operation:
+    job = _job(args)
+    document = job.Document
+    document_files._ensure_idle(document)
+    effective = cam_dressup.operation_member(job, args.operation_id)
+    base, _ = cam_dressup.chain(effective)
+    if not getattr(base, "CadelaOperationKind", None):
+        raise CommandError(
+            "invalid_cam_operation",
+            "Choose a native operation configured through Cadela.",
+        )
+    if len(job.Operations.Group) >= 64:
+        raise CommandError(
+            "cam_operation_limit", "The job supports up to 64 operations."
+        )
+    with _active(document), undoable_transaction(document, "Copy milling operation"):
+        duplicate = document.copyObject(base, False)
+        duplicate.Label = f"{base.Label} copy"
+        job.Proxy.addOperation(duplicate)
+        job.CadelaGeneratedRevision = ""
+        document.recompute()
+        if "Invalid" in duplicate.State or "Error" in duplicate.State:
+            raise CommandError(
+                "cam_copy_failed", "FreeCAD could not generate the copied operation."
+            )
+    return _operation(duplicate, stale=True)
+
+
 def _is_comment(command: Any) -> bool:
     return command.Name.startswith("(") or (
         not command.Parameters
@@ -1193,6 +1290,14 @@ def _path_problem(op: App.DocumentObject) -> tuple[int | None, str] | None:
                 f"{op.Name} move {index} contains a lateral rapid below its safe plane.",
             )
         position.update({axis: params[axis] for axis in "XY" if axis in params})
+        if move.Name == "G38.2" and (
+            base.CadelaOperationKind != "probe"
+            or lateral
+            or z < safe - TOLERANCE
+            or params.get("Z", z) >= z
+            or params.get("F", 0) <= 0
+        ):
+            return index, f"{op.Name} contains an invalid vertical probe move."
         if move.Name in DRILL_CYCLES:
             retract = params.get("R")
             depth = params.get("Z")
@@ -1257,16 +1362,22 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
         )
     with _active(document), undoable_transaction(document, "Generate milling paths"):
         for effective in operations:
-            op, _ = cam_dressup.chain(effective)
+            op, layers = cam_dressup.chain(effective)
             if kind := getattr(op, "CadelaOperationKind", None):
                 _check_operation_tool(job, kind, op.ToolController)
+            for layer in layers:
+                cam_dressup.prepare(job, layer)
         document.recompute()
         source = _source_revision(job)
         _sync_stock(job)
         for effective in operations:
             op, layers = cam_dressup.chain(effective)
             kind = getattr(op, "CadelaOperationKind", None)
-            if kind is None or op.Workplane or op.BlockDelete:
+            if (
+                kind is None
+                or getattr(op, "Workplane", None)
+                or getattr(op, "BlockDelete", False)
+            ):
                 raise CommandError(
                     "invalid_cam_operation",
                     f"{op.Name} is outside the supported three-axis setup.",
@@ -1296,6 +1407,10 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
                     _value(op.StartDepth),
                     _value(op.FinalDepth),
                     op.ToolController,
+                )
+            if kind == "from_shape":
+                _check_shape_depth(
+                    clone, faces or operation.get("edges", []), _value(op.FinalDepth)
                 )
             _heights(job, op)
             op.CadelaReviewedGeometry = source
@@ -1409,6 +1524,26 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
                 "The postprocessor did not produce one G-code program.",
             )
         program = sections[0][1]
+        if args.program_comment is not None:
+            if not re.fullmatch(r"[ -~]{1,160}", args.program_comment) or any(
+                char in args.program_comment for char in "();"
+            ):
+                raise CommandError(
+                    "invalid_arguments",
+                    "Use a single-line CNC comment without delimiters.",
+                )
+            program = f"(Cadela: {args.program_comment})\n{program}"
+        if args.pause_after is not None:
+            ends = list(
+                re.finditer(r"(?m)^[ \t]*(?:N[0-9]+[ \t]+)?M(?:0?2|30)[ \t]*$", program)
+            )
+            if len(ends) != 1:
+                raise CommandError(
+                    "cam_post_failed", "Find a program end before inserting the pause."
+                )
+            (end,) = ends
+            pause = "M1" if args.pause_after == "optional" else "M0"
+            program = f"{program[: end.start()]}{pause}\n{program[end.start() :]}"
         units = re.findall(r"(?m)^[^;(\r\n]*?\b(G20|G21)\b", program)
         expected = "G21" if args.units == "mm" else "G20"
         if not units or set(units) != {expected}:

@@ -101,6 +101,7 @@ def cam_path_utilities_workflow(client: Client, directory: Path) -> None:
     client.call("generate_cam_paths", **setup)
     bounded = client.call("inspect_cam_path", **target, limit=100)
     assert bounded["operation"]["dressups"]["boundary_object_id"] == limit, bounded
+    assert abs(bounded["bounds_mm"]["minimum"][2] + 4) < 1e-5, bounded
     assert (
         max(
             move["coordinates_mm"].get("X", 0)
@@ -116,4 +117,130 @@ def cam_path_utilities_workflow(client: Client, directory: Path) -> None:
         translation_mm={"x": 1, "y": 0, "z": 0},
     )
     assert client.call("inspect_cam_path", **target)["operation"]["stale"]
+    copied = client.call("copy_cam_operation", **target)
+    assert copied["operation_id"] != target["operation_id"] and copied["faces"] == [
+        floor
+    ], copied
+    client.call("generate_cam_paths", **setup)
+    operations = client.call("inspect_cam_job", **setup)["operations"]
+    assert [item["operation_id"] for item in operations] == [
+        target["operation_id"],
+        copied["operation_id"],
+    ], operations
+    program_path = directory / "Copy with supplemental commands.ngc"
+    client.call(
+        "postprocess_cam_job",
+        **setup,
+        path=str(program_path),
+        units="mm",
+        postprocessor="linuxcnc",
+        program_comment="Inspect profile after milling",
+        pause_after="optional",
+    )
+    program = program_path.read_text(encoding="utf-8")
+    assert (
+        "(Cadela: Inspect profile after milling)" in program and "\nM1\n" in program
+    ), program
+    nc = client.call("inspect_cam_nc", program=program)
+    assert "M1" in nc["codes"] and "G1" in nc["codes"], nc
+    from_shape = client.call(
+        "set_cam_operation",
+        **setup,
+        kind="from_shape",
+        tool_id=tool,
+        faces=[floor],
+        start_z_mm=0,
+        final_z_mm=-4,
+        step_down_mm=4,
+    )
+    client.call("generate_cam_paths", **setup)
+    traced = client.call(
+        "inspect_cam_path", **setup, operation_id=from_shape["operation_id"], limit=100
+    )
+    assert abs(traced["bounds_mm"]["minimum"][2] + 4) < 1e-5, traced
+    assert any(
+        move["coordinates_mm"].get("X") == 9
+        for move in traced["moves"]
+        if move["code"] == "G1"
+    ), traced
     client.call("discard_document", **doc)
+
+
+def cam_probing_workflow(client: Client, directory: Path) -> None:
+    doc, model, setup = milling_fixture(client, "Probe and correct")
+    tool = milling_tool(client, setup)
+    probe_tool = milling_tool(
+        client,
+        setup,
+        kind="probe",
+        diameter_mm=6,
+        length_mm=50,
+        tool_number=2,
+        tool_asset_id="probe",
+    )
+    grid = {"columns": 3, "rows": 3, "log_name": "stock_probe.txt"}
+    probe = client.call(
+        "set_cam_operation",
+        **setup,
+        kind="probe",
+        tool_id=probe_tool,
+        start_z_mm=1,
+        final_z_mm=-1,
+        probe_grid=grid,
+    )
+    assert probe["probe_grid"] == grid, probe
+    faces = client.call("list_subelements", **doc, object_id=model, kind="face")[
+        "subelements"
+    ]
+    (floor,) = [
+        face["name"]
+        for face in faces
+        if face["center_mm"]["z"] == 4 and face["axis"] and face["axis"]["z"] > 0.99
+    ]
+    profile = client.call(
+        "set_cam_operation",
+        **setup,
+        kind="profile",
+        profile_side="inside",
+        tool_id=tool,
+        faces=[floor],
+        start_z_mm=0,
+        final_z_mm=-4,
+        step_down_mm=4,
+    )
+    target = {**setup, "operation_id": profile["operation_id"]}
+    client.call("generate_cam_paths", **setup)
+    probe_path = client.call(
+        "inspect_cam_path", **setup, operation_id=probe["operation_id"], limit=100
+    )
+    assert sum(move["code"] == "G38.2" for move in probe_path["moves"]) == 9, probe_path
+
+    grid_map = {"x_mm": [0, 40], "y_mm": [0, 30], "offsets_mm": [0.25] * 4}
+    corrected = client.call("set_cam_dressups", **target, probe_map=grid_map)
+    assert corrected["dressups"]["probe_map_size"] == [2, 2], corrected
+    client.call("generate_cam_paths", **setup)
+    corrected_path = client.call("inspect_cam_path", **target, limit=100)
+    assert abs(corrected_path["bounds_mm"]["minimum"][2] + 3.75) < 1e-4, corrected_path
+    posted = directory / "Probe and Correct.ngc"
+    client.call(
+        "postprocess_cam_job",
+        **setup,
+        path=str(posted),
+        units="mm",
+        postprocessor="linuxcnc",
+    )
+    program = posted.read_text(encoding="utf-8")
+    assert (
+        program.count("G38.2") == 9
+        and "stock_probe.txt" in program
+        and "Z-3.750" in program
+    ), program
+
+    project = str(directory / "Probe and Correct.FCStd")
+    client.call("save_document_as", **doc, path=project)
+    close_document(client, doc["document_id"])
+    reopened = client.call("open_document", path=project)["document_id"]
+    path = client.call("inspect_cam_path", **dict(target, document_id=reopened))
+    assert path["operation"]["dressups"]["probe_map_size"] == [2, 2], path
+    client.call("generate_cam_paths", **dict(setup, document_id=reopened))
+    client.call("discard_document", document_id=reopened)

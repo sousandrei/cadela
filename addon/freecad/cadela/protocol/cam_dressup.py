@@ -45,6 +45,13 @@ class Mirror:
 
 
 @dataclass(frozen=True)
+class ProbeMap:
+    x_mm: tuple[float, ...]
+    y_mm: tuple[float, ...]
+    offsets_mm: tuple[float, ...]
+
+
+@dataclass(frozen=True)
 class SetCamDressups(JobTarget):
     operation_id: str
     ramp_angle_deg: float | None = None
@@ -55,12 +62,17 @@ class SetCamDressups(JobTarget):
     mirror: Mirror | None = None
     boundary_object_id: str | None = None
     plunge_step_mm: float | None = None
+    probe_map: ProbeMap | None = None
 
 
 def _point(value: object) -> tuple[float, float]:
     if not isinstance(value, list) or len(value) != 2:
         raise CommandError("invalid_arguments", "Use an XY point with two coordinates.")
     return number(value[0], "X"), number(value[1], "Y")
+
+
+def _coordinate(value: object) -> float:
+    return number(value, "probe coordinate")
 
 
 parse = request_parser(
@@ -70,4 +82,10 @@ parse = request_parser(
     dogbone=request_parser(Dogbone),
     array=request_parser(Array, step_xy_mm=_point),
     mirror=request_parser(Mirror),
+    probe_map=request_parser(
+        ProbeMap,
+        x_mm=_items(_coordinate, 2, 32),
+        y_mm=_items(_coordinate, 2, 32),
+        offsets_mm=_items(_coordinate, 4, 1024),
+    ),
 )

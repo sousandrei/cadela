@@ -18,7 +18,7 @@ from .cam_finishing import cam_finishing_workflow
 from .cam_helix import cam_helical_bore_workflow
 from .cam_holes import cam_hole_variants_workflow
 from .cam_milling import cam_core_milling_workflow
-from .cam_path_utilities import cam_path_utilities_workflow
+from .cam_path_utilities import cam_path_utilities_workflow, cam_probing_workflow
 from .clamp import clamp_jaw_workflow
 from .client import LEGACY, MODERN, Client
 from .components import components_workflow
@@ -143,6 +143,7 @@ def freecad_workflow(client: Client, directory: Path) -> None:
             cam_hole_variants_workflow(client, directory)
             cam_finishing_workflow(client, directory)
             cam_path_utilities_workflow(client, directory)
+            cam_probing_workflow(client, directory)
             if run_fem and session["fem_reference_repair"]:
                 clamp_revision_workflow(client, directory)
         standalone_part_workflow(client, directory)

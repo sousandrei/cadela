@@ -39,6 +39,7 @@ class ExtraDressups(TypedDict, total=False):
     mirror: dict[str, str | float | bool]
     boundary_object_id: str
     plunge_step_mm: float
+    probe_map_size: tuple[int, int]
 
 
 class Dressups(ExtraDressups):
@@ -54,7 +55,7 @@ def chain(
     while getattr(operation, "CadelaDressupKind", ""):
         layers.append(operation)
         operation = operation.Base
-        if operation is None or len(layers) > 8:
+        if operation is None or len(layers) > 10:
             raise CommandError(
                 "invalid_cam_dressup", "The operation's dress-up chain is incomplete."
             )
@@ -109,9 +110,13 @@ def settings(layers: list[App.DocumentObject]) -> Dressups:
                 "keep_original": layer.KeepBasePath,
             }
         elif kind == "boundary" and layer.Boundary is not None:
-            result["boundary_object_id"] = layer.Boundary.Name
+            source = getattr(layer, "CadelaBoundarySource", layer.Boundary)
+            if source is not None:
+                result["boundary_object_id"] = source.Name
         elif kind == "plunge":
             result["plunge_step_mm"] = layer.StepOver.Value
+        elif kind == "probe_map":
+            result["probe_map_size"] = (len(layer.GridX), len(layer.GridY))
     return result
 
 
@@ -119,6 +124,18 @@ def _new(
     job: App.DocumentObject, base: App.DocumentObject, kind: str
 ) -> App.DocumentObject:
     from . import cam
+
+    if kind == "probe_map":
+        from . import cam_probe_map
+
+        path = job.Document.addObject("Path::FeaturePython", "DressupProbeMap")
+        cam_probe_map.ProbeMap(path)
+        path.Base = base
+        cam._property(path, "String", "CadelaDressupKind", kind)
+        job.Proxy.addOperation(path, base, True)
+        cam_probe_map.native.ViewProviderDressup(path.ViewObject)
+        base.ViewObject.Visibility = False
+        return path
 
     if kind in ("dogbone", "array"):
         module = "DogboneII" if kind == "dogbone" else "Array"
@@ -183,8 +200,35 @@ def _remove(
             )
     group.Group = [base if obj == top else obj for obj in group.Group]
     for layer in layers:
+        helper = layer.Boundary if hasattr(layer, "CadelaBoundarySource") else None
+        if helper is not None and any(parent != layer for parent in helper.InList):
+            raise CommandError(
+                "cam_dressup_in_use",
+                "The setup boundary is referenced outside its dress-up.",
+            )
         job.Document.removeObject(layer.Name)
+        if helper is not None:
+            job.Document.removeObject(helper.Name)
     base.ViewObject.Visibility = True
+
+
+def prepare(job: App.DocumentObject, layer: App.DocumentObject) -> None:
+    from . import cam
+
+    if layer.CadelaDressupKind != "boundary" or not hasattr(
+        layer, "CadelaBoundarySource"
+    ):
+        return
+    source = layer.CadelaBoundarySource
+    if source is None or layer.Boundary is None:
+        raise CommandError(
+            "invalid_cam_boundary",
+            "Choose a current boundary solid before regenerating paths.",
+        )
+    shape = cam._local_shape(job, source)
+    if not shape.Solids or not shape.isValid():
+        raise CommandError("invalid_cam_boundary", "Use a valid solid as the boundary.")
+    layer.Boundary.Shape = shape
 
 
 def verify(layer: App.DocumentObject) -> None:
@@ -199,6 +243,24 @@ def verify(layer: App.DocumentObject) -> None:
             "invalid_cam_tabs",
             "Select distinct tab positions on the final contour away from the entry point.",
         )
+    if layer.CadelaDressupKind == "probe_map" and (
+        layer.interpSurface.isNull()
+        or layer.Path.toGCode() == layer.Base.Path.toGCode()
+    ):
+        raise CommandError(
+            "invalid_cam_probe_map",
+            "The probe map must cover and correct the cutting path.",
+        )
+    if layer.CadelaDressupKind == "probe_map":
+        from PathScripts import PathUtils
+
+        from . import cam
+
+        job = PathUtils.findParentJob(layer)
+        if layer.Path.BoundBox.ZMin < job.Stock.Shape.BoundBox.ZMin - cam.TOLERANCE:
+            raise CommandError(
+                "invalid_cam_probe_map", "Corrected Z would cut below the stock."
+            )
 
 
 def configure(args: requests.SetCamDressups) -> cam.Operation:
@@ -233,6 +295,11 @@ def configure(args: requests.SetCamDressups) -> cam.Operation:
         raise CommandError(
             "invalid_cam_tabs",
             "Tab height must be smaller than the live cutting depth.",
+        )
+    if args.probe_map is not None and kind == "probe":
+        raise CommandError(
+            "invalid_cam_probe_map",
+            "Apply measured Z correction to a cutting operation.",
         )
     current = base
     boundary = None
@@ -313,8 +380,17 @@ def configure(args: requests.SetCamDressups) -> cam.Operation:
             current.JitterPercent = 0
         if boundary is not None:
             current = _new(job, current, "boundary")
-            current.Boundary = boundary
+            helper = document.addObject("Part::Feature", "CadelaSetupBoundary")
+            helper.ViewObject.Visibility = False
+            cam._property(current, "Link", "CadelaBoundarySource", boundary)
+            current.Boundary = helper
+            prepare(job, current)
             current.Side = "Inside"
+        if args.probe_map is not None:
+            current = _new(job, current, "probe_map")
+            current.GridX = list(args.probe_map.x_mm)
+            current.GridY = list(args.probe_map.y_mm)
+            current.Offsets = list(args.probe_map.offsets_mm)
         job.CadelaGeneratedRevision = ""
         document.recompute()
         if base.Active:

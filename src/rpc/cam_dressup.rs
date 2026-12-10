@@ -83,6 +83,26 @@ struct Mirror {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct ProbeMap {
+    #[schemars(
+        length(min = 2, max = 32),
+        description = "Increasing probe grid X coordinates in millimeters."
+    )]
+    x_mm: Vec<f64>,
+    #[schemars(
+        length(min = 2, max = 32),
+        description = "Increasing probe grid Y coordinates in millimeters."
+    )]
+    y_mm: Vec<f64>,
+    #[schemars(
+        length(min = 4, max = 1024),
+        description = "Measured Z offsets from the nominal surface, row-major with X varying fastest."
+    )]
+    offsets_mm: Vec<f64>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SetCamDressups {
     pub(super) document_id: String,
     pub(super) job_id: String,
@@ -109,6 +129,8 @@ pub(crate) struct SetCamDressups {
         description = "Distance between individual plunges along the contour in millimeters."
     )]
     plunge_step_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe_map: Option<ProbeMap>,
 }
 
 impl SetCamDressups {
@@ -169,6 +191,20 @@ impl SetCamDressups {
                 .is_none_or(|step| (0.1..=1000.0).contains(&step)),
             "use a plunge step from 0.1 to 1000 mm"
         );
+        if let Some(map) = &self.probe_map {
+            let axis = |values: &[f64]| {
+                (2..=32).contains(&values.len())
+                    && values.iter().all(|value| value.abs() <= 1e6)
+                    && values.windows(2).all(|pair| pair[1] - pair[0] > 1e-5)
+            };
+            ensure!(
+                axis(&map.x_mm)
+                    && axis(&map.y_mm)
+                    && map.offsets_mm.len() == map.x_mm.len() * map.y_mm.len()
+                    && map.offsets_mm.iter().all(|value| value.abs() <= 25.0),
+                "use increasing probe coordinates and a complete grid of Z offsets within ±25 mm"
+            );
+        }
         Ok(())
     }
 }

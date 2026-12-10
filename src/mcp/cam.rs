@@ -8,13 +8,14 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::cam_nc::{self, InspectCamNc, NcReport};
 use super::{CadelaServer, tool_result};
 use crate::rpc::{
     Command,
     cam::{
-        AddCamTool, CamJobTarget, ConfigureCamSetup, CreateCamJob, ExportCamToolBit,
-        InspectCamPath, ListCamToolAssets, OrderCamOperations, PostprocessCamJob, SetCamOperation,
-        SimulateCamStock,
+        AddCamTool, CamJobTarget, ConfigureCamSetup, CopyCamOperation, CreateCamJob,
+        ExportCamToolBit, InspectCamPath, ListCamToolAssets, OrderCamOperations, PostprocessCamJob,
+        SetCamOperation, SimulateCamStock,
     },
     cam_dressup::SetCamDressups,
     cam_review::ReviewCamJob,
@@ -80,6 +81,8 @@ struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     profile_side: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    probe_grid: Option<ProbeGrid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     thread: Option<ThreadSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     helix_pitch_mm: Option<f64>,
@@ -92,6 +95,13 @@ struct ThreadSettings {
     major_diameter_mm: f64,
     pitch_mm: f64,
     passes: u8,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ProbeGrid {
+    columns: u8,
+    rows: u8,
+    log_name: String,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -109,6 +119,8 @@ struct Dressups {
     boundary_object_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plunge_step_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe_map_size: Option<[u8; 2]>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -263,6 +275,17 @@ struct Review {
 #[tool_router(router = cam_tools, vis = "pub(super)")]
 impl CadelaServer {
     #[tool(
+        description = "Inspect an NC program or custom block offline. Reports recognized three-axis codes and unsupported lines. This checks syntax within a limited subset.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn inspect_cam_nc(
+        &self,
+        Parameters(args): Parameters<InspectCamNc>,
+    ) -> Result<Json<NcReport>, CallToolResult> {
+        cam_nc::inspect(args).map(Json).map_err(super::tool_error)
+    }
+
+    #[tool(
         description = "List native tool bits, tool shapes, or libraries from the local or bundled FreeCAD CAM asset store. Tool bit IDs can be used in add_cam_tool.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
@@ -351,7 +374,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Set native CAM dogbones, tangent leads, holding tabs, ramp entries, plunge milling, mirrors, arrays, or a solid boundary. Omitted dress-ups are removed. Generate the job before posting.",
+        description = "Set native CAM dogbones, tangent leads, holding tabs, ramps, plunge milling, mirrors, arrays, solid boundaries, or probe-map Z correction. Omitted dress-ups are removed. Generate the job before posting.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn set_cam_dressups(
@@ -359,6 +382,17 @@ impl CadelaServer {
         Parameters(args): Parameters<SetCamDressups>,
     ) -> Result<Json<Operation>, CallToolResult> {
         tool_result(self.options.model(Command::SetCamDressups(args)).await)
+    }
+
+    #[tool(
+        description = "Duplicate the editable base milling operation with its tool and geometry references. The new operation is appended to the job with its own operation ID. Apply any dress-ups separately.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn copy_cam_operation(
+        &self,
+        Parameters(args): Parameters<CopyCamOperation>,
+    ) -> Result<Json<Operation>, CallToolResult> {
+        tool_result(self.options.model(Command::CopyCamOperation(args)).await)
     }
 
     #[tool(

@@ -1,6 +1,7 @@
 mod assembly;
 mod assembly_workflows;
 mod cam;
+mod cam_nc;
 mod components;
 mod documents;
 mod fem;
