@@ -280,6 +280,30 @@ def cam_setup_workflow(client: Client, directory: Path) -> None:
     ]
     assert cycle["Q"] == 2 and cycle["Z"] == -10, cycle
     assert cycle["R"] >= path_info["operation"]["safe_z_mm"], cycle
+    travel = {
+        "minimum_mm": [0, 0, 0],
+        "maximum_mm": [400, 300, 150],
+        "work_origin_machine_mm": [200, 100, 50],
+    }
+    valid_review = client.call("review_cam_job", **first, travel=travel)
+    assert valid_review["travel"] == travel, valid_review
+    assert valid_review["path_current"] and valid_review["travel_checked"], valid_review
+    assert valid_review["work_offset"] == "G54" and not valid_review["findings"], (
+        valid_review
+    )
+    rejected_travel = client.call(
+        "review_cam_job",
+        **first,
+        travel={**travel, "minimum_mm": [0, 0, 45]},
+    )
+    (violation,) = rejected_travel["findings"]
+    drill_move = next(
+        i for i, move in enumerate(path_info["moves"], 1) if move["code"] == "G83"
+    )
+    assert violation["code"] == "cam_travel_exceeded", violation
+    assert (violation["operation_id"], violation["move_index"]) == (op, drill_move), (
+        violation
+    )
     prior = client.call("simulate_cam_stock", **first)
     assert math.isclose(prior["removed_volume_mm3"], math.pi * 4 * 11, rel_tol=1e-5), (
         prior
@@ -359,13 +383,13 @@ def cam_setup_workflow(client: Client, directory: Path) -> None:
             assert math.isclose(
                 before["feed_mm_min"], after["feed_mm_min"], rel_tol=1e-6
             ), reopened
-    reopened_faces = client.call(
-        "list_subelements", **doc, object_id=source, kind="face"
-    )["subelements"]
-    assert {holes[0]["name"], holes[1]["name"]} <= {
-        face["name"] for face in reopened_faces
-    }
-    drill(first, tool["tool_id"], holes[0]["name"], 1, -10, op, peck_depth_mm=2)
+    for setup_target, work_offset in ((first, "G54"), (second, "G55")):
+        report = client.call("review_cam_job", **setup_target, travel=travel)
+        assert report["work_offset"] == work_offset and report["review_complete"], (
+            report
+        )
+        assert not report["findings"], report
+        assert report["fixtures_checked"] == (work_offset == "G55"), report
     client.call("generate_cam_paths", **first)
     restored_stock = client.call("simulate_cam_stock", **first)
     client.call(
@@ -378,7 +402,6 @@ def cam_setup_workflow(client: Client, directory: Path) -> None:
         fixture_ids=[fixture],
         **settings,
     )
-    drill(second, copied_tool["tool_id"], holes[1]["name"], 0, -10, other_op)
     client.call("generate_cam_paths", **second)
     restored_final = client.call("simulate_cam_stock", **second)
     assert math.isclose(
@@ -428,6 +451,10 @@ def cam_setup_workflow(client: Client, directory: Path) -> None:
         **{**settings, "stock_top_mm": 2},
     )
     assert client.call("inspect_cam_job", **second)["stale"]
+    report = client.call("review_cam_job", **second)
+    assert not report["path_current"] and not report["review_complete"], report
+    assert report["stock_source_job_id"] == first["job_id"], report
+    assert any(item["code"] == "stale_cam_stock" for item in report["findings"]), report
     rejected = client.request(
         "tools/call", {"name": "generate_cam_paths", "arguments": second}
     )

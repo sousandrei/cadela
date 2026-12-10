@@ -3,6 +3,7 @@ pub(crate) mod assembly;
 pub(crate) mod assembly_workflows;
 pub(crate) mod cam;
 pub(crate) mod cam_dressup;
+pub(crate) mod cam_review;
 pub(crate) mod components;
 pub(crate) mod fem;
 pub(crate) mod fem_mesh;
@@ -48,6 +49,7 @@ pub(crate) enum Command {
     ExportCamToolBit(cam::ExportCamToolBit),
     SetCamOperation(cam::SetCamOperation),
     SetCamDressups(cam_dressup::SetCamDressups),
+    ReviewCamJob(cam_review::ReviewCamJob),
     OrderCamOperations(cam::OrderCamOperations),
     GenerateCamPaths(cam::CamJobTarget),
     InspectCamPath(cam::InspectCamPath),

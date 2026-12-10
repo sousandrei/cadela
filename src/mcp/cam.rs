@@ -17,6 +17,7 @@ use crate::rpc::{
         SimulateCamStock,
     },
     cam_dressup::SetCamDressups,
+    cam_review::ReviewCamJob,
 };
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -160,6 +161,41 @@ struct Program {
     operation_count: usize,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ReviewFinding {
+    code: String,
+    message: String,
+    operation_id: Option<String>,
+    #[schemars(description = "One-based motion number in inspect_cam_path.")]
+    move_index: Option<u32>,
+    fixture_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ReviewTravel {
+    minimum_mm: [f64; 3],
+    maximum_mm: [f64; 3],
+    work_origin_machine_mm: [f64; 3],
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Review {
+    document_id: String,
+    job_id: String,
+    work_offset: String,
+    stock_object_id: Option<String>,
+    stock_source_job_id: Option<String>,
+    path_current: bool,
+    travel: Option<ReviewTravel>,
+    travel_checked: bool,
+    fixtures_checked: bool,
+    #[schemars(
+        description = "False when the stored path is stale, a path cannot be evaluated, or the review reaches a limit."
+    )]
+    review_complete: bool,
+    findings: Vec<ReviewFinding>,
+}
+
 #[tool_router(router = cam_tools, vis = "pub(super)")]
 impl CadelaServer {
     #[tool(
@@ -259,6 +295,17 @@ impl CadelaServer {
         Parameters(args): Parameters<SetCamDressups>,
     ) -> Result<Json<Operation>, CallToolResult> {
         tool_result(self.options.model(Command::SetCamDressups(args)).await)
+    }
+
+    #[tool(
+        description = "Review one CAM setup offline for stale geometry or stock, invalid motion, cutter-envelope fixture intersections, and optional tool-center travel in machine coordinates. Returns findings by operation and move.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn review_cam_job(
+        &self,
+        Parameters(args): Parameters<ReviewCamJob>,
+    ) -> Result<Json<Review>, CallToolResult> {
+        tool_result(self.options.model(Command::ReviewCamJob(args)).await)
     }
 
     #[tool(

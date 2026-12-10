@@ -12,6 +12,7 @@ from . import (
     cam,
     cam_dressup,
     cam_library,
+    cam_review,
     cam_stock,
     components,
     document_files,
@@ -45,6 +46,7 @@ from .protocol import assembly_workflows as workflow_requests
 from .protocol import body as body_requests
 from .protocol import cam as cam_requests
 from .protocol import cam_dressup as dressup_requests
+from .protocol import cam_review as review_requests
 from .protocol import components as component_requests
 from .protocol import fem as fem_requests
 from .protocol import fem_mesh as fem_mesh_requests
@@ -192,6 +194,7 @@ Result = (
     | cam.PathPage
     | cam.Program
     | cam_stock.StockResult
+    | cam_review.Review
     | cam_library.AssetPage
     | cam_library.ToolFile
     | techdraw.DrawingPage
@@ -236,6 +239,8 @@ def execute(request: Request) -> Result | None:
         return cam.set_operation(request)
     if isinstance(request, dressup_requests.SetCamDressups):
         return cam_dressup.configure(request)
+    if isinstance(request, review_requests.ReviewCamJob):
+        return cam_review.review(request)
     if isinstance(request, cam_requests.OrderCamOperations):
         return cam.order_operations(request)
     if isinstance(request, cam_requests.GenerateCamPaths):

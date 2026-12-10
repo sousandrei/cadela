@@ -11,7 +11,7 @@ from typing import Any, TypedDict
 
 import FreeCAD as App
 
-from . import cam_dressup, document_files
+from . import cam_dressup, cam_revision, document_files
 from .interchange import _absolute_path, _export_file
 from .native import (
     require_document,
@@ -170,12 +170,12 @@ def _member(group: Any, object_id: str, label: str) -> App.DocumentObject:
     )
 
 
-def _source_revision(job: App.DocumentObject) -> str:
+def _source_revision(job: App.DocumentObject, *, legacy: bool = False) -> str:
     digest = sha256()
     for model in _sources(job):
         digest.update(model.Name.encode())
-        digest.update(shape_in_document(model).exportBrepToString().encode())
-    return digest.hexdigest()
+        digest.update(cam_revision.geometry(shape_in_document(model), legacy=legacy))
+    return ("" if legacy else cam_revision.VERSION) + digest.hexdigest()
 
 
 def _sources(job: App.DocumentObject) -> list[App.DocumentObject]:
@@ -700,6 +700,7 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
 
 
 def _revision(job: App.DocumentObject, source: str) -> str:
+    legacy = not source.startswith(cam_revision.VERSION)
     digest = sha256(source.encode())
     digest.update(
         repr(
@@ -707,18 +708,23 @@ def _revision(job: App.DocumentObject, source: str) -> str:
                 job.Fixtures,
                 job.OrderOutputBy,
                 job.SplitOutput,
-                [clone.Placement for clone in job.Model.Group],
+                [
+                    cam_revision.placement(clone.Placement, legacy=legacy)
+                    for clone in job.Model.Group
+                ],
                 getattr(job, "CadelaMaxSpindleRpm", 0),
             )
         ).encode()
     )
-    digest.update(job.Stock.Shape.exportBrepToString().encode())
+    digest.update(cam_revision.geometry(job.Stock.Shape, legacy=legacy))
     for object_id in (*_fixture_ids(job), getattr(job, "CadelaStockObjectId", "")):
         if object_id:
             obj = job.Document.getObject(object_id)
             digest.update(object_id.encode())
             if obj is not None:
-                digest.update(shape_in_document(obj).exportBrepToString().encode())
+                digest.update(
+                    cam_revision.geometry(shape_in_document(obj), legacy=legacy)
+                )
     for tc in job.Tools.Group:
         digest.update(
             repr(_tool_info(tc) if hasattr(tc, "CadelaToolKind") else tc.Name).encode()
@@ -729,9 +735,13 @@ def _revision(job: App.DocumentObject, source: str) -> str:
         base, layers = cam_dressup.chain(op)
         digest.update(
             repr(
-                tuple(
-                    getattr(base, name, None)
-                    for name in ("Active", "BlockDelete", "Workplane", "Placement")
+                (
+                    getattr(base, "Active", None),
+                    getattr(base, "BlockDelete", None),
+                    getattr(base, "Workplane", None),
+                    cam_revision.placement(
+                        getattr(base, "Placement", None), legacy=legacy
+                    ),
                 )
             ).encode()
         )
@@ -739,13 +749,33 @@ def _revision(job: App.DocumentObject, source: str) -> str:
             digest.update(op.Path.toGCode().encode())
         for layer in layers:
             config = [
-                (name, layer.getPropertyByName(name))
+                (
+                    name,
+                    (
+                        cam_revision.placement(layer.Placement, legacy=legacy)
+                        if name == "Placement"
+                        else layer.getPropertyByName(name)
+                    ),
+                )
                 for name in sorted(layer.PropertiesList)
                 if name
                 not in {"Base", "Label", "Label2", "Path", "Proxy", "Visibility"}
             ]
             digest.update(repr((layer.Name, config)).encode())
-    return digest.hexdigest()
+    return ("" if legacy else cam_revision.VERSION) + digest.hexdigest()
+
+
+def _geometry_reviewed(
+    job: App.DocumentObject, op: App.DocumentObject, source: str
+) -> bool:
+    if getattr(op, "CadelaOperationKind", None) == "face":
+        return True
+    revision = getattr(op, "CadelaReviewedGeometry", "")
+    return revision == source or (
+        bool(revision)
+        and not revision.startswith(cam_revision.VERSION)
+        and revision == _source_revision(job, legacy=True)
+    )
 
 
 def _stale(
@@ -759,7 +789,13 @@ def _stale(
         not generated
         or (check_pending and job.Document.HasPendingTransaction)
         or not _stock_is_current(job, seen)
-        or generated != _revision(job, _source_revision(job))
+        or generated
+        != _revision(
+            job,
+            _source_revision(
+                job, legacy=not generated.startswith(cam_revision.VERSION)
+            ),
+        )
     )
 
 
@@ -815,7 +851,7 @@ def _motion(op: App.DocumentObject) -> list[Any]:
     return [command for command in op.Path.Commands if command.Name in MOTION_CODES]
 
 
-def _audit(op: App.DocumentObject) -> None:
+def _path_problem(op: App.DocumentObject) -> tuple[int | None, str] | None:
     base, _ = cam_dressup.chain(op)
     commands = op.Path.Commands
     moves = _motion(op)
@@ -823,18 +859,19 @@ def _audit(op: App.DocumentObject) -> None:
         cmd.Name for cmd in commands if not cmd.Name.startswith("(")
     } - MOTION_CODES
     if unsupported or not moves or len(commands) > MAX_COMMANDS:
-        raise CommandError(
-            "invalid_cam_path",
+        return (
+            None,
             f"{op.Name} generated an empty, oversized, or unsupported path: {sorted(unsupported)}.",
         )
     clearance = _value(base.ClearanceHeight)
-    for move in (moves[0], moves[-1]):
+    for index in (1, len(moves)):
+        move = moves[index - 1]
         if not (
             move.Name == "G0"
             and move.Parameters.get("Z", float("-inf")) >= clearance - TOLERANCE
         ):
-            raise CommandError(
-                "invalid_cam_path",
+            return (
+                index,
                 f"{op.Name} must approach and end at its clearance height.",
             )
     safe = _value(base.SafeHeight)
@@ -844,9 +881,7 @@ def _audit(op: App.DocumentObject) -> None:
     for index, move in enumerate(moves, 1):
         params = move.Parameters
         if not all(isfinite(value) for value in params.values()):
-            raise CommandError(
-                "invalid_cam_path", f"{op.Name} contains nonfinite motion."
-            )
+            return index, f"{op.Name} contains nonfinite motion."
         lateral = any(
             axis in params
             and (axis not in position or abs(params[axis] - position[axis]) > TOLERANCE)
@@ -857,8 +892,8 @@ def _audit(op: App.DocumentObject) -> None:
             and lateral
             and (z < safe - TOLERANCE or params.get("Z", z) < safe - TOLERANCE)
         ):
-            raise CommandError(
-                "invalid_cam_path",
+            return (
+                index,
                 f"{op.Name} move {index} contains a lateral rapid below its safe plane.",
             )
         position.update({axis: params[axis] for axis in "XY" if axis in params})
@@ -873,8 +908,8 @@ def _audit(op: App.DocumentObject) -> None:
                 or z < safe - TOLERANCE
                 or (move.Name == "G83" and not 0 < params.get("Q", 0) < retract - depth)
             ):
-                raise CommandError(
-                    "invalid_cam_path",
+                return (
+                    index,
                     f"{op.Name} contains an invalid drill depth, peck distance, or retract.",
                 )
             z = retract
@@ -882,7 +917,13 @@ def _audit(op: App.DocumentObject) -> None:
             z = params.get("Z", z)
         cutting |= move.Name != "G0"
     if not cutting:
-        raise CommandError("invalid_cam_path", f"{op.Name} has no cutting moves.")
+        return None, f"{op.Name} has no cutting moves."
+    return None
+
+
+def _audit(op: App.DocumentObject) -> None:
+    if (problem := _path_problem(op)) is not None:
+        raise CommandError("invalid_cam_path", problem[1])
 
 
 def _active_operations(job: App.DocumentObject) -> list[App.DocumentObject]:
@@ -914,7 +955,7 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
                     "invalid_cam_operation",
                     f"{op.Name} is outside the supported three-axis setup.",
                 )
-            if kind != "face" and op.CadelaReviewedGeometry != source:
+            if not _geometry_reviewed(job, op, source):
                 raise CommandError(
                     "stale_cam_geometry",
                     f"Review and reselect the faces for {op.Name} using set_cam_operation.",
@@ -934,6 +975,7 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
                 op.ToolController,
             )
             _heights(job, op)
+            op.CadelaReviewedGeometry = source
             op.touch()
             for layer in layers:
                 layer.touch()

@@ -134,7 +134,10 @@ def cam_dressup_workflow(client: Client, directory: Path) -> None:
     target.update(doc)
     report = client.call("inspect_cam_path", **target)
     assert report["operation"]["dressups"] == settings, report
-    client.call("set_cam_operation", **target, **arguments)
+    review = client.call("review_cam_job", **setup)
+    assert (
+        review["path_current"] and review["review_complete"] and not review["findings"]
+    ), review
     client.call("generate_cam_paths", **setup)
     posted = directory / "Dressed Contour.ngc"
     client.call(
@@ -146,6 +149,39 @@ def cam_dressup_workflow(client: Client, directory: Path) -> None:
         operation_ids=[base],
     )
     assert "Z-4.500" in posted.read_text(encoding="utf-8"), posted
+    fixture = client.call("create_box", **doc, length_mm=1, width_mm=1, height_mm=1)[
+        "object_id"
+    ]
+    client.call(
+        "set_object_placement",
+        **doc,
+        object_id=fixture,
+        translation_mm={"x": 20, "y": -2, "z": 8},
+    )
+    setup_options = {
+        "origin_mm": [0, 0, 6],
+        "stock_side_mm": 4,
+        "stock_top_mm": 0,
+        "safe_above_stock_mm": 3,
+        "clearance_above_stock_mm": 5,
+        "work_offset": "G54",
+    }
+    client.call("configure_cam_setup", **setup, **setup_options, fixture_ids=[fixture])
+    client.call("generate_cam_paths", **setup)
+    before = client.call("get_document", **doc)
+    collision = client.call("review_cam_job", **setup)
+    assert client.call("get_document", **doc) == before
+    assert collision["review_complete"] and collision["fixtures_checked"], collision
+    hit = next(
+        item
+        for item in collision["findings"]
+        if item["code"] == "cam_fixture_collision"
+    )
+    assert hit["fixture_id"] == fixture and hit["operation_id"] == base, hit
+    assert (
+        1 <= hit["move_index"] <= client.call("inspect_cam_path", **target)["total"]
+    ), hit
+    client.call("configure_cam_setup", **setup, **setup_options, fixture_ids=[])
     client.call("set_cam_operation", **target, **arguments)
     assert (
         client.call("inspect_cam_path", **target)["operation"]["dressups"] == settings
@@ -154,6 +190,17 @@ def cam_dressup_workflow(client: Client, directory: Path) -> None:
     assert "dressups" not in cleared, cleared
     client.call("generate_cam_paths", **setup)
     assert len(client.call("inspect_cam_job", **setup)["operations"]) == 1
+    client.call(
+        "set_object_placement",
+        **doc,
+        object_id=source,
+        translation_mm={"x": 0.25, "y": 0, "z": 0},
+    )
+    updated = client.call("review_cam_job", **setup)
+    assert not updated["path_current"] and any(
+        item["code"] == "stale_cam_geometry" and item["operation_id"] == base
+        for item in updated["findings"]
+    ), updated
     client.call("discard_document", **doc)
     print(
         "CAM verified ramp entry, lead-in/out, retained holding tabs, and a reopened offline program."

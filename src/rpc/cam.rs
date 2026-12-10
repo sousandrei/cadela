@@ -316,6 +316,7 @@ pub(crate) fn applies(command: &Command) -> bool {
             | Command::ExportCamToolBit(_)
             | Command::SetCamOperation(_)
             | Command::SetCamDressups(_)
+            | Command::ReviewCamJob(_)
             | Command::OrderCamOperations(_)
             | Command::GenerateCamPaths(_)
             | Command::InspectCamPath(_)
@@ -481,6 +482,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             (&args.document_id, &args.job_id)
         }
         Command::SetCamDressups(args) => {
+            args.validate()?;
+            (&args.document_id, &args.job_id)
+        }
+        Command::ReviewCamJob(args) => {
             args.validate()?;
             (&args.document_id, &args.job_id)
         }

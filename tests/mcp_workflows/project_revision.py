@@ -117,6 +117,11 @@ def _regenerate_cam(
         target = {**doc, "job_id": job_id}
         original_job = client.call("inspect_cam_job", **target)
         assert original_job["stale"], original_job
+        review = client.call("review_cam_job", **target)
+        assert not review["path_current"] and any(
+            item["code"] == "stale_cam_geometry" and item["operation_id"] == op
+            for item in review["findings"]
+        ), review
         stale = directory / f"Stale clamp setup {index + 1}.ngc"
         _call_error(
             client,
@@ -146,6 +151,9 @@ def _regenerate_cam(
         _drill(client, target, tool, bore["name"], bool(index), op)
         generated = client.call("generate_cam_paths", **target)
         assert not generated["stale"], generated
+        review = client.call("review_cam_job", **target)
+        assert review["work_offset"] == generated["work_offset"], review
+        assert review["review_complete"] and not review["findings"], review
         preview = client.call("inspect_cam_path", **target, operation_id=op)
         (drill,) = [
             move["coordinates_mm"] for move in preview["moves"] if move["code"] == "G81"
