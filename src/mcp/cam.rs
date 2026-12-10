@@ -78,6 +78,8 @@ struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     chamfer_width_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    profile_side: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     thread: Option<ThreadSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     helix_pitch_mm: Option<f64>,
@@ -97,6 +99,35 @@ struct Dressups {
     ramp_angle_deg: Option<f64>,
     lead: Option<Lead>,
     tabs: Option<Tabs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dogbone: Option<Dogbone>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    array: Option<Array>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mirror: Option<Mirror>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    boundary_object_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plunge_step_mm: Option<f64>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Mirror {
+    axis: String,
+    center_mm: f64,
+    keep_original: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Dogbone {
+    style: String,
+    side: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Array {
+    count: u8,
+    step_xy_mm: [f64; 2],
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -320,7 +351,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Set the native ramp entry, tangent lead-in/out, and holding tabs for a CAM profile or pocket. Holding tabs require a profile. Omitted dress-ups are removed. Generate the job before posting.",
+        description = "Set native CAM dogbones, tangent leads, holding tabs, ramp entries, plunge milling, mirrors, arrays, or a solid boundary. Omitted dress-ups are removed. Generate the job before posting.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn set_cam_dressups(

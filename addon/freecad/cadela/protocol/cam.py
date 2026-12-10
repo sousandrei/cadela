@@ -168,6 +168,7 @@ class SetCamOperation(JobTarget):
         | None
     ) = None
     step_over_percent: int | None = None
+    profile_side: Literal["inside", "outside"] | None = None
 
 
 @dataclass(frozen=True)

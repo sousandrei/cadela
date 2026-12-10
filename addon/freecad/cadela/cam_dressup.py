@@ -6,12 +6,20 @@ from typing import TYPE_CHECKING, TypedDict
 import FreeCAD as App
 
 from . import document_files
-from .native import undoable_transaction
+from .native import require_object, require_shape, undoable_transaction
 from .protocol import CommandError
 from .protocol import cam_dressup as requests
 
 if TYPE_CHECKING:
     from . import cam
+
+BONE_STYLES = {
+    "dogbone": "Dogbone",
+    "tbone_horizontal": "T-bone horizontal",
+    "tbone_vertical": "T-bone vertical",
+    "tbone_long_edge": "T-bone long edge",
+    "tbone_short_edge": "T-bone short edge",
+}
 
 
 class LeadInfo(TypedDict):
@@ -25,7 +33,15 @@ class TabsInfo(TypedDict):
     positions_xy_mm: list[tuple[float, float]]
 
 
-class Dressups(TypedDict):
+class ExtraDressups(TypedDict, total=False):
+    dogbone: dict[str, str]
+    array: dict[str, int | tuple[float, float]]
+    mirror: dict[str, str | float | bool]
+    boundary_object_id: str
+    plunge_step_mm: float
+
+
+class Dressups(ExtraDressups):
     ramp_angle_deg: float | None
     lead: LeadInfo | None
     tabs: TabsInfo | None
@@ -38,7 +54,7 @@ def chain(
     while getattr(operation, "CadelaDressupKind", ""):
         layers.append(operation)
         operation = operation.Base
-        if operation is None or len(layers) > 3:
+        if operation is None or len(layers) > 8:
             raise CommandError(
                 "invalid_cam_dressup", "The operation's dress-up chain is incomplete."
             )
@@ -73,6 +89,29 @@ def settings(layers: list[App.DocumentObject]) -> Dressups:
                     (position.x, position.y) for position in layer.Positions
                 ],
             }
+        elif kind == "dogbone":
+            result["dogbone"] = {
+                "style": next(
+                    key for key, name in BONE_STYLES.items() if name == layer.Style
+                ),
+                "side": layer.Side.lower(),
+            }
+        elif kind == "array":
+            result["array"] = {
+                "count": layer.Copies + 1,
+                "step_xy_mm": (layer.Offset.x, layer.Offset.y),
+            }
+        elif kind == "mirror":
+            axis = "x" if layer.MirrorAxis == "Y" else "y"
+            result["mirror"] = {
+                "axis": axis,
+                "center_mm": getattr(layer.Offset, axis) / 2,
+                "keep_original": layer.KeepBasePath,
+            }
+        elif kind == "boundary" and layer.Boundary is not None:
+            result["boundary_object_id"] = layer.Boundary.Name
+        elif kind == "plunge":
+            result["plunge_step_mm"] = layer.StepOver.Value
     return result
 
 
@@ -80,6 +119,34 @@ def _new(
     job: App.DocumentObject, base: App.DocumentObject, kind: str
 ) -> App.DocumentObject:
     from . import cam
+
+    if kind in ("dogbone", "array"):
+        module = "DogboneII" if kind == "dogbone" else "Array"
+        path = import_module(f"Path.Dressup.{module}").Create(base)
+        gui = import_module(f"Path.Dressup.Gui.{module}")
+        if kind == "dogbone":
+            job.Proxy.addOperation(path, base, True)
+            path.ViewObject.Proxy = gui.ViewProviderDressup(path.ViewObject)
+        else:
+            path.ViewObject.Proxy = gui.DressupArrayViewProvider(path.ViewObject)
+        cam._property(path, "String", "CadelaDressupKind", kind)
+        base.ViewObject.Visibility = False
+        return path
+
+    if kind in ("boundary", "mirror", "plunge"):
+        module = {
+            "boundary": "Boundary2",
+            "mirror": "Mirror",
+            "plunge": "PlungeMilling",
+        }[kind]
+        native = import_module(f"Path.Dressup.Gui.{module}")
+        path = job.Document.addObject("Path::FeaturePython", f"Dressup{module}")
+        native.ObjectDressup(path, base)
+        cam._property(path, "String", "CadelaDressupKind", kind)
+        job.Proxy.addOperation(path, base, True)
+        native.ViewProviderDressup(path.ViewObject)
+        base.ViewObject.Visibility = False
+        return path
 
     module, factory, name = {
         "ramp": ("Gui.RampEntry", "ObjectDressup", "DressupRampEntry"),
@@ -143,7 +210,17 @@ def configure(args: requests.SetCamDressups) -> cam.Operation:
     top = operation_member(job, args.operation_id)
     base, layers = chain(top)
     kind = getattr(base, "CadelaOperationKind", "")
-    if kind not in {"profile", "pocket"} or (
+    contour = any(
+        item is not None
+        for item in (
+            args.tabs,
+            args.lead,
+            args.ramp_angle_deg,
+            args.dogbone,
+            args.plunge_step_mm,
+        )
+    )
+    if (contour and kind not in {"profile", "pocket", "pocket_shape"}) or (
         args.tabs is not None and kind != "profile"
     ):
         raise CommandError(
@@ -158,9 +235,29 @@ def configure(args: requests.SetCamDressups) -> cam.Operation:
             "Tab height must be smaller than the live cutting depth.",
         )
     current = base
+    boundary = None
+    if args.boundary_object_id is not None:
+        boundary = require_object(document, args.boundary_object_id)
+        shape = require_shape(boundary)
+        if not shape.Solids or not shape.isValid():
+            raise CommandError(
+                "invalid_cam_boundary", "Use a valid solid as the boundary."
+            )
     with cam._active(document), undoable_transaction(document, "Set CAM dress-ups"):
         if layers:
             _remove(job, top, base, layers)
+        if args.dogbone is not None:
+            current = _new(job, current, "dogbone")
+            current.Style = BONE_STYLES[args.dogbone.style]
+            if args.dogbone.side is not None:
+                current.Side = args.dogbone.side.title()
+            current.Incision = "fixed"
+            document.recompute()
+            if base.Active and current.Path.toGCode() == base.Path.toGCode():
+                raise CommandError(
+                    "invalid_cam_dogbone",
+                    "No eligible corners were found on the chosen side.",
+                )
         if args.tabs is not None:
             current = _new(job, current, "tabs")
             current.Width = args.tabs.width_mm
@@ -187,6 +284,37 @@ def configure(args: requests.SetCamDressups) -> cam.Operation:
             current.Angle = args.ramp_angle_deg
             current.Method = "RampMethod3"
             current.UseStartDepth = True
+        if args.plunge_step_mm is not None:
+            current = _new(job, current, "plunge")
+            current.setExpression("StepOver", None)
+            current.StepOver = args.plunge_step_mm
+            current.UseDrillingCycle = False
+        if args.mirror is not None:
+            current = _new(job, current, "mirror")
+            along_x = args.mirror.axis == "x"
+            offset = 2 * args.mirror.center_mm
+            current.MirrorAxis = "Y" if along_x else "X"
+            current.Offset = App.Vector(
+                offset if along_x else 0, 0 if along_x else offset, 0
+            )
+            current.CenterModel = False
+            current.KeepBasePath = args.mirror.keep_original
+        if args.array is not None:
+            document.recompute()
+            if len(current.Path.Commands) * args.array.count > cam.MAX_COMMANDS:
+                raise CommandError(
+                    "cam_array_limit",
+                    "Reduce the number of copies or the source path size.",
+                )
+            current = _new(job, current, "array")
+            current.Type = "Linear1D"
+            current.Copies = args.array.count - 1
+            current.Offset = App.Vector(*args.array.step_xy_mm, 0)
+            current.JitterPercent = 0
+        if boundary is not None:
+            current = _new(job, current, "boundary")
+            current.Boundary = boundary
+            current.Side = "Inside"
         job.CadelaGeneratedRevision = ""
         document.recompute()
         if base.Active:

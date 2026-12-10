@@ -28,6 +28,60 @@ struct Tabs {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum BoneStyle {
+    Dogbone,
+    TboneHorizontal,
+    TboneVertical,
+    TboneLongEdge,
+    TboneShortEdge,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Side {
+    Left,
+    Right,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Dogbone {
+    style: BoneStyle,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    side: Option<Side>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Array {
+    #[schemars(
+        range(min = 2, max = 64),
+        description = "Total occurrences including the original path."
+    )]
+    count: u8,
+    #[schemars(description = "XY step between each occurrence, in setup millimeters.")]
+    step_xy_mm: [f64; 2],
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum MirrorAxis {
+    X,
+    Y,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Mirror {
+    #[schemars(description = "Coordinate to reflect about the supplied center line.")]
+    axis: MirrorAxis,
+    center_mm: f64,
+    #[serde(default)]
+    keep_original: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SetCamDressups {
     pub(super) document_id: String,
@@ -40,6 +94,21 @@ pub(crate) struct SetCamDressups {
     lead: Option<Lead>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tabs: Option<Tabs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dogbone: Option<Dogbone>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    array: Option<Array>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mirror: Option<Mirror>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Solid object whose outline limits the final tool-center path.")]
+    boundary_object_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        range(min = 0.1, max = 1000),
+        description = "Distance between individual plunges along the contour in millimeters."
+    )]
+    plunge_step_mm: Option<f64>,
 }
 
 impl SetCamDressups {
@@ -75,6 +144,31 @@ impl SetCamDressups {
                 "use positive tab dimensions and up to 16 distinct finite positions"
             );
         }
+        if let Some(array) = &self.array {
+            let [x, y] = array.step_xy_mm;
+            ensure!(
+                (2..=64).contains(&array.count)
+                    && x.abs() <= 1e6
+                    && y.abs() <= 1e6
+                    && x.hypot(y) > 1e-5,
+                "use 2 to 64 array occurrences and a nonzero finite XY step"
+            );
+        }
+        ensure!(
+            self.mirror
+                .as_ref()
+                .is_none_or(|mirror| mirror.center_mm.abs() <= 1e6),
+            "use a finite mirror center"
+        );
+        ensure!(
+            self.boundary_object_id.as_deref().is_none_or(valid_id),
+            "use a valid boundary object ID"
+        );
+        ensure!(
+            self.plunge_step_mm
+                .is_none_or(|step| (0.1..=1000.0).contains(&step)),
+            "use a plunge step from 0.1 to 1000 mm"
+        );
         Ok(())
     }
 }

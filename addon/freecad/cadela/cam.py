@@ -104,6 +104,7 @@ class OperationOptions(TypedDict, total=False):
     dwell_s: float
     thread: dict[str, float | int]
     chamfer_width_mm: float
+    profile_side: str
 
 
 class Operation(OperationOptions):
@@ -807,7 +808,7 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             op.processPerimeter = True
             op.processHoles = False
             op.processCircles = False
-            op.Side = "Outside"
+            op.Side = (args.profile_side or "outside").title()
         elif args.kind in ("pocket", "pocket_shape"):
             op.UseRestMachining = False
         elif args.kind == "adaptive":
@@ -953,6 +954,8 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
         }
     if result["kind"] == "deburr":
         result["chamfer_width_mm"] = _value(op.Width)
+    if kind == "profile" and op.Side == "Inside":
+        result["profile_side"] = "inside"
     if result["kind"] == "helical_bore":
         result["helix_pitch_mm"] = _value(op.HelixMaxPitch)
     if edges := [name for name in names if name.startswith("Edge")]:
@@ -1030,6 +1033,12 @@ def _revision(job: App.DocumentObject, source: str) -> str:
         if hasattr(op, "Path"):
             digest.update(op.Path.toGCode().encode())
         for layer in layers:
+            if layer.CadelaDressupKind == "boundary" and layer.Boundary is not None:
+                digest.update(
+                    cam_revision.geometry(
+                        shape_in_document(layer.Boundary), legacy=legacy
+                    )
+                )
             config = [
                 (
                     name,

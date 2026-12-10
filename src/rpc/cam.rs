@@ -216,6 +216,13 @@ enum FacingPattern {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ProfileSide {
+    Inside,
+    Outside,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ThreadSettings {
     major_diameter_mm: f64,
@@ -269,6 +276,11 @@ pub(crate) struct SetCamOperation {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Native clearing pattern for stock facing.")]
     facing_pattern: Option<FacingPattern>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Cut on the inside or outside of the selected profile outline. Defaults to outside."
+    )]
+    profile_side: Option<ProfileSide>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
         range(min = 1, max = 100),
@@ -627,6 +639,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             ensure!(
                 args.facing_pattern.is_none() || args.kind == OperationKind::Face,
                 "only facing takes a facing pattern"
+            );
+            ensure!(
+                args.profile_side.is_none() || args.kind == OperationKind::Profile,
+                "only profiling takes an outline side"
             );
             ensure!(
                 args.step_over_percent
