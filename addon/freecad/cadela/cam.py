@@ -23,7 +23,8 @@ from .native import (
 from .protocol import CommandError, cam
 
 Vector = tuple[float, float, float]
-MOTION_CODES = {"G0", "G1", "G2", "G3", "G81"}
+DRILL_CYCLES = {"G81", "G83"}
+MOTION_CODES = {"G0", "G1", "G2", "G3"} | DRILL_CYCLES
 FACTORIES = {
     "face": "MillFacing",
     "drill": "Drilling",
@@ -53,7 +54,11 @@ class Tool(TypedDict):
     spindle_rpm: float
 
 
-class Operation(TypedDict):
+class OperationOptions(TypedDict, total=False):
+    peck_depth_mm: float
+
+
+class Operation(OperationOptions):
     operation_id: str
     kind: str
     tool_id: str
@@ -602,7 +607,11 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
                 op.StartPoint = App.Vector(*args.start_xy_mm, args.start_z_mm)
         if args.kind == "drill":
             op.Strategy = "Drilling"
-            op.PeckEnabled = False
+            op.PeckEnabled = args.peck_depth_mm is not None
+            op.ChipBreakEnabled = False
+            if args.peck_depth_mm is not None:
+                op.setExpression("PeckDepth", None)
+                op.PeckDepth = args.peck_depth_mm
             op.KeepToolDown = False
         elif args.kind == "profile":
             op.processPerimeter = True
@@ -660,7 +669,7 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
     base = getattr(op, "Base", [])
     clone = base[0][0] if isinstance(base, list) and base else None
     models = getattr(clone, "Objects", [])
-    return {
+    result: Operation = {
         "operation_id": op.Name,
         "kind": getattr(op, "CadelaOperationKind", "external"),
         "tool_id": getattr(getattr(op, "ToolController", None), "Name", ""),
@@ -676,6 +685,9 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
         "active": getattr(op, "Active", False),
         "object_id": models[0].Name if models else None,
     }
+    if getattr(op, "PeckEnabled", False):
+        result["peck_depth_mm"] = _value(op.PeckDepth)
+    return result
 
 
 def _revision(job: App.DocumentObject, source: str) -> str:
@@ -831,13 +843,22 @@ def _audit(op: App.DocumentObject) -> None:
                 f"{op.Name} move {index} contains a lateral rapid below its safe plane.",
             )
         position.update({axis: params[axis] for axis in "XY" if axis in params})
-        if move.Name == "G81":
-            z = params.get("R", z)
-            if z < safe - TOLERANCE:
+        if move.Name in DRILL_CYCLES:
+            retract = params.get("R")
+            depth = params.get("Z")
+            if (
+                retract is None
+                or depth is None
+                or retract < safe - TOLERANCE
+                or depth >= retract
+                or z < safe - TOLERANCE
+                or (move.Name == "G83" and not 0 < params.get("Q", 0) < retract - depth)
+            ):
                 raise CommandError(
                     "invalid_cam_path",
-                    f"{op.Name} has a drilling retract below its safe plane.",
+                    f"{op.Name} contains an invalid drill depth, peck distance, or retract.",
                 )
+            z = retract
         else:
             z = params.get("Z", z)
         cutting |= move.Name != "G0"
@@ -912,7 +933,7 @@ def inspect_path(args: cam.InspectCamPath) -> PathPage:
         coordinates["Z"].extend(
             cmd.Parameters["R"]
             for cmd in commands
-            if cmd.Name == "G81" and "R" in cmd.Parameters
+            if cmd.Name in DRILL_CYCLES and "R" in cmd.Parameters
         )
         if bb.isValid():
             for axis, minimum, maximum in zip(
@@ -939,7 +960,7 @@ def inspect_path(args: cam.InspectCamPath) -> PathPage:
                 "coordinates_mm": {
                     axis: value
                     for axis, value in cmd.Parameters.items()
-                    if axis in "XYZIJKR"
+                    if axis in "XYZIJKRQ"
                 },
                 "feed_mm_min": cmd.Parameters["F"] * 60
                 if "F" in cmd.Parameters

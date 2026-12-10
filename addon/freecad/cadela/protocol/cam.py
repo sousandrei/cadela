@@ -120,6 +120,7 @@ class SetCamOperation(JobTarget):
     start_z_mm: float
     final_z_mm: float
     step_down_mm: float | None = None
+    peck_depth_mm: float | None = None
     operation_id: str | None = None
     object_id: str | None = None
     active: bool = True

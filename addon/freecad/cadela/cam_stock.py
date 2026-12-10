@@ -71,7 +71,7 @@ def _segments(
         if command.Name == "G0":
             position = endpoint
             continue
-        if command.Name == "G81":
+        if command.Name in cam.DRILL_CYCLES:
             retract = App.Vector(endpoint.x, endpoint.y, params["R"])
             yield retract, endpoint
             position = retract

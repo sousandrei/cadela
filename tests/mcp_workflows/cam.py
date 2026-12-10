@@ -250,8 +250,15 @@ def cam_setup_workflow(client: Client, directory: Path) -> None:
     assert json.loads(bit_file.read_text(encoding="utf-8"))["shape-type"] == "Drill"
 
     def drill(
-        target: dict[str, str], tool_id: str, face: str, start: int, final: int
+        target: dict[str, str],
+        tool_id: str,
+        face: str,
+        start: int,
+        final: int,
+        operation_id: str | None = None,
+        **cycle: float,
     ) -> str:
+        edit = {"operation_id": operation_id} if operation_id is not None else {}
         return client.call(
             "set_cam_operation",
             **target,
@@ -260,10 +267,19 @@ def cam_setup_workflow(client: Client, directory: Path) -> None:
             tool_id=tool_id,
             start_z_mm=start,
             final_z_mm=final,
+            **edit,
+            **cycle,
         )["operation_id"]
 
-    op = drill(first, tool["tool_id"], holes[0]["name"], 1, -10)
+    op = drill(first, tool["tool_id"], holes[0]["name"], 1, -10, peck_depth_mm=2)
     client.call("generate_cam_paths", **first)
+    path_info = client.call("inspect_cam_path", **first, operation_id=op)
+    assert path_info["operation"]["peck_depth_mm"] == 2, path_info
+    (cycle,) = [
+        move["coordinates_mm"] for move in path_info["moves"] if move["code"] == "G83"
+    ]
+    assert cycle["Q"] == 2 and cycle["Z"] == -10, cycle
+    assert cycle["R"] >= path_info["operation"]["safe_z_mm"], cycle
     prior = client.call("simulate_cam_stock", **first)
     assert math.isclose(prior["removed_volume_mm3"], math.pi * 4 * 11, rel_tol=1e-5), (
         prior
@@ -320,6 +336,54 @@ def cam_setup_workflow(client: Client, directory: Path) -> None:
         program = path.read_text(encoding="utf-8").splitlines()
         assert offset in program and result["operation_count"] == 1, program
         assert any("M6 T2" in line for line in program), program
+        code = "G83" if offset == "G54" else "G81"
+        assert any(line.startswith(code) for line in program), program
+        if code == "G83":
+            assert any(line.startswith(code) and "Q2" in line for line in program), (
+                program
+            )
+    saved = str(directory / "Two setup peck drilling.FCStd")
+    client.call("save_document_as", **doc, path=saved)
+    close_document(client, doc["document_id"])
+    doc["document_id"] = client.call("open_document", path=saved)["document_id"]
+    first.update(doc)
+    second.update(doc)
+    reopened = client.call("inspect_cam_path", **first, operation_id=op)
+    assert reopened["operation"]["peck_depth_mm"] == 2, reopened
+    for before, after in zip(path_info["moves"], reopened["moves"], strict=True):
+        assert (
+            before["code"] == after["code"]
+            and before["coordinates_mm"] == after["coordinates_mm"]
+        ), reopened
+        if before["feed_mm_min"] is not None:
+            assert math.isclose(
+                before["feed_mm_min"], after["feed_mm_min"], rel_tol=1e-6
+            ), reopened
+    reopened_faces = client.call(
+        "list_subelements", **doc, object_id=source, kind="face"
+    )["subelements"]
+    assert {holes[0]["name"], holes[1]["name"]} <= {
+        face["name"] for face in reopened_faces
+    }
+    drill(first, tool["tool_id"], holes[0]["name"], 1, -10, op, peck_depth_mm=2)
+    client.call("generate_cam_paths", **first)
+    restored_stock = client.call("simulate_cam_stock", **first)
+    client.call(
+        "configure_cam_setup",
+        **second,
+        origin_mm=[0, 20, 0],
+        work_offset="G55",
+        flip_z=True,
+        stock_object_id=restored_stock["stock_object_id"],
+        fixture_ids=[fixture],
+        **settings,
+    )
+    drill(second, copied_tool["tool_id"], holes[1]["name"], 0, -10, other_op)
+    client.call("generate_cam_paths", **second)
+    restored_final = client.call("simulate_cam_stock", **second)
+    assert math.isclose(
+        restored_final["remaining_volume_mm3"], final["remaining_volume_mm3"]
+    ), restored_final
     client.call(
         "set_object_placement",
         **doc,

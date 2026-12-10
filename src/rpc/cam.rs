@@ -223,6 +223,9 @@ pub(crate) struct SetCamOperation {
     )]
     #[serde(skip_serializing_if = "Option::is_none")]
     step_down_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Depth per peck in millimeters for a full-retract drilling cycle.")]
+    peck_depth_mm: Option<f64>,
 }
 
 fn enabled() -> bool {
@@ -465,6 +468,14 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                     args.step_down_mm.is_some_and(positive)
                 },
                 "provide a positive step down for milling and omit it for drilling"
+            );
+            ensure!(
+                args.peck_depth_mm.is_none_or(|depth| {
+                    args.kind == OperationKind::Drill
+                        && positive(depth)
+                        && depth < args.start_z_mm - args.final_z_mm
+                }),
+                "use a positive drill peck depth smaller than the drilling depth"
             );
             (&args.document_id, &args.job_id)
         }

@@ -53,6 +53,8 @@ struct Operation {
     #[serde(default = "active_default")]
     active: bool,
     object_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peck_depth_mm: Option<f64>,
 }
 
 fn active_default() -> bool {
