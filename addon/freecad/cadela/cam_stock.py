@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from itertools import pairwise
+from math import ceil
 from typing import TYPE_CHECKING, TypedDict
 
 import FreeCAD as App
 
-from . import cam, document_files
+from . import cam, cam_dressup, document_files
 from .native import require_object, undoable_transaction
 from .protocol import CommandError
 from .protocol import cam as requests
@@ -28,11 +29,19 @@ class StockResult(TypedDict):
 
 
 def _sweep(
-    start: App.Vector, end: App.Vector, radius: float, top: float
+    start: App.Vector,
+    end: App.Vector,
+    radius: float,
+    top: float,
+    *,
+    fixture: bool = False,
 ) -> Part.Shape | None:
     import Part
 
-    z = min(start.z, end.z)
+    vertical = (
+        abs(start.x - end.x) <= cam.TOLERANCE and abs(start.y - end.y) <= cam.TOLERANCE
+    )
+    z = min(start.z, end.z) if vertical or fixture else max(start.z, end.z)
     height = top - z
     if height <= cam.TOLERANCE:
         return None
@@ -40,11 +49,6 @@ def _sweep(
     heading = b - a
     if heading.Length <= cam.TOLERANCE:
         return Part.makeCylinder(radius, height, a)
-    if abs(start.z - end.z) > cam.TOLERANCE:
-        raise CommandError(
-            "unsupported_cam_simulation",
-            "Simulation supports planar cutting moves and vertical plunges.",
-        )
     heading.normalize()
     side = App.Vector(-heading.y, heading.x, 0) * radius
     tangent = heading * radius
@@ -62,7 +66,8 @@ def _segments(
 ) -> Iterator[tuple[App.Vector, App.Vector]]:
     import Path.Geom
 
-    position = App.Vector(0, 0, cam._value(op.ClearanceHeight))
+    base, _ = cam_dressup.chain(op)
+    position = App.Vector(0, 0, cam._value(base.ClearanceHeight))
     for command in cam._motion(op):
         params = command.Parameters
         endpoint = App.Vector(
@@ -85,7 +90,20 @@ def _segments(
             points = edge.discretize(Deflection=chord_error)
             yield from pairwise(points)
         else:
-            yield position, endpoint
+            span = endpoint - position
+            if (
+                abs(span.z) > cam.TOLERANCE
+                and App.Vector(span.x, span.y, 0).Length > cam.TOLERANCE
+            ):
+                # The upper endpoint leaves stock behind rather than cutting deeper than the ramp.
+                count = ceil(abs(span.z) / chord_error)
+                previous = position
+                for step in range(1, count + 1):
+                    point = position + span * (step / count)
+                    yield previous, point
+                    previous = point
+            else:
+                yield position, endpoint
         position = endpoint
 
 
@@ -114,12 +132,12 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
         cam._local_shape(job, require_object(document, name))
         for name in cam._fixture_ids(job)
     ]
+    fixture_top = max((fixture.BoundBox.ZMax for fixture in fixtures), default=top)
     count = 0
-    for op in job.Operations.Group:
-        if not op.Active:
-            continue
+    for op in cam._active_operations(job):
         cam._audit(op)
-        radius = cam._value(op.ToolController.Tool.Diameter) / 2
+        base, _ = cam_dressup.chain(op)
+        radius = cam._value(base.ToolController.Tool.Diameter) / 2
         cuts = []
         for start, end in _segments(op, args.chord_error_mm):
             count += 1
@@ -129,18 +147,23 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
                     "Use a larger arc chord error or split the machining setup.",
                 )
             cut = _sweep(start, end, radius, top)
-            if cut is None:
-                continue
+            envelope = (
+                _sweep(start, end, radius, fixture_top, fixture=True)
+                if fixtures
+                else None
+            )
             for fixture in fixtures:
                 if (
-                    cut.BoundBox.intersect(fixture.BoundBox)
-                    and cut.common(fixture).Volume > cam.TOLERANCE
+                    envelope is not None
+                    and envelope.BoundBox.intersect(fixture.BoundBox)
+                    and envelope.common(fixture).Volume > cam.TOLERANCE
                 ):
                     raise CommandError(
                         "cam_fixture_interference",
                         f"{op.Name} cuts into a setup fixture.",
                     )
-            cuts.append(cut)
+            if cut is not None:
+                cuts.append(cut)
         if cuts:
             stock = _remove(stock, cuts)
             if stock.isNull() or not stock.Solids:

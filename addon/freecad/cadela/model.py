@@ -10,6 +10,7 @@ from . import (
     assembly_workflows,
     body,
     cam,
+    cam_dressup,
     cam_library,
     cam_stock,
     components,
@@ -43,6 +44,7 @@ from .protocol import assembly as assembly_requests
 from .protocol import assembly_workflows as workflow_requests
 from .protocol import body as body_requests
 from .protocol import cam as cam_requests
+from .protocol import cam_dressup as dressup_requests
 from .protocol import components as component_requests
 from .protocol import fem as fem_requests
 from .protocol import fem_mesh as fem_mesh_requests
@@ -232,6 +234,8 @@ def execute(request: Request) -> Result | None:
         return cam.add_tool(request)
     if isinstance(request, cam_requests.SetCamOperation):
         return cam.set_operation(request)
+    if isinstance(request, dressup_requests.SetCamDressups):
+        return cam_dressup.configure(request)
     if isinstance(request, cam_requests.OrderCamOperations):
         return cam.order_operations(request)
     if isinstance(request, cam_requests.GenerateCamPaths):

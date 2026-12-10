@@ -16,6 +16,7 @@ use crate::rpc::{
         InspectCamPath, ListCamToolAssets, OrderCamOperations, PostprocessCamJob, SetCamOperation,
         SimulateCamStock,
     },
+    cam_dressup::SetCamDressups,
 };
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -55,6 +56,28 @@ struct Operation {
     object_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     peck_depth_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dressups: Option<Dressups>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Dressups {
+    ramp_angle_deg: Option<f64>,
+    lead: Option<Lead>,
+    tabs: Option<Tabs>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Lead {
+    in_mm: Option<f64>,
+    out_mm: Option<f64>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct Tabs {
+    width_mm: f64,
+    height_mm: f64,
+    positions_xy_mm: Vec<[f64; 2]>,
 }
 
 fn active_default() -> bool {
@@ -225,6 +248,17 @@ impl CadelaServer {
         Parameters(args): Parameters<SetCamOperation>,
     ) -> Result<Json<Operation>, CallToolResult> {
         tool_result(self.options.model(Command::SetCamOperation(args)).await)
+    }
+
+    #[tool(
+        description = "Set the native ramp entry, tangent lead-in/out, and holding tabs for a CAM profile or pocket. Holding tabs require a profile. Omitted dress-ups are removed. Generate the job before posting.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn set_cam_dressups(
+        &self,
+        Parameters(args): Parameters<SetCamDressups>,
+    ) -> Result<Json<Operation>, CallToolResult> {
+        tool_result(self.options.model(Command::SetCamDressups(args)).await)
     }
 
     #[tool(

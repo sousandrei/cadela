@@ -11,7 +11,7 @@ from typing import Any, TypedDict
 
 import FreeCAD as App
 
-from . import document_files
+from . import cam_dressup, document_files
 from .interchange import _absolute_path, _export_file
 from .native import (
     require_document,
@@ -56,6 +56,7 @@ class Tool(TypedDict):
 
 class OperationOptions(TypedDict, total=False):
     peck_depth_mm: float
+    dressups: cam_dressup.Dressups
 
 
 class Operation(OperationOptions):
@@ -577,8 +578,10 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             "Choose a drill for drilling or an end mill for milling.",
         )
     op = None
+    effective = None
     if args.operation_id is not None:
-        op = _member(job.Operations, args.operation_id, "operation")
+        effective = cam_dressup.operation_member(job, args.operation_id)
+        op, _ = cam_dressup.chain(effective)
         if getattr(op, "CadelaOperationKind", None) != args.kind:
             raise CommandError(
                 "invalid_cam_operation", "Choose an operation of the same kind to edit."
@@ -631,7 +634,7 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
         op.CadelaReviewedGeometry = _source_revision(job)
         job.CadelaGeneratedRevision = ""
         document.recompute()
-    return _operation(op, stale=True)
+    return _operation(effective or op, stale=True)
 
 
 def _create_operation(job: App.DocumentObject, kind: str) -> App.DocumentObject:
@@ -666,6 +669,8 @@ def _heights(job: App.DocumentObject, op: App.DocumentObject) -> None:
 
 
 def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
+    effective = op
+    op, layers = cam_dressup.chain(effective)
     base = getattr(op, "Base", [])
     clone = base[0][0] if isinstance(base, list) and base else None
     models = getattr(clone, "Objects", [])
@@ -676,7 +681,9 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
         "faces": [face for _, faces in base for face in faces]
         if isinstance(base, list)
         else [],
-        "command_count": len(op.Path.Commands) if hasattr(op, "Path") else 0,
+        "command_count": len(effective.Path.Commands)
+        if hasattr(effective, "Path")
+        else 0,
         "stale": stale,
         "start_z_mm": _value(getattr(op, "StartDepth", 0)),
         "final_z_mm": _value(getattr(op, "FinalDepth", 0)),
@@ -687,6 +694,8 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
     }
     if getattr(op, "PeckEnabled", False):
         result["peck_depth_mm"] = _value(op.PeckDepth)
+    if layers:
+        result["dressups"] = cam_dressup.settings(layers)
     return result
 
 
@@ -717,16 +726,25 @@ def _revision(job: App.DocumentObject, source: str) -> str:
         digest.update(repr((tc.SpindleDir, tc.VertRapid)).encode())
     for op in job.Operations.Group:
         digest.update(repr(_operation(op, stale=False)).encode())
+        base, layers = cam_dressup.chain(op)
         digest.update(
             repr(
                 tuple(
-                    getattr(op, name, None)
+                    getattr(base, name, None)
                     for name in ("Active", "BlockDelete", "Workplane", "Placement")
                 )
             ).encode()
         )
         if hasattr(op, "Path"):
             digest.update(op.Path.toGCode().encode())
+        for layer in layers:
+            config = [
+                (name, layer.getPropertyByName(name))
+                for name in sorted(layer.PropertiesList)
+                if name
+                not in {"Base", "Label", "Label2", "Path", "Proxy", "Visibility"}
+            ]
+            digest.update(repr((layer.Name, config)).encode())
     return digest.hexdigest()
 
 
@@ -775,7 +793,7 @@ def inspect_job(args: cam.InspectCamJob) -> Job:
 
 def order_operations(args: cam.OrderCamOperations) -> Job:
     job = _job(args)
-    current = {op.Name: op for op in job.Operations.Group}
+    current = {cam_dressup.chain(op)[0].Name: op for op in job.Operations.Group}
     if set(current) != set(args.operation_ids) or len(current) != len(
         args.operation_ids
     ):
@@ -798,6 +816,7 @@ def _motion(op: App.DocumentObject) -> list[Any]:
 
 
 def _audit(op: App.DocumentObject) -> None:
+    base, _ = cam_dressup.chain(op)
     commands = op.Path.Commands
     moves = _motion(op)
     unsupported = {
@@ -808,7 +827,7 @@ def _audit(op: App.DocumentObject) -> None:
             "invalid_cam_path",
             f"{op.Name} generated an empty, oversized, or unsupported path: {sorted(unsupported)}.",
         )
-    clearance = _value(op.ClearanceHeight)
+    clearance = _value(base.ClearanceHeight)
     for move in (moves[0], moves[-1]):
         if not (
             move.Name == "G0"
@@ -818,7 +837,7 @@ def _audit(op: App.DocumentObject) -> None:
                 "invalid_cam_path",
                 f"{op.Name} must approach and end at its clearance height.",
             )
-    safe = _value(op.SafeHeight)
+    safe = _value(base.SafeHeight)
     z = clearance
     position: dict[str, float] = {}
     cutting = False
@@ -866,11 +885,19 @@ def _audit(op: App.DocumentObject) -> None:
         raise CommandError("invalid_cam_path", f"{op.Name} has no cutting moves.")
 
 
+def _active_operations(job: App.DocumentObject) -> list[App.DocumentObject]:
+    return [
+        op
+        for op in job.Operations.Group
+        if getattr(cam_dressup.chain(op)[0], "Active", False)
+    ]
+
+
 def generate_paths(args: cam.GenerateCamPaths) -> Job:
     job = _job(args)
     document = job.Document
     document_files._ensure_idle(document)
-    operations = [op for op in job.Operations.Group if getattr(op, "Active", False)]
+    operations = _active_operations(job)
     if not operations:
         raise CommandError(
             "empty_cam_job", "Add machining operations before generating paths."
@@ -879,7 +906,8 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
         document.recompute()
         source = _source_revision(job)
         _sync_stock(job)
-        for op in operations:
+        for effective in operations:
+            op, layers = cam_dressup.chain(effective)
             kind = getattr(op, "CadelaOperationKind", None)
             if kind is None or op.Workplane or op.BlockDelete:
                 raise CommandError(
@@ -907,20 +935,25 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
             )
             _heights(job, op)
             op.touch()
+            for layer in layers:
+                layer.touch()
         document.recompute()
-        for op in operations:
+        for effective in operations:
+            op, layers = cam_dressup.chain(effective)
             if "Invalid" in op.State or "Error" in op.State:
                 raise CommandError(
                     "cam_generation_failed", f"FreeCAD could not generate {op.Name}."
                 )
-            _audit(op)
+            for layer in layers:
+                cam_dressup.verify(layer)
+            _audit(effective)
         job.CadelaGeneratedRevision = _revision(job, source)
     return _job_info(job)
 
 
 def inspect_path(args: cam.InspectCamPath) -> PathPage:
     job = _job(args)
-    op = _member(job.Operations, args.operation_id, "operation")
+    op = cam_dressup.operation_member(job, args.operation_id)
     commands = _motion(op)
     end = args.offset + min(100, max(1, args.limit))
     bounds: Bounds | None = None
@@ -981,13 +1014,13 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
         raise CommandError(
             "stale_cam_path", "Generate current paths before postprocessing."
         )
-    active = [op for op in job.Operations.Group if getattr(op, "Active", False)]
+    active = {cam_dressup.chain(op)[0].Name: op for op in _active_operations(job)}
     selected = set(args.operation_ids)
-    if not active or not selected <= {op.Name for op in active}:
+    if not active or not selected <= active.keys():
         raise CommandError(
             "invalid_cam_selection", "Select active operations from this setup."
         )
-    operations = [op for op in active if not selected or op.Name in selected]
+    operations = [op for name, op in active.items() if not selected or name in selected]
     for op in operations:
         _audit(op)
     with (

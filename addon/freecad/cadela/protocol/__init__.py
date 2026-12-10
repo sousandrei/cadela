@@ -8,6 +8,7 @@ from . import assembly as assembly
 from . import assembly_workflows as assembly_workflows
 from . import body as body
 from . import cam as cam
+from . import cam_dressup as cam_dressup
 from . import components as components
 from . import documents as documents
 from . import fem as fem
@@ -51,6 +52,7 @@ Request = (
     | fem_mesh.Request
     | fem_post.Request
     | cam.Request
+    | cam_dressup.SetCamDressups
     | techdraw.Request
     | mechanical.Request
     | body.Request
@@ -117,6 +119,7 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     **fem_mesh.PARSERS,
     **fem_post.PARSERS,
     **cam.PARSERS,
+    "set_cam_dressups": cam_dressup.parse,
     **techdraw.PARSERS,
     **part.PARSERS,
     **mechanical.PARSERS,

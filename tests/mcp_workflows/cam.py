@@ -384,6 +384,24 @@ def cam_setup_workflow(client: Client, directory: Path) -> None:
     assert math.isclose(
         restored_final["remaining_volume_mm3"], final["remaining_volume_mm3"]
     ), restored_final
+    for target, operation, offset, units in (
+        (first, op, "G54", "inch"),
+        (second, other_op, "G55", "mm"),
+    ):
+        posted = directory / f"Reopened {offset}.ngc"
+        client.call(
+            "postprocess_cam_job",
+            **target,
+            path=str(posted),
+            units=units,
+            postprocessor="linuxcnc",
+            operation_ids=[operation],
+        )
+        program = posted.read_text(encoding="utf-8")
+        assert offset in program, program
+        if units == "inch":
+            peck = re.search(r"(?m)^G83\s+[^\r\n]*\bQ([0-9.]+)", program)
+            assert peck and float(peck[1]) == round(2 / 25.4, 3), program
     client.call(
         "set_object_placement",
         **doc,

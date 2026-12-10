@@ -2,6 +2,7 @@ pub(crate) mod advanced_design;
 pub(crate) mod assembly;
 pub(crate) mod assembly_workflows;
 pub(crate) mod cam;
+pub(crate) mod cam_dressup;
 pub(crate) mod components;
 pub(crate) mod fem;
 pub(crate) mod fem_mesh;
@@ -46,6 +47,7 @@ pub(crate) enum Command {
     ListCamToolAssets(cam::ListCamToolAssets),
     ExportCamToolBit(cam::ExportCamToolBit),
     SetCamOperation(cam::SetCamOperation),
+    SetCamDressups(cam_dressup::SetCamDressups),
     OrderCamOperations(cam::OrderCamOperations),
     GenerateCamPaths(cam::CamJobTarget),
     InspectCamPath(cam::InspectCamPath),
@@ -1459,6 +1461,7 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::SimulateCamStock(_)
         | Command::AddCamTool(_)
         | Command::SetCamOperation(_)
+        | Command::SetCamDressups(_)
         | Command::OrderCamOperations(_)
         | Command::GenerateCamPaths(_)
         | Command::PostprocessCamJob(_)

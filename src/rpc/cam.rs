@@ -98,7 +98,7 @@ pub(crate) struct SimulateCamStock {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
         range(min = 0.01, max = 2.0),
-        description = "Maximum chord error in millimeters for planar arcs."
+        description = "Maximum planar arc chord error and maximum vertical increment for sloped stock sweeps, in millimeters."
     )]
     chord_error_mm: Option<f64>,
 }
@@ -315,6 +315,7 @@ pub(crate) fn applies(command: &Command) -> bool {
             | Command::ListCamToolAssets(_)
             | Command::ExportCamToolBit(_)
             | Command::SetCamOperation(_)
+            | Command::SetCamDressups(_)
             | Command::OrderCamOperations(_)
             | Command::GenerateCamPaths(_)
             | Command::InspectCamPath(_)
@@ -477,6 +478,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 }),
                 "use a positive drill peck depth smaller than the drilling depth"
             );
+            (&args.document_id, &args.job_id)
+        }
+        Command::SetCamDressups(args) => {
+            args.validate()?;
             (&args.document_id, &args.job_id)
         }
         Command::OrderCamOperations(args) => {
