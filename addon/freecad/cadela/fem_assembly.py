@@ -249,7 +249,8 @@ def create_analysis(args: requests.CreateMultipartFemAnalysis) -> fem.Analysis:
         for scoped in args.boundaries:
             part = parts[scoped.object_id]
             boundary = replace(
-                scoped.boundary, face=_mapped_element(shape, part, scoped.boundary.face)
+                scoped.boundary,
+                element=_mapped_element(shape, part, scoped.boundary.element),
             )
             if isinstance(boundary, requests.Force):
                 boundary = replace(

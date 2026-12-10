@@ -62,6 +62,10 @@ struct MeshSettings {
     element_order: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     hex_divisions: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    element_dimension: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_space: Option<String>,
     regions: Vec<MeshRegion>,
 }
 
@@ -94,6 +98,8 @@ struct MeshSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     surface_elements: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    line_elements: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
         description = "Minimum triangle corner-node mean ratio on a surface mesh, from 0 to 1."
     )]
@@ -107,10 +113,20 @@ struct Reaction {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+struct SectionResult {
+    surface_set: String,
+    force_n: [f64; 3],
+    moment_about_origin_n_mm: [f64; 3],
+    area_mm2: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 struct Summary {
     max_displacement_mm: f64,
     max_von_mises_mpa: f64,
     reactions: Vec<Reaction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sections: Vec<SectionResult>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -321,7 +337,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Set Gmsh global size limits and tetrahedral element order, or configure first-order transfinite hexahedra for a solid analysis.",
+        description = "Set Gmsh global size limits and element order. Trusses require first order. Solid analyses can also use first-order transfinite hexahedra.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn configure_fem_mesh(
@@ -425,7 +441,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Create an editable native FreeCAD FEM analysis for one solid using Gmsh and CalculiX. Supply a linear elastic material, a maximum tetrahedron size, and face restraints and loads. Discover face IDs with list_subelements first.",
+        description = "Create an editable linear static FreeCAD analysis for a solid, beam, truss, shell, or 2D surface. Supply an elastic material, mesh size, and restraints and loads. Discover vertex, edge, or face IDs with list_subelements.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn create_fem_analysis(

@@ -43,7 +43,12 @@ def _info(result: App.DocumentObject) -> SavedResult:
         "nodes": result.CadelaMeshNodes,
         "volume_elements": result.CadelaMeshVolumes,
     }
-    if getattr(result, "CadelaHexMesh", False):
+    if getattr(result, "CadelaMeshLines", 0):
+        mesh["line_elements"] = result.CadelaMeshLines
+    elif getattr(result, "CadelaMeshFaces", 0):
+        mesh["surface_elements"] = result.CadelaMeshFaces
+        mesh["min_triangle_mean_ratio"] = result.CadelaMeshQuality
+    elif getattr(result, "CadelaHexMesh", False):
         mesh["min_hexa_scaled_jacobian"] = result.CadelaMeshQuality
     else:
         mesh["min_tetra_mean_ratio"] = result.CadelaMeshQuality
@@ -67,6 +72,21 @@ def _info(result: App.DocumentObject) -> SavedResult:
                 {"node_set": name, "force_n": fem._vector(force)}
                 for name, force in zip(
                     result.CadelaReactionSets, result.CadelaReactionForces, strict=True
+                )
+            ],
+            "sections": [
+                {
+                    "surface_set": name,
+                    "force_n": fem._vector(force),
+                    "moment_about_origin_n_mm": fem._vector(moment),
+                    "area_mm2": area,
+                }
+                for name, force, moment, area in zip(
+                    getattr(result, "CadelaSectionSets", []),
+                    getattr(result, "CadelaSectionForces", []),
+                    getattr(result, "CadelaSectionMoments", []),
+                    getattr(result, "CadelaSectionAreas", []),
+                    strict=True,
                 )
             ],
         },
@@ -104,11 +124,18 @@ def _write_provenance(
         ("String", "CadelaCalculixVersion", job.calculix_version),
         ("Integer", "CadelaMeshNodes", mesh["nodes"]),
         ("Integer", "CadelaMeshVolumes", mesh["volume_elements"]),
+        ("Integer", "CadelaMeshLines", mesh.get("line_elements", 0)),
+        ("Integer", "CadelaMeshFaces", mesh.get("surface_elements", 0)),
         ("Bool", "CadelaHexMesh", "min_hexa_scaled_jacobian" in mesh),
         (
             "Float",
             "CadelaMeshQuality",
-            mesh.get("min_hexa_scaled_jacobian", mesh.get("min_tetra_mean_ratio")),
+            mesh.get(
+                "min_hexa_scaled_jacobian",
+                mesh.get(
+                    "min_tetra_mean_ratio", mesh.get("min_triangle_mean_ratio", 0)
+                ),
+            ),
         ),
         ("Length", "CadelaMaxDisplacement", summary["max_displacement_mm"]),
         ("Float", "CadelaMaxStress", summary["max_von_mises_mpa"]),
@@ -121,6 +148,29 @@ def _write_provenance(
             "VectorList",
             "CadelaReactionForces",
             [App.Vector(*row["force_n"]) for row in summary["reactions"]],
+        ),
+        (
+            "StringList",
+            "CadelaSectionSets",
+            [row["surface_set"] for row in summary["sections"]],
+        ),
+        (
+            "VectorList",
+            "CadelaSectionForces",
+            [App.Vector(*row["force_n"]) for row in summary["sections"]],
+        ),
+        (
+            "VectorList",
+            "CadelaSectionMoments",
+            [
+                App.Vector(*row["moment_about_origin_n_mm"])
+                for row in summary["sections"]
+            ],
+        ),
+        (
+            "FloatList",
+            "CadelaSectionAreas",
+            [row["area_mm2"] for row in summary["sections"]],
         ),
     )
     for kind, name, value in properties:
@@ -184,6 +234,14 @@ def save(args: requests.SaveFemResult) -> SavedResult:
         if (
             len(result.NodeNumbers) != len(job.nodes)
             or mesh.FemMesh.VolumeCount != mesh_summary["volume_elements"]
+            or (
+                "line_elements" in mesh_summary
+                and mesh.FemMesh.EdgeCount != mesh_summary["line_elements"]
+            )
+            or (
+                "surface_elements" in mesh_summary
+                and mesh.FemMesh.FaceCount != mesh_summary["surface_elements"]
+            )
         ):
             raise CommandError(
                 "invalid_saved_fem_result",

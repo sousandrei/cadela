@@ -532,6 +532,11 @@ pub(super) struct Measurement {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum SubelementDescription {
+    Vertex {
+        name: String,
+        center_mm: Point,
+        signature: String,
+    },
     Face {
         name: String,
         center_mm: Point,

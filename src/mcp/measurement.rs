@@ -36,7 +36,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "List a page of numbered faces or edges in document coordinates. Faces report area, center, and a normal when planar. Edges report length and center. Use next_offset for the next page.",
+        description = "List numbered faces, edges, or vertices in document coordinates. Faces include area and edge entries include length. Use next_offset for the next page.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_subelements(
@@ -47,7 +47,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Resolve an unchanged face or edge on the same object by its document-coordinate signature from list_subelements. Returns candidate names if the result is ambiguous.",
+        description = "Resolve an unchanged face, edge, or vertex by its document-coordinate signature from list_subelements. Returns candidate names if the result is ambiguous.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn resolve_subelement(

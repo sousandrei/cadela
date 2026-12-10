@@ -17,6 +17,7 @@ from .protocol.components import MeasureClearance
 
 if TYPE_CHECKING:
     import FreeCAD as App
+    import Part
 
 
 class Point(TypedDict):
@@ -133,12 +134,22 @@ class EdgeDescription(TypedDict):
     signature: str
 
 
+class VertexDescription(TypedDict):
+    kind: Literal["vertex"]
+    name: str
+    center_mm: Point
+    signature: str
+
+
+ElementDescription = FaceDescription | EdgeDescription | VertexDescription
+
+
 class SubelementPage(TypedDict):
     document_id: str
     object_id: str
     total: int
     next_offset: int | None
-    subelements: list[FaceDescription | EdgeDescription]
+    subelements: list[ElementDescription]
     coordinate_frame: Literal["document"]
 
 
@@ -147,6 +158,9 @@ def _vector(vector: App.Vector) -> tuple[float, float, float]:
 
 
 def _element_signature(element: Any, kind: str) -> str:
+    if kind == "vertex":
+        position = tuple(round(value, 6) or 0 for value in _vector(element.Point))
+        return sha256(repr(("vertex", position)).encode()).hexdigest()
     geometry = element.Surface if kind == "face" else element.Curve
     box = element.optimalBoundingBox(False, False)
     measure = element.Area if kind == "face" else element.Length
@@ -184,7 +198,7 @@ class ResolvedSubelement(TypedDict):
 
 def _matching_elements(obj: App.DocumentObject, kind: str, signature: str) -> list[str]:
     shape = shape_in_document(obj)
-    elements = shape.Faces if kind == "face" else shape.Edges
+    elements = _subelements(shape, kind)
     matches = []
     for index, element in enumerate(elements, 1):
         if _element_signature(element, kind) == signature:
@@ -192,6 +206,14 @@ def _matching_elements(obj: App.DocumentObject, kind: str, signature: str) -> li
             if len(matches) > 16:
                 break
     return matches
+
+
+def _subelements(shape: Part.Shape, kind: str) -> Any:
+    if kind == "face":
+        return shape.Faces
+    if kind == "edge":
+        return shape.Edges
+    return shape.Vertexes
 
 
 def validate_subelement(
@@ -298,10 +320,20 @@ def list_subelements(request: requests.ListSubelements) -> SubelementPage:
     document = require_document(request.document_id)
     obj = require_object(document, request.object_id)
     shape = shape_in_document(obj)
-    elements = shape.Faces if request.kind == "face" else shape.Edges
+    elements = _subelements(shape, request.kind)
     end = request.offset + request.limit
-    result: list[FaceDescription | EdgeDescription] = []
+    result: list[ElementDescription] = []
     for index, element in enumerate(elements[request.offset : end], request.offset + 1):
+        if request.kind == "vertex":
+            result.append(
+                {
+                    "kind": "vertex",
+                    "name": f"Vertex{index}",
+                    "center_mm": _point(*_vector(element.Point)),
+                    "signature": _element_signature(element, request.kind),
+                }
+            )
+            continue
         center = element.CenterOfMass
         location = _point(center.x, center.y, center.z)
         if request.kind == "face":

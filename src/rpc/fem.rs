@@ -1,9 +1,16 @@
+mod structural;
+
 use std::collections::HashSet;
 
 use anyhow::{Result, ensure};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use self::structural::{
+    MechanicalCondition, StructuralGeometry, SurfaceModel, validate_mechanical_conditions,
+    validate_structural_geometry,
+};
 
 use super::{
     Command,
@@ -27,31 +34,51 @@ pub(crate) struct ElasticMaterial {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Boundary {
     Fixed {
-        face: String,
+        #[serde(alias = "face")]
+        element: String,
     },
     Displacement {
-        face: String,
+        #[serde(alias = "face")]
+        element: String,
         #[schemars(description = "Prescribed X displacement in mm. Omit to leave this axis free.")]
         x_mm: Option<f64>,
         #[schemars(description = "Prescribed Y displacement in mm. Omit to leave this axis free.")]
         y_mm: Option<f64>,
         #[schemars(description = "Prescribed Z displacement in mm. Omit to leave this axis free.")]
         z_mm: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(description = "Prescribed X rotation in degrees for beams and shells.")]
+        x_deg: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(description = "Prescribed Y rotation in degrees for beams and shells.")]
+        y_deg: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(description = "Prescribed Z rotation in degrees for beams and shells.")]
+        z_deg: Option<f64>,
     },
     Force {
-        face: String,
+        #[serde(alias = "face")]
+        element: String,
         #[schemars(
             extend("exclusiveMinimum" = 0),
-            description = "Total force in newtons across the face."
+            description = "Total force in newtons. Distributed over selected edge or face nodes."
         )]
         force_n: f64,
-        #[schemars(description = "An oriented straight edge or planar face on the same solid.")]
+        #[schemars(
+            description = "An oriented straight edge or planar face supplying the force direction."
+        )]
         direction_element: String,
+        #[schemars(
+            description = "Optional object in the same document that supplies the direction reference."
+        )]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        direction_object_id: Option<String>,
         #[serde(default)]
         reversed: bool,
     },
     Pressure {
-        face: String,
+        #[serde(alias = "face")]
+        element: String,
         #[schemars(extend("exclusiveMinimum" = 0))]
         pressure_mpa: f64,
         #[serde(default)]
@@ -63,13 +90,21 @@ enum Boundary {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateFemAnalysis {
     document_id: String,
-    #[schemars(description = "Object ID of one valid solid in the document.")]
+    #[schemars(
+        description = "Object ID of a solid, beam or truss centerline, or shell or 2D face."
+    )]
     object_id: String,
+    #[schemars(description = "Element section or surface model. Omit for a solid analysis.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geometry: Option<StructuralGeometry>,
     material: ElasticMaterial,
     #[schemars(extend("exclusiveMinimum" = 0))]
     max_element_size_mm: f64,
-    #[schemars(length(min = 2, max = 32))]
+    #[schemars(length(min = 1, max = 32))]
     boundaries: Vec<Boundary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 32))]
+    mechanical_conditions: Vec<MechanicalCondition>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -325,13 +360,25 @@ pub(crate) fn is_fem(command: &Command) -> bool {
 pub(crate) fn validate(command: &Command) -> Result<()> {
     let document_id = match command {
         Command::CreateFemAnalysis(args) => {
-            ensure!(valid_id(&args.object_id), "use a valid solid object ID");
+            ensure!(valid_id(&args.object_id), "use a valid analysis source ID");
             validate_material(&args.material)?;
             ensure!(
                 positive(args.max_element_size_mm),
                 "use a positive mesh element size"
             );
-            validate_boundaries(args.boundaries.iter().map(|boundary| ("", boundary)))?;
+            if let Some(geometry) = &args.geometry {
+                validate_structural_geometry(geometry)?;
+            }
+            let has_load = validate_mechanical_conditions(
+                &args.mechanical_conditions,
+                args.geometry.as_ref(),
+            )?;
+            validate_boundaries(
+                args.boundaries.iter().map(|boundary| ("", boundary)),
+                args.geometry.as_ref(),
+                false,
+                has_load,
+            )?;
             &args.document_id
         }
         Command::CreateMultipartFemAnalysis(args) => {
@@ -499,6 +546,9 @@ fn validate_multipart(args: &CreateMultipartFemAnalysis) -> Result<()> {
         args.boundaries
             .iter()
             .map(|item| (item.object_id.as_str(), &item.boundary)),
+        None,
+        true,
+        false,
     )?;
     ensure!(
         (1..=32).contains(&args.interfaces.len()) && args.mesh_regions.len() <= 32,
@@ -587,44 +637,81 @@ fn validate_multipart(args: &CreateMultipartFemAnalysis) -> Result<()> {
 
 fn validate_boundaries<'a>(
     boundaries: impl ExactSizeIterator<Item = (&'a str, &'a Boundary)>,
+    geometry: Option<&StructuralGeometry>,
+    multipart: bool,
+    has_external_load: bool,
 ) -> Result<()> {
     ensure!(
-        (2..=32).contains(&boundaries.len()),
-        "use 2 to 32 FEM boundaries"
+        (1..=32).contains(&boundaries.len()),
+        "use 1 to 32 FEM boundaries"
+    );
+    let planar = matches!(
+        geometry,
+        Some(StructuralGeometry::Surface {
+            model: SurfaceModel::PlaneStress
+                | SurfaceModel::PlaneStrain
+                | SurfaceModel::Axisymmetric,
+            ..
+        })
     );
     let mut restraints = HashSet::new();
-    let mut has_excitation = false;
+    let mut has_excitation = has_external_load;
     for (object, boundary) in boundaries {
-        let face = match boundary {
-            Boundary::Fixed { face } => {
+        let target = match boundary {
+            Boundary::Fixed { element } => {
+                ensure!(!planar, "use X and Y displacement restraints in 2D");
                 ensure!(
-                    restraints.insert((object, face)),
-                    "use one restraint per face"
+                    restraints.insert((object, element)),
+                    "use one restraint per element"
                 );
-                face
+                element
             }
             Boundary::Displacement {
-                face,
+                element,
                 x_mm,
                 y_mm,
                 z_mm,
+                x_deg,
+                y_deg,
+                z_deg,
             } => {
-                let axes = [*x_mm, *y_mm, *z_mm];
+                let translations = [*x_mm, *y_mm, *z_mm];
+                let rotations = [*x_deg, *y_deg, *z_deg];
+                let axes = translations.into_iter().chain(rotations);
                 ensure!(
-                    axes.iter().any(Option::is_some),
-                    "prescribe at least one displacement axis"
+                    axes.clone().any(|value| value.is_some()),
+                    "prescribe at least one displacement or rotation axis"
                 );
                 ensure!(
-                    restraints.insert((object, face)),
-                    "use one restraint per face"
+                    rotations.iter().all(Option::is_none)
+                        || matches!(
+                            geometry,
+                            Some(
+                                StructuralGeometry::Beam { .. }
+                                    | StructuralGeometry::Surface {
+                                        model: SurfaceModel::Shell,
+                                        ..
+                                    }
+                            )
+                        ),
+                    "use rotational restraints on beams or shells"
                 );
-                has_excitation |= axes.into_iter().flatten().any(|value| value != 0.0);
-                face
+                ensure!(
+                    z_mm.is_none() || !planar,
+                    "use X and Y displacement restraints in 2D"
+                );
+                ensure!(
+                    restraints.insert((object, element)),
+                    "use one restraint per element"
+                );
+                has_excitation |= axes.flatten().any(|value| value != 0.0);
+                element
             }
             Boundary::Force {
-                face,
+                element: target,
                 force_n,
                 direction_element,
+                direction_object_id,
                 ..
             } => {
                 ensure!(positive(*force_n), "use a positive force in newtons");
@@ -632,18 +719,54 @@ fn validate_boundaries<'a>(
                     element(direction_element, "Face") || element(direction_element, "Edge"),
                     "use a numbered direction face or edge"
                 );
+                ensure!(
+                    direction_object_id
+                        .as_deref()
+                        .is_none_or(|id| !multipart && valid_id(id)),
+                    "use a valid direction object ID for a single-source analysis"
+                );
                 has_excitation = true;
-                face
+                target
             }
             Boundary::Pressure {
-                face, pressure_mpa, ..
+                element: target,
+                pressure_mpa,
+                ..
             } => {
                 ensure!(positive(*pressure_mpa), "use a positive pressure in MPa");
+                match geometry {
+                    Some(StructuralGeometry::Beam { .. } | StructuralGeometry::Truss { .. }) => {
+                        anyhow::bail!("use a force load on a beam or truss")
+                    }
+                    Some(StructuralGeometry::Surface {
+                        model:
+                            SurfaceModel::PlaneStress
+                            | SurfaceModel::PlaneStrain
+                            | SurfaceModel::Axisymmetric,
+                        ..
+                    }) => ensure!(
+                        element(target, "Edge"),
+                        "use a numbered edge for 2D pressure"
+                    ),
+                    _ => ensure!(element(target, "Face"), "use a numbered face for pressure"),
+                }
                 has_excitation = true;
-                face
+                target
             }
         };
-        ensure!(element(face, "Face"), "use a numbered boundary face");
+        let valid_target = match geometry {
+            Some(StructuralGeometry::Beam { .. } | StructuralGeometry::Truss { .. }) => {
+                element(target, "Vertex") || element(target, "Edge")
+            }
+            _ => {
+                element(target, "Face")
+                    || !multipart && (element(target, "Vertex") || element(target, "Edge"))
+            }
+        };
+        ensure!(
+            valid_target,
+            "choose a numbered subelement supported by the analysis"
+        );
     }
     ensure!(
         !restraints.is_empty() && has_excitation,

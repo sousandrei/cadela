@@ -697,6 +697,7 @@ pub(crate) struct ListSubelements {
 enum SubelementKind {
     Face,
     Edge,
+    Vertex,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

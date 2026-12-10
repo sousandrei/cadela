@@ -63,6 +63,8 @@ class MeshSettings(TypedDict):
     max_element_size_mm: float
     element_order: int
     hex_divisions: int | None
+    element_dimension: str
+    model_space: str
     regions: list[MeshRegionInfo]
 
 
@@ -80,6 +82,7 @@ class MeshQuality(TypedDict, total=False):
     min_tetra_mean_ratio: float
     min_hexa_scaled_jacobian: float
     surface_elements: int
+    line_elements: int
     min_triangle_mean_ratio: float
 
 
@@ -93,10 +96,18 @@ class Reaction(TypedDict):
     force_n: Vector
 
 
+class SectionResult(TypedDict):
+    surface_set: str
+    force_n: Vector
+    moment_about_origin_n_mm: Vector
+    area_mm2: float
+
+
 class Summary(TypedDict):
     max_displacement_mm: float
     max_von_mises_mpa: float
     reactions: list[Reaction]
+    sections: list[SectionResult]
 
 
 class Run(TypedDict):
@@ -204,17 +215,28 @@ def _boundary_member(
     args: fem.Boundary,
     factories: Any,
 ) -> App.DocumentObject:
-    require_subelement(source, args.face)
+    require_subelement(source, args.element)
     if isinstance(args, fem.Displacement):
         member = factories.makeConstraintDisplacement(document)
         for axis, value in zip("xyz", (args.x_mm, args.y_mm, args.z_mm), strict=True):
             setattr(member, f"{axis}Free", value is None)
             if value is not None:
                 setattr(member, f"{axis}Displacement", f"{value} mm")
+        for axis, value in zip(
+            "xyz", (args.x_deg, args.y_deg, args.z_deg), strict=True
+        ):
+            if value is not None:
+                setattr(member, f"rot{axis}Free", False)
+                setattr(member, f"{axis}Rotation", f"{value} deg")
     elif isinstance(args, fem.Force):
         import Part
 
-        direction = require_subelement(source, args.direction_element)
+        direction_source = (
+            source
+            if args.direction_object_id is None
+            else require_object(document, args.direction_object_id)
+        )
+        direction = require_subelement(direction_source, args.direction_element)
         if not (
             isinstance(getattr(direction, "Surface", None), Part.Plane)
             or isinstance(getattr(direction, "Curve", None), Part.Line)
@@ -224,8 +246,8 @@ def _boundary_member(
                 "Choose a planar face or straight edge for force direction.",
             )
         member = factories.makeConstraintForce(document)
-        member.References = [(source, (args.face,))]
-        member.Direction = (source, [args.direction_element])
+        member.References = [(source, (args.element,))]
+        member.Direction = (direction_source, [args.direction_element])
         member.Reversed = args.reversed
         member.Force = f"{args.force_n} N"
         return member
@@ -235,19 +257,24 @@ def _boundary_member(
         member.Reversed = args.reversed
     else:
         member = factories.makeConstraintFixed(document)
-    member.References = [(source, (args.face,))]
+    member.References = [(source, (args.element,))]
     return member
 
 
 def create_analysis(args: fem.CreateFemAnalysis) -> Analysis:
     import ObjectsFem
 
+    from .fem_structural import configure, configure_condition
+
     document = require_document(args.document_id)
     source = require_object(document, args.object_id)
     document_files._ensure_idle(document)
-    _validate_solid(source)
+    if args.geometry is None:
+        _validate_solid(source)
     with undoable_transaction(document, "Create static FEM analysis"):
         setup = create_setup(document, source, args.max_element_size_mm)
+        if args.geometry is not None:
+            configure(setup, args.geometry)
         material = ObjectsFem.makeMaterialSolid(document)
         material.Material = elastic_values(args.material)
         setup.analysis.addObject(material)
@@ -255,6 +282,8 @@ def create_analysis(args: fem.CreateFemAnalysis) -> Analysis:
             setup.analysis.addObject(
                 _boundary_member(document, source, boundary, ObjectsFem)
             )
+        for condition in args.mechanical_conditions:
+            configure_condition(setup, condition)
         document.recompute()
     return analysis_identity(setup)
 
@@ -359,7 +388,18 @@ def _analysis_references(setup: Setup) -> list[AnalysisReference]:
             continue
         if member.isDerivedFrom("App::MaterialObjectPython") and not multipart:
             continue
+        proxy_type = getattr(getattr(member, "Proxy", None), "Type", "")
         properties = [("References", member.References)]
+        if not member.References and proxy_type in {
+            "Fem::ElementGeometry1D",
+            "Fem::ElementGeometry2D",
+            "Fem::ElementRotation1D",
+            "Fem::ConstraintSelfWeight",
+            "Fem::ConstraintCentrif",
+        }:
+            properties.clear()
+        if proxy_type == "Fem::ConstraintCentrif":
+            properties.append(("RotationAxis", member.RotationAxis))
         if member.TypeId == "Fem::ConstraintForce":
             properties.append(
                 ("Direction", [member.Direction] if member.Direction else [])
@@ -424,6 +464,8 @@ def _mesh_settings(setup: Setup) -> MeshSettings:
         "max_element_size_mm": setup.mesh.CharacteristicLengthMax.Value,
         "element_order": 1 if setup.mesh.ElementOrder == "1st" else 2,
         "hex_divisions": transfinite_divisions(setup.mesh),
+        "element_dimension": setup.mesh.ElementDimension,
+        "model_space": setup.solver.ModelSpace,
         "regions": [
             {
                 "region_id": member.Name,
@@ -436,8 +478,14 @@ def _mesh_settings(setup: Setup) -> MeshSettings:
 
 def configure_mesh(args: fem.ConfigureFemMesh) -> AnalysisInspection:
     from .fem_meshing import configure_transfinite
+    from .fem_structural import validate_element_order
 
     setup = analysis_setup(args)
+    if args.hex_divisions is not None and setup.mesh.ElementDimension != "3D":
+        raise CommandError(
+            "invalid_hexa_geometry", "Choose a solid analysis for hexahedra."
+        )
+    validate_element_order(setup, args.element_order)
     document = setup.analysis.Document
     document_files._ensure_idle(document)
     if not 0 <= args.min_element_size_mm <= args.max_element_size_mm:
@@ -494,6 +542,16 @@ def set_mesh_region(args: fem.SetFemMeshRegion) -> AnalysisInspection:
 def _revision(setup: Setup) -> str:
     signature = sha256(require_shape(setup.source).exportBrepToString().encode())
     signature.update(setup.source.Name.encode())
+    external_objects = {
+        reference["object_id"]
+        for reference in _analysis_references(setup)
+        if reference["valid"]
+        and reference["property_name"] in {"Direction", "RotationAxis"}
+        and reference["object_id"] not in (None, setup.source.Name)
+    }
+    for name in sorted(name for name in external_objects if name is not None):
+        obj = setup.analysis.Document.getObject(name)
+        signature.update(shape_in_document(obj).exportBrepToString().encode())
     for group in setup.mesh.MeshGroupList:
         references = [
             (obj.Name if obj is not None else None, names)
@@ -627,12 +685,14 @@ def register_run(job: Job) -> Run:
 
 def start_analysis(args: fem.StartFemAnalysis) -> Run:
     from .fem_meshing import expected_hexahedra
+    from .fem_structural import validate_element_order, validate_source
 
     document = require_document(args.document_id)
     document_files._ensure_idle(document)
     setup = _setup(require_object(document, args.analysis_id))
     shape = require_shape(setup.source)
     settings = _mesh_settings(setup)
+    validate_element_order(setup, settings["element_order"])
     if (
         args.max_element_size_mm is not None
         and args.max_element_size_mm < settings["min_element_size_mm"]
@@ -642,7 +702,11 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
             "Use a maximum mesh size at least as large as the configured minimum.",
         )
     component_count = getattr(setup.analysis, "CadelaFemComponentCount", 1)
-    if len(shape.Solids) != component_count or not shape.isValid():
+    if setup.mesh.ElementDimension != "3D":
+        validate_source(
+            setup.source, setup.mesh.ElementDimension, setup.solver.ModelSpace
+        )
+    elif len(shape.Solids) != component_count or not shape.isValid():
         raise CommandError(
             "invalid_fem_geometry",
             "The analysis no longer has the expected valid solids.",
@@ -761,7 +825,7 @@ def _start_solver(job: Job) -> None:
     from femtools.ccxtools import FemToolsCcx
 
     from .fem_mesh import snapshot_mesh
-    from .fem_meshing import hexa_summary
+    from .fem_meshing import hexa_summary, triangle_summary
 
     if job.snapshot_id is None or job.analysis_id is None or job.ccx is None:
         raise RuntimeError("The FEM run has no solver snapshot.")
@@ -770,11 +834,25 @@ def _start_solver(job: Job) -> None:
     snapshot = App.getDocument(job.snapshot_id)
     snapshot.recompute()
     mesh = driver.obj.FemMesh
-    job.mesh = (
-        _mesh_summary(mesh)
-        if job.expected_hex_count is None
-        else hexa_summary(mesh, job.expected_hex_count)
-    )
+    if driver.obj.ElementDimension == "1D":
+        if (
+            mesh.VolumeCount
+            or mesh.FaceCount
+            or not mesh.EdgeCount
+            or not 0 < mesh.NodeCount <= MAX_NODES
+        ):
+            raise RuntimeError("Expected a bounded line mesh.")
+        job.mesh = {
+            "nodes": mesh.NodeCount,
+            "volume_elements": 0,
+            "line_elements": mesh.EdgeCount,
+        }
+    elif driver.obj.ElementDimension == "2D":
+        job.mesh = triangle_summary(mesh)
+    elif job.expected_hex_count is not None:
+        job.mesh = hexa_summary(mesh, job.expected_hex_count)
+    else:
+        job.mesh = _mesh_summary(mesh)
     job.mesh_revision = mesh_file_revision(Path(driver.temp_file_mesh))
     analysis = snapshot.getObject(job.analysis_id)
     setup = _setup(analysis)
@@ -906,6 +984,44 @@ def _reactions(path: Path) -> list[Reaction]:
     return [{"node_set": name, "force_n": vector} for name, vector in reactions.items()]
 
 
+def _section_results(path: Path) -> list[SectionResult]:
+    if not path.is_file():
+        return []
+    sections: dict[str, SectionResult] = {}
+    name = None
+    force_and_moment: list[float] = []
+    expected = 0
+    with path.open(encoding="ascii", errors="replace") as stream:
+        for line in stream:
+            if match := re.search(r"statistics for surface set (\S+) and time", line):
+                name = match[1]
+                force_and_moment = []
+                expected = 0
+            elif name is None:
+                continue
+            elif "total surface force (fx,fy,fz) and moment about the origin" in line:
+                expected = 6
+            elif "area, normal force (+ = tension)" in line:
+                expected = 5
+            elif expected and line.strip():
+                fields = line.split()
+                if len(fields) == expected:
+                    values = [float(field) for field in fields]
+                    if all(isfinite(value) for value in values):
+                        if expected == 6:
+                            force_and_moment = values
+                        elif force_and_moment and values[0] > 0:
+                            fx, fy, fz, mx, my, mz = force_and_moment
+                            sections[name] = {
+                                "surface_set": name,
+                                "force_n": (fx, fy, fz),
+                                "moment_about_origin_n_mm": (mx, my, mz),
+                                "area_mm2": values[0],
+                            }
+                expected = 0
+    return list(sections.values())
+
+
 def _read_solution(job: Job) -> None:
     from feminout.importCcxFrdResults import read_frd_result
     from femresult.resulttools import calculate_von_mises
@@ -956,6 +1072,7 @@ def _read_solution(job: Job) -> None:
         ),
         "max_von_mises_mpa": max(node["von_mises_mpa"] for node in job.nodes),
         "reactions": _reactions(deck.with_suffix(".dat")),
+        "sections": _section_results(deck.with_suffix(".dat")),
     }
 
 

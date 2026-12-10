@@ -179,7 +179,7 @@ def _configure_boundary_layer(
     feature.GrowthRate = layer.growth_ratio
 
 
-def _triangle_summary(mesh: Any) -> fem.MeshSummary:
+def triangle_summary(mesh: Any) -> fem.MeshSummary:
     if (
         mesh.VolumeCount
         or not mesh.FaceCount
@@ -356,7 +356,7 @@ def complete_mesh(job: fem.Job) -> None:
         path = Path(job.directory.name) / "netgen.unv"
         mesh = fem_mesh._read_unv(path)
     if job.surface_mesh:
-        job.mesh = _triangle_summary(mesh)
+        job.mesh = triangle_summary(mesh)
     elif job.expected_hex_count is not None:
         job.mesh = hexa_summary(mesh, job.expected_hex_count)
     else:

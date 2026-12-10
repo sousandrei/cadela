@@ -70,8 +70,8 @@ def geometry_signature(value: object) -> str:
 def parse_resolve_subelement(params: object) -> ResolveSubelement:
     args = parameters(params, "document_id", "object_id", "kind", "signature")
     kind = nonempty_string(args["kind"], "kind")
-    if kind not in ("face", "edge"):
-        raise CommandError("invalid_arguments", "kind must be face or edge.")
+    if kind not in ("face", "edge", "vertex"):
+        raise CommandError("invalid_arguments", "kind must be face, edge, or vertex.")
     return ResolveSubelement(
         nonempty_string(args["document_id"], "document_id"),
         nonempty_string(args["object_id"], "object_id"),
@@ -95,8 +95,8 @@ def parse_list_subelements(params: object) -> ListSubelements:
         params, "document_id", "object_id", "kind", optional=("offset", "limit")
     )
     kind, offset, limit = args["kind"], args.get("offset", 0), args.get("limit", 30)
-    if not isinstance(kind, str) or kind not in ("face", "edge"):
-        raise CommandError("invalid_arguments", "kind must be face or edge.")
+    if not isinstance(kind, str) or kind not in ("face", "edge", "vertex"):
+        raise CommandError("invalid_arguments", "kind must be face, edge, or vertex.")
     if type(offset) is not int or not 0 <= offset < 2**32:
         raise CommandError("invalid_arguments", "offset must be a nonnegative integer.")
     if type(limit) is not int or not 1 <= limit <= 50:

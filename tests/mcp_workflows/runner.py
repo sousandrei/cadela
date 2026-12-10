@@ -24,9 +24,11 @@ from .fem_layer_and_hex import (
     fem_boundary_layer_workflow,
     fem_hexahedral_solver_workflow,
 )
+from .fem_mechanical import fem_cyclic_workflow, fem_mechanical_workflow
 from .fem_mesh_exchange import fem_mesh_exchange_workflow
 from .fem_meshing import fem_meshing_workflow
 from .fem_refinement import fem_refinement_workflow
+from .fem_structural import fem_beam_workflow, fem_surface_workflow
 from .interchange import interchange_workflow
 from .mechanisms import assembly_mechanism_workflow
 from .part import plate_workflow, standalone_part_workflow
@@ -108,6 +110,10 @@ def freecad_workflow(client: Client, directory: Path) -> None:
             fem_boundary_layer_workflow(client, directory)
             if run_fem:
                 fem_hexahedral_solver_workflow(client, directory)
+                fem_beam_workflow(client, directory)
+                fem_surface_workflow(client, directory)
+                fem_mechanical_workflow(client, directory)
+                fem_cyclic_workflow(client, directory)
         clamp_jaw_workflow(
             client,
             directory,
