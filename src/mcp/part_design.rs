@@ -16,6 +16,9 @@ use crate::rpc::{
         LinearPattern, MoveBodyFeature, PocketSketch, PolarPattern, ReorderBodyFeature,
         RotateProfile, SetBodyFeatureOption, SetBodyTip, SetFeatureSuppressed,
     },
+    part_design_specialty::{
+        AnalyzeSteppedShaft, CreateInvoluteGear, CreateSprocket, CreateSteppedShaft,
+    },
 };
 
 use super::{CadelaServer, output, tool_result};
@@ -68,6 +71,32 @@ struct BodyState {
     next_offset: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     allow_compound: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct SteppedShaft {
+    #[serde(flatten)]
+    identity: output::ObjectIdentity,
+    body_id: String,
+    profile_id: String,
+    length_mm: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ShaftSample {
+    position_mm: f64,
+    #[schemars(description = "Section forces in shaft-local x, y and z, in newtons.")]
+    force_n: [f64; 3],
+    #[schemars(description = "Section moments about shaft-local x, y and z, in newton-meters.")]
+    moment_nm: [f64; 3],
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ShaftAnalysis {
+    #[serde(flatten)]
+    identity: output::ObjectIdentity,
+    length_mm: f64,
+    samples: Vec<ShaftSample>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -259,6 +288,50 @@ impl CadelaServer {
     }
 
     #[tool(
+        description = "Create an editable native FreeCAD involute gear profile in a Part Design Body. Pad an external profile or use an internal profile to cut a blank.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn create_involute_gear(
+        &self,
+        Parameters(args): Parameters<CreateInvoluteGear>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::CreateInvoluteGear(args)).await)
+    }
+
+    #[tool(
+        description = "Create an editable native FreeCAD roller-chain sprocket profile in a Part Design Body. Use pad_sketch to make the solid.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn create_sprocket(
+        &self,
+        Parameters(args): Parameters<CreateSprocket>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::CreateSprocket(args)).await)
+    }
+
+    #[tool(
+        description = "Create an editable stepped shaft from axial lengths, diameters and an optional through bore. Returns the new Body, constrained sketch and Revolution.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn create_stepped_shaft(
+        &self,
+        Parameters(args): Parameters<CreateSteppedShaft>,
+    ) -> Result<Json<SteppedShaft>, CallToolResult> {
+        tool_result(self.options.model(Command::CreateSteppedShaft(args)).await)
+    }
+
+    #[tool(
+        description = "Use FreeCAD's native shaft solver to sample section forces and moments for a stepped shaft with a fixed end and midpoint loads. Positions and loads use shaft-local coordinates.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analyze_stepped_shaft(
+        &self,
+        Parameters(args): Parameters<AnalyzeSteppedShaft>,
+    ) -> Result<Json<ShaftAnalysis>, CallToolResult> {
+        tool_result(self.options.model(Command::AnalyzeSteppedShaft(args)).await)
+    }
+
+    #[tool(
         description = "Create a native additive or subtractive loft through ordered closed sketches in a Part Design Body. Pass feature_id to update or repair an existing loft in one Undo step.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
@@ -325,7 +398,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Pad a closed sketch in its Part Design body along the sketch normal in one Undo step. The new Pad's Length property controls thickness.",
+        description = "Pad a closed sketch or planar profile in its Part Design Body. The new Pad's Length property controls thickness.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn pad_sketch(
@@ -336,7 +409,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Cut a Pocket through all material in one undoable step using a closed sketch in the same Part Design body.",
+        description = "Cut a Pocket through all material using a closed sketch or planar profile in the same Part Design Body.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn pocket_through_all(
@@ -358,7 +431,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Cut a depth-limited Pocket from a closed sketch in the same Body. By default the cut runs opposite the sketch normal. Set reversed to cut along the normal.",
+        description = "Cut a depth-limited Pocket from a closed sketch or planar profile in the same Body. Set reversed to cut along the profile normal.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn pocket_sketch(

@@ -18,6 +18,7 @@ from . import mechanical as mechanical
 from . import objects as objects
 from . import part as part
 from . import part_design as part_design
+from . import part_design_specialty as part_design_specialty
 from . import sketcher as sketcher
 from . import spreadsheet as spreadsheet
 from . import techdraw as techdraw
@@ -49,6 +50,7 @@ Request = (
     | techdraw.Request
     | mechanical.Request
     | body.Request
+    | part_design_specialty.Request
     | part.Request
     | documents.CreateDocument
     | documents.OpenDocument
@@ -113,6 +115,7 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     **part.PARSERS,
     **mechanical.PARSERS,
     **body.PARSERS,
+    **part_design_specialty.PARSERS,
     "create_document": documents.parse_create_document,
     "open_document": documents.parse_open_document,
     "save_document": documents.parse_save_document,

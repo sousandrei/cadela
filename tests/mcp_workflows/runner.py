@@ -30,6 +30,7 @@ from .sketch_references import (
     sketch_refinement_workflow,
 )
 from .sketches import sketch_workflow
+from .specialty_design import specialty_design_workflow
 from .viewport import viewport_workflow
 
 
@@ -66,6 +67,7 @@ def freecad_workflow(client: Client, directory: Path) -> None:
             part_design_26_3_workflow(client)
             compound_body_workflow(client, directory)
             native_feature_options_workflow(client, directory)
+            specialty_design_workflow(client, directory)
         projection_and_deletion_workflow(client, directory)
         components_workflow(client, directory)
         rotational_workflow(client, directory)

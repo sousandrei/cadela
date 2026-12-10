@@ -27,7 +27,7 @@ class ModelingTests(BridgeTestCase):
     def test_pad_rejects_a_profile_from_another_body(self) -> None:
         body = Mock(Name="Body", Group=[])
         sketch = Mock(Name="Sketch", isDerivedFrom=Mock(return_value=True))
-        with self.assertRaisesRegex(CommandError, "belongs to body"):
+        with self.assertRaisesRegex(CommandError, "belongs to Body"):
             self.bridge_module.model.part_design.create_pad(Mock(), body, sketch, 5)
         body.newObject.assert_not_called()
 
@@ -35,7 +35,7 @@ class ModelingTests(BridgeTestCase):
         sketch = Mock(Name="Sketch", isDerivedFrom=Mock(return_value=True))
         tip = Mock(Name="ExistingPad")
         body = Mock(Name="Body", Group=[sketch, tip], Tip=tip)
-        with self.assertRaisesRegex(CommandError, "at or after the body's current tip"):
+        with self.assertRaisesRegex(CommandError, "at or after the Body's current tip"):
             self.bridge_module.model.part_design.create_pad(Mock(), body, sketch, 5)
         body.newObject.assert_not_called()
 

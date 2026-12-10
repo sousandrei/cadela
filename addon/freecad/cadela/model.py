@@ -25,6 +25,7 @@ from . import (
     part,
     part_design,
     sketcher,
+    specialty_design,
     spreadsheet,
     techdraw,
     view,
@@ -45,6 +46,7 @@ from .protocol import mechanical as mechanical_requests
 from .protocol import objects as object_requests
 from .protocol import part as standalone_requests
 from .protocol import part_design as part_requests
+from .protocol import part_design_specialty as specialty_requests
 from .protocol import sketcher as sketch_requests
 from .protocol import spreadsheet as sheet_requests
 from .protocol import techdraw as drawing_requests
@@ -130,6 +132,8 @@ Result = (
     | measurement.ShapeInspection
     | Capabilities
     | part_design.Pocket
+    | specialty_design.Shaft
+    | specialty_design.ShaftAnalysis
     | part_design.BodyState
     | part_design.DepthPocket
     | part_design.Pattern
@@ -297,6 +301,8 @@ def execute(request: Request) -> Result | None:
         return mechanical.execute(request)
     if isinstance(request, body_requests.Request):
         return body.execute(request)
+    if isinstance(request, specialty_requests.Request):
+        return specialty_design.execute(request)
     if request is Command.INSPECT_CAPABILITIES:
         return _capabilities()
     if request is Command.LIST_DOCUMENTS:

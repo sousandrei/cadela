@@ -8,6 +8,7 @@ pub(crate) mod material;
 pub(crate) mod mechanical;
 pub(crate) mod part;
 pub(crate) mod part_design;
+pub(crate) mod part_design_specialty;
 pub(crate) mod sketcher;
 pub(crate) mod spreadsheet;
 pub(crate) mod techdraw;
@@ -179,6 +180,10 @@ pub(crate) enum Command {
     DefeatureBody(part_design::DefeatureBody),
     SetBodyFeatureOption(part_design::SetBodyFeatureOption),
     CreateBodyPattern(part_design::CreateBodyPattern),
+    CreateInvoluteGear(part_design_specialty::CreateInvoluteGear),
+    CreateSprocket(part_design_specialty::CreateSprocket),
+    CreateSteppedShaft(part_design_specialty::CreateSteppedShaft),
+    AnalyzeSteppedShaft(part_design_specialty::AnalyzeSteppedShaft),
     PocketSketch(part_design::PocketSketch),
     LinearPattern(part_design::LinearPattern),
     RevolveSketch(part_design::RotateProfile),
@@ -734,6 +739,8 @@ pub(crate) struct Session {
     #[serde(default)]
     part_design_feature_options: bool,
     #[serde(default)]
+    part_design_specialty: bool,
+    #[serde(default)]
     model_refinement: bool,
     #[serde(default)]
     linked_components: bool,
@@ -809,6 +816,10 @@ impl Connection {
             Command::ReorderBodyFeature(args) => args.validate()?,
             Command::SetBodyFeatureOption(args) => args.validate()?,
             Command::SetProfileExtent(args) => args.validate()?,
+            Command::CreateInvoluteGear(args) => args.validate()?,
+            Command::CreateSprocket(args) => args.validate()?,
+            Command::CreateSteppedShaft(args) => args.validate()?,
+            Command::AnalyzeSteppedShaft(args) => args.validate()?,
             _ => {}
         }
         ensure!(
@@ -1018,6 +1029,18 @@ impl Connection {
             ensure!(
                 self.session.sketch_refinement,
                 "The running Cadela add-on does not support face discovery and sketch refinement. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(
+            command,
+            Command::CreateInvoluteGear(_)
+                | Command::CreateSprocket(_)
+                | Command::CreateSteppedShaft(_)
+                | Command::AnalyzeSteppedShaft(_)
+        ) {
+            ensure!(
+                self.session.part_design_specialty,
+                "Install the current Cadela add-on and restart FreeCAD to use gear, sprocket and shaft tools."
             );
         }
         if matches!(&command, Command::CreateBody(args) if args.allow_compound.is_some())
@@ -1271,6 +1294,10 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::DefeatureBody(_)
         | Command::SetBodyFeatureOption(_)
         | Command::CreateBodyPattern(_)
+        | Command::CreateInvoluteGear(_)
+        | Command::CreateSprocket(_)
+        | Command::CreateSteppedShaft(_)
+        | Command::AnalyzeSteppedShaft(_)
         | Command::AttachSketch(_)
         | Command::CreateShapeBinder(_)
         | Command::CreateHole(_)

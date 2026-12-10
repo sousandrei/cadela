@@ -107,20 +107,19 @@ def _preceding_features(
 ) -> list[App.DocumentObject]:
     members = list(body.Group)
     names = [member.Name for member in members]
-    if not sketch.isDerivedFrom("Sketcher::SketchObject") or sketch.Name not in names:
+    if not sketch.isDerivedFrom("Part::Part2DObject") or sketch.Name not in names:
         raise CommandError(
-            "invalid_profile", f"Use a sketch that belongs to body {body.Name!r}."
+            "invalid_profile",
+            f"Use a planar profile that belongs to Body {body.Name!r}.",
         )
     tip = body.Tip
     position = names.index(sketch.Name)
     if tip is not None and tip.Name in names and position < names.index(tip.Name):
         raise CommandError(
-            "invalid_profile", "Use a sketch at or after the body's current tip."
+            "invalid_profile", "Use a profile at or after the Body's current tip."
         )
     if not sketch.isValid() or sketch.Shape.isNull() or not sketch.Shape.isClosed():
-        raise CommandError(
-            "invalid_profile", "The profile must be a valid, closed sketch."
-        )
+        raise CommandError("invalid_profile", "The profile must be valid and closed.")
     return members[:position]
 
 
