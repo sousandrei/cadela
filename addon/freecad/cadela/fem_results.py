@@ -130,7 +130,7 @@ def save(args: requests.SaveFemResult) -> SavedResult:
     job = fem._completed(args)
     document = require_document(args.document_id)
     document_files._ensure_idle(document)
-    if document != job.document or job.deck is None:
+    if document != job.document or job.deck is None or job.analysis_id is None:
         raise CommandError(
             "fem_results_unavailable", "Save the run from the original open document."
         )

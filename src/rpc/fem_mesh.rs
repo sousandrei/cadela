@@ -16,6 +16,51 @@ enum MeshSource {
     Object { mesh_id: String },
 }
 
+#[derive(Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Mesher {
+    #[default]
+    Gmsh,
+    Netgen,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GeometryGroupDefinition {
+    #[schemars(pattern("^[A-Za-z_][A-Za-z0-9_]{0,47}$"))]
+    name: String,
+    #[schemars(length(min = 1, max = 32))]
+    elements: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StartFemMesh {
+    document_id: String,
+    #[schemars(description = "Solid or partitioned solid to mesh.")]
+    object_id: String,
+    #[serde(default)]
+    mesher: Mesher,
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    max_element_size_mm: f64,
+    #[serde(default = "first_order")]
+    #[schemars(range(min = 1, max = 2))]
+    element_order: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        range(min = 1, max = 32),
+        description = "Uniform divisions per edge for first-order Gmsh transfinite hexahedra."
+    )]
+    hex_divisions: Option<u32>,
+    #[serde(default)]
+    #[schemars(length(max = 16), description = "Named geometry groups for Gmsh.")]
+    groups: Vec<GeometryGroupDefinition>,
+}
+
+fn first_order() -> u8 {
+    1
+}
+
 impl MeshSource {
     fn validate(&self) -> Result<()> {
         match self {
@@ -122,8 +167,56 @@ fn geometry_kind(name: &str) -> Option<&'static str> {
         })
 }
 
+fn validate_geometry_group(name: &str, elements: &[String]) -> Result<()> {
+    ensure!(
+        group_name(name) && geometry_kind(name).is_none(),
+        "use an identifier that is not a numbered geometry name"
+    );
+    let kind = elements.first().and_then(|item| geometry_kind(item));
+    let mut ids = HashSet::new();
+    ensure!(
+        kind.is_some()
+            && elements.len() <= 32
+            && elements
+                .iter()
+                .all(|item| geometry_kind(item) == kind && ids.insert(item)),
+        "select 1 to 32 distinct numbered elements of one geometry kind"
+    );
+    Ok(())
+}
+
 pub(crate) fn validate(command: &Command) -> Result<()> {
     let document_id = match command {
+        Command::StartFemMesh(args) => {
+            ensure!(
+                valid_id(&args.object_id)
+                    && args.max_element_size_mm.is_finite()
+                    && args.max_element_size_mm > 0.0
+                    && matches!(args.element_order, 1 | 2),
+                "use a valid solid ID, a positive mesh size, and element order 1 or 2"
+            );
+            ensure!(
+                args.hex_divisions
+                    .is_none_or(|divisions| (1..=32).contains(&divisions)
+                        && matches!(args.mesher, Mesher::Gmsh)
+                        && args.element_order == 1),
+                "use 1 to 32 divisions for first-order Gmsh hexahedra"
+            );
+            ensure!(
+                args.groups.len() <= 16
+                    && (args.groups.is_empty() || matches!(args.mesher, Mesher::Gmsh)),
+                "use up to 16 named groups with Gmsh"
+            );
+            let mut names = HashSet::new();
+            for group in &args.groups {
+                validate_geometry_group(&group.name, &group.elements)?;
+                ensure!(
+                    names.insert(group.name.to_ascii_lowercase()),
+                    "use distinct mesh group names"
+                );
+            }
+            &args.document_id
+        }
         Command::InspectFemMesh(args) => {
             args.source.validate()?;
             &args.document_id
@@ -155,23 +248,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
         }
         Command::SetFemMeshGroup(args) => {
             ensure!(
-                valid_id(&args.analysis_id)
-                    && args.group_id.as_deref().is_none_or(valid_id)
-                    && group_name(&args.name)
-                    && geometry_kind(&args.name).is_none(),
-                "use valid analysis and group IDs and an identifier that is not a numbered geometry name"
+                valid_id(&args.analysis_id) && args.group_id.as_deref().is_none_or(valid_id),
+                "use valid analysis and group IDs"
             );
-            let kind = args.elements.first().and_then(|item| geometry_kind(item));
-            let mut ids = HashSet::new();
-            ensure!(
-                kind.is_some()
-                    && args.elements.len() <= 32
-                    && args
-                        .elements
-                        .iter()
-                        .all(|item| geometry_kind(item) == kind && ids.insert(item)),
-                "select 1 to 32 distinct numbered elements of one geometry kind"
-            );
+            validate_geometry_group(&args.name, &args.elements)?;
             &args.document_id
         }
         Command::AddFemMeshSet(args) => {

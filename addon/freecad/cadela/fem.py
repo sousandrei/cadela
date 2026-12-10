@@ -24,6 +24,7 @@ from .native import (
     require_object,
     require_shape,
     require_subelement,
+    shape_in_document,
     undoable_transaction,
 )
 from .protocol import CommandError, fem
@@ -74,10 +75,14 @@ class AnalysisInspection(Analysis):
     saved_result_ids: list[str]
 
 
-class MeshSummary(TypedDict):
+class MeshQuality(TypedDict, total=False):
+    min_tetra_mean_ratio: float
+    min_hexa_scaled_jacobian: float
+
+
+class MeshSummary(MeshQuality):
     nodes: int
     volume_elements: int
-    min_tetra_mean_ratio: float
 
 
 class Reaction(TypedDict):
@@ -93,17 +98,20 @@ class Summary(TypedDict):
 
 class Run(TypedDict):
     document_id: str
-    analysis_id: str
+    analysis_id: str | None
+    source_id: str | None
+    mesher: str
     run_id: str
     input_revision: str
     max_element_size_mm: float
     element_order: int
     mesh_revision: str | None
+    hex_divisions: int | None
     state: State
     phase: Phase
     stale: bool
-    gmsh_version: str
-    calculix_version: str
+    gmsh_version: str | None
+    calculix_version: str | None
     mesh: MeshSummary | None
     result: Summary | None
     diagnostic: str | None
@@ -143,16 +151,20 @@ class Job:
     run_id: str
     document: App.Document
     document_id: str
-    analysis_id: str
-    analysis_token: str
+    analysis_id: str | None
+    analysis_token: str | None
     revision: str
     max_element_size_mm: float
-    snapshot_id: str
+    snapshot_id: str | None
     directory: TemporaryDirectory[str]
     mesh_driver: Any
-    ccx: str
-    gmsh_version: str
-    calculix_version: str
+    ccx: str | None
+    gmsh_version: str | None
+    calculix_version: str | None
+    source_id: str | None = None
+    mesher: Literal["gmsh", "netgen"] = "gmsh"
+    hex_divisions: int | None = None
+    expected_hex_count: int | None = None
     state: State = "running"
     phase: Phase = "meshing"
     process: subprocess.Popen[bytes] | None = None
@@ -554,13 +566,16 @@ def _version(binary: str, flag: str, product: str) -> str:
     return match[1]
 
 
-def _launch(job: Job, binary: str, arguments: list[str]) -> None:
+def _launch(
+    job: Job, binary: str, arguments: list[str], env: dict[str, str] | None = None
+) -> None:
     work = Path(job.directory.name)
     job.log_path = work / f"{job.phase}.log"
     with job.log_path.open("wb") as stream:
         job.process = subprocess.Popen(
             [binary, *arguments],
             cwd=work,
+            env=env,
             stdout=stream,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
@@ -569,9 +584,34 @@ def _launch(job: Job, binary: str, arguments: list[str]) -> None:
     job.started = monotonic()
 
 
-def start_analysis(args: fem.StartFemAnalysis) -> Run:
+def prepare_gmsh(mesh: App.DocumentObject, work: str) -> Any:
     from femmesh.gmshtools import GmshTools
 
+    mesh.WorkingDirectory = work
+    mesh.Document.recompute()
+    driver = GmshTools(mesh)
+    driver.load_properties()
+    driver.update_mesh_data()
+    driver.get_tmp_file_paths()
+    driver.write_gmsh_input_files()
+    return driver
+
+
+def ensure_run_available() -> None:
+    if any(job.state == "running" for job in _jobs.values()):
+        raise CommandError(
+            "fem_busy", "Wait for the current FEM run or cancel it first."
+        )
+
+
+def register_run(job: Job) -> Run:
+    _jobs[job.run_id] = job
+    while len(_jobs) > MAX_RETAINED_RUNS:
+        _jobs.pop(next(iter(_jobs))).directory.cleanup()
+    return _report(job)
+
+
+def start_analysis(args: fem.StartFemAnalysis) -> Run:
     document = require_document(args.document_id)
     document_files._ensure_idle(document)
     setup = _setup(require_object(document, args.analysis_id))
@@ -603,10 +643,7 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
             "invalid_fem_reference",
             f"Inspect the FEM analysis and repair unresolved references on {', '.join(missing[:8])}.",
         )
-    if any(job.state == "running" for job in _jobs.values()):
-        raise CommandError(
-            "fem_busy", "Wait for the current FEM run or cancel it first."
-        )
+    ensure_run_available()
     gmsh, ccx = _binary("Gmsh", "gmsh"), _binary("Ccx", "ccx")
     gmsh_version = _version(gmsh, "--version", "Gmsh")
     ccx_version = _version(ccx, "-v", "CalculiX")
@@ -627,16 +664,10 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
                 "invalid_fem_geometry",
                 "The FEM source could not be copied into the snapshot.",
             )
-        cloned.mesh.WorkingDirectory = work.name
         cloned.solver.SplitInputWriter = False
         if args.max_element_size_mm is not None:
             cloned.mesh.CharacteristicLengthMax = f"{args.max_element_size_mm} mm"
-        snapshot.recompute()
-        driver = GmshTools(cloned.mesh)
-        driver.load_properties()
-        driver.update_mesh_data()
-        driver.get_tmp_file_paths()
-        driver.write_gmsh_input_files()
+        driver = prepare_gmsh(cloned.mesh, work.name)
         element_size = cloned.mesh.getPropertyByName("CharacteristicLengthMax")
         job = Job(
             run_id,
@@ -665,10 +696,7 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
     finally:
         if previous is not None:
             App.setActiveDocument(previous.Name)
-    _jobs[run_id] = job
-    while len(_jobs) > MAX_RETAINED_RUNS:
-        _jobs.pop(next(iter(_jobs))).directory.cleanup()
-    return _report(job)
+    return register_run(job)
 
 
 def _mesh_summary(mesh: Any) -> MeshSummary:
@@ -707,23 +735,21 @@ def _mesh_summary(mesh: Any) -> MeshSummary:
 def _start_solver(job: Job) -> None:
     from femtools.ccxtools import FemToolsCcx
 
-    from .fem_mesh import retain_mesh
+    from .fem_mesh import snapshot_mesh
 
+    if job.snapshot_id is None or job.analysis_id is None or job.ccx is None:
+        raise RuntimeError("The FEM run has no solver snapshot.")
     driver = job.mesh_driver
     driver.update_properties()
     snapshot = App.getDocument(job.snapshot_id)
     snapshot.recompute()
     job.mesh = _mesh_summary(driver.obj.FemMesh)
-    digest = sha256()
-    with Path(driver.temp_file_mesh).open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    job.mesh_revision = digest.hexdigest()
+    job.mesh_revision = mesh_file_revision(Path(driver.temp_file_mesh))
     analysis = snapshot.getObject(job.analysis_id)
     setup = _setup(analysis)
     multipart = getattr(analysis, "CadelaFemComponentCount", 1) > 1
     material_elements = _prepare_material_groups(setup) if multipart else {}
-    retain_mesh(job, setup)
+    job.mesh_snapshot = snapshot_mesh(setup.mesh, setup.source)
     solver = FemToolsCcx(analysis, setup.solver)
     solver.setup_working_dir(job.directory.name)
     solver.update_objects()
@@ -739,6 +765,18 @@ def _start_solver(job: Job) -> None:
     job.deck = deck
     job.phase = "solving"
     _launch(job, job.ccx, ["-i", deck.stem])
+
+
+def mesh_file_revision(path: Path) -> str:
+    digest = sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def mesh_source_revision(source: App.DocumentObject) -> str:
+    return sha256(shape_in_document(source).exportBrepToString().encode()).hexdigest()
 
 
 def _prepare_material_groups(setup: Setup) -> dict[str, list[int]]:
@@ -914,7 +952,8 @@ def _finish(job: Job, state: State) -> None:
     job.state = state
     job.mesh_driver = None
     try:
-        _close_snapshot(job.snapshot_id)
+        if job.snapshot_id is not None:
+            _close_snapshot(job.snapshot_id)
     finally:
         if state != "completed":
             job.directory.cleanup()
@@ -938,7 +977,12 @@ def advance_runs() -> None:
                 raise RuntimeError(
                     f"FEM {job.phase} exited with code {code}. See the job log."
                 )
-            if job.phase == "meshing":
+            if job.source_id is not None:
+                from .fem_meshing import complete_mesh
+
+                complete_mesh(job)
+                _finish(job, "completed")
+            elif job.phase == "meshing":
                 _start_solver(job)
             else:
                 _read_solution(job)
@@ -963,6 +1007,14 @@ def _stale(job: Job) -> bool:
     document = App.listDocuments().get(job.document_id)
     if document != job.document or document is None:
         return True
+    if job.source_id is not None:
+        source = document.getObject(job.source_id)
+        try:
+            return source is None or mesh_source_revision(source) != job.revision
+        except (CommandError, RuntimeError):
+            return True
+    if job.analysis_id is None:
+        return True
     analysis = document.getObject(job.analysis_id)
     if getattr(analysis, "CadelaFemId", None) != job.analysis_token:
         return True
@@ -976,11 +1028,14 @@ def _report(job: Job) -> Run:
     return {
         "document_id": job.document_id,
         "analysis_id": job.analysis_id,
+        "source_id": job.source_id,
+        "mesher": job.mesher,
         "run_id": job.run_id,
         "input_revision": job.revision,
         "max_element_size_mm": job.max_element_size_mm,
         "element_order": job.element_order,
         "mesh_revision": job.mesh_revision,
+        "hex_divisions": job.hex_divisions,
         "state": job.state,
         "phase": job.phase,
         "stale": _stale(job),
@@ -1015,8 +1070,10 @@ def cancel_run(args: fem.CancelFemRun) -> Run:
 
 def _completed(args: fem.RunTarget) -> Job:
     job = _job(args)
-    if job.state != "completed":
-        raise CommandError("fem_results_unavailable", "Wait for a completed FEM run.")
+    if job.state != "completed" or job.summary is None:
+        raise CommandError(
+            "fem_results_unavailable", "Choose a completed FEM solver run."
+        )
     return job
 
 

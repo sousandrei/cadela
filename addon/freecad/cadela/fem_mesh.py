@@ -291,9 +291,33 @@ def export_mesh(args: requests.ExportFemMesh) -> MeshExport:
     return {"path": str(path), "size_bytes": size, "mesh": output}
 
 
-def set_geometry_group(args: requests.SetFemMeshGroup) -> GeometryGroup:
+def configure_geometry_group(
+    mesh: App.DocumentObject,
+    source: App.DocumentObject,
+    name: str,
+    elements: tuple[str, ...],
+    existing: App.DocumentObject | None = None,
+) -> App.DocumentObject:
     import ObjectsFem
 
+    group = (
+        existing
+        if existing is not None
+        else ObjectsFem.makeMeshGroup(
+            mesh.Document, mesh, use_label=True, name="CadelaMeshGroup"
+        )
+    )
+    if not hasattr(group, "CadelaMeshGroup"):
+        group.addProperty("App::PropertyBool", "CadelaMeshGroup", "Cadela")
+        group.CadelaMeshGroup = True
+        group.setEditorMode("CadelaMeshGroup", 1)
+    group.UseLabel = True
+    group.Label = name
+    group.References = [(source, list(elements))]
+    return group
+
+
+def set_geometry_group(args: requests.SetFemMeshGroup) -> GeometryGroup:
     setup = fem.analysis_setup(
         fem_requests.InspectFemAnalysis(args.document_id, args.analysis_id)
     )
@@ -321,20 +345,9 @@ def set_geometry_group(args: requests.SetFemMeshGroup) -> GeometryGroup:
     for name in args.elements:
         require_subelement(setup.source, name)
     with undoable_transaction(document, "Set FEM geometry group"):
-        group = (
-            existing
-            if existing is not None
-            else ObjectsFem.makeMeshGroup(
-                document, setup.mesh, use_label=True, name="CadelaMeshGroup"
-            )
+        group = configure_geometry_group(
+            setup.mesh, setup.source, args.name, args.elements, existing
         )
-        if not hasattr(group, "CadelaMeshGroup"):
-            group.addProperty("App::PropertyBool", "CadelaMeshGroup", "Cadela")
-            group.CadelaMeshGroup = True
-            group.setEditorMode("CadelaMeshGroup", 1)
-        group.UseLabel = True
-        group.Label = args.name
-        group.References = [(setup.source, list(args.elements))]
         document.recompute()
         return {
             "document_id": document.Name,
@@ -395,10 +408,10 @@ def add_set(args: requests.AddFemMeshSet) -> MeshWithSet:
         }
 
 
-def retain_mesh(job: fem.Job, setup: fem.Setup) -> None:
-    mesh = setup.mesh.FemMesh.copy()
+def snapshot_mesh(mesh_object: App.DocumentObject, source: App.DocumentObject) -> Any:
+    mesh = mesh_object.FemMesh.copy()
     groups = {mesh.getGroupName(group): group for group in mesh.Groups}
-    for definition in setup.mesh.MeshGroupList:
+    for definition in mesh_object.MeshGroupList:
         if not getattr(definition, "CadelaMeshGroup", False) or definition.Suppressed:
             continue
         elements = [name for _, names in definition.References for name in names]
@@ -407,7 +420,7 @@ def retain_mesh(job: fem.Job, setup: fem.Setup) -> None:
         if (
             len(kinds) != 1
             or None in kinds
-            or any(obj != setup.source for obj, _ in definition.References)
+            or any(obj != source for obj, _ in definition.References)
             or (label_prefix != definition.Label and label_prefix in _KINDS)
         ):
             raise CommandError(
@@ -418,7 +431,7 @@ def retain_mesh(job: fem.Job, setup: fem.Setup) -> None:
         ids = set()
         for name in elements:
             if kind == "Node":
-                members = mesh.getNodesByVertex(require_subelement(setup.source, name))
+                members = mesh.getNodesByVertex(require_subelement(source, name))
             elif name in groups and mesh.getGroupElementType(groups[name]) == kind:
                 members = mesh.getGroupElements(groups[name])
             else:
@@ -433,4 +446,4 @@ def retain_mesh(job: fem.Job, setup: fem.Setup) -> None:
             mesh.removeGroup(groups[definition.Label])
         group = mesh.addGroup(definition.Label, kind)
         mesh.addGroupElements(group, sorted(ids))
-    job.mesh_snapshot = mesh
+    return mesh

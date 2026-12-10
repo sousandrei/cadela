@@ -246,6 +246,7 @@ class Bridge:
             "fem_reference_repair": self.fem_static,
             "fem_mesh_results": self.fem_static,
             "fem_mesh_exchange": self.fem_static,
+            "fem_mesh_generation": self.fem_static,
             "cam_milling": self.cam_milling,
             "techdraw_pages": find_spec("TechDraw") is not None
             and find_spec("TechDrawGui") is not None,

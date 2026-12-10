@@ -2,8 +2,14 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from .arguments import CommandError, nonempty_string, request_parser, tagged_kind
-from .fem import _items, _run_id
+from .arguments import (
+    CommandError,
+    dimension,
+    nonempty_string,
+    request_parser,
+    tagged_kind,
+)
+from .fem import _items, _mesh_order, _run_id
 
 
 @dataclass(frozen=True)
@@ -16,6 +22,23 @@ class RunMesh:
 class ObjectMesh:
     kind: Literal["object"]
     mesh_id: str
+
+
+@dataclass(frozen=True)
+class GeometryGroupDefinition:
+    name: str
+    elements: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StartFemMesh:
+    document_id: str
+    object_id: str
+    max_element_size_mm: float
+    mesher: Literal["gmsh", "netgen"] = "gmsh"
+    element_order: Literal[1, 2] = 1
+    hex_divisions: int | None = None
+    groups: tuple[GeometryGroupDefinition, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -96,9 +119,21 @@ def _entity(value: object) -> int:
     return value
 
 
-Mutation = ImportFemMesh | SetFemMeshGroup | AddFemMeshSet
+Mutation = ImportFemMesh | SetFemMeshGroup | AddFemMeshSet | StartFemMesh
 Request = Mutation | InspectFemMesh | ReadFemMeshGroup | ExportFemMesh
 PARSERS = {
+    "start_fem_mesh": request_parser(
+        StartFemMesh,
+        max_element_size_mm=lambda value: dimension(value, "max_element_size_mm"),
+        element_order=_mesh_order,
+        groups=_items(
+            request_parser(
+                GeometryGroupDefinition, name=_name, elements=_items(_element, 1, 32)
+            ),
+            0,
+            16,
+        ),
+    ),
     "inspect_fem_mesh": request_parser(InspectFemMesh, source=_source),
     "read_fem_mesh_group": request_parser(ReadFemMeshGroup, source=_source),
     "import_fem_mesh": request_parser(ImportFemMesh),

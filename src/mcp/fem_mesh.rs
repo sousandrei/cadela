@@ -6,6 +6,7 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::fem::Run;
 use super::{CadelaServer, tool_result};
 use crate::rpc::{Command, fem_mesh::*};
 
@@ -93,6 +94,17 @@ struct MeshWithSet {
 
 #[tool_router(router = fem_mesh_tools, vis = "pub(super)")]
 impl CadelaServer {
+    #[tool(
+        description = "Generate a mesh from a solid or partitioned solid without a FEM analysis. Choose tetrahedral Gmsh or native Netgen, or request first-order transfinite Gmsh hexahedra. Poll inspect_fem_run, then inspect or export the retained mesh by run ID.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn start_fem_mesh(
+        &self,
+        Parameters(args): Parameters<StartFemMesh>,
+    ) -> Result<Json<Run>, CallToolResult> {
+        tool_result(self.options.model(Command::StartFemMesh(args)).await)
+    }
+
     #[tool(
         description = "Inspect a retained FEM run mesh or a native mesh object. Reports millimeter bounds, element types, and group IDs.",
         annotations(read_only_hint = true, open_world_hint = false)

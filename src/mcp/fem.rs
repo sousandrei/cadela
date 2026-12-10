@@ -84,7 +84,11 @@ struct MeshSummary {
     nodes: u32,
     volume_elements: u32,
     #[schemars(description = "Minimum corner-node mean ratio across tetrahedra, from 0 to 1.")]
-    min_tetra_mean_ratio: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_tetra_mean_ratio: Option<f64>,
+    #[schemars(description = "Minimum scaled corner Jacobian across hexahedra, from 0 to 1.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_hexa_scaled_jacobian: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -101,19 +105,25 @@ struct Summary {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
-struct Run {
+pub(super) struct Run {
     document_id: String,
-    analysis_id: String,
+    analysis_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mesher: Option<String>,
     run_id: String,
     input_revision: String,
     max_element_size_mm: f64,
     element_order: Option<u8>,
     mesh_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hex_divisions: Option<u32>,
     state: State,
     phase: Phase,
     stale: bool,
-    gmsh_version: String,
-    calculix_version: String,
+    gmsh_version: Option<String>,
+    calculix_version: Option<String>,
     mesh: Option<MeshSummary>,
     result: Option<Summary>,
     diagnostic: Option<String>,
@@ -223,7 +233,7 @@ async fn convergence(
                 .await?,
         )?;
         ensure!(
-            matches!(run.state, State::Completed) && !run.stale,
+            matches!(run.state, State::Completed) && !run.stale && run.analysis_id.is_some(),
             "compare completed runs from the current analysis revision"
         );
         runs.push(run);
@@ -251,11 +261,14 @@ async fn convergence(
     );
     let mut response = FemConvergence {
         document_id: args.document_id,
-        analysis_id: base.analysis_id.clone(),
+        analysis_id: base.analysis_id.clone().context("missing analysis ID")?,
         input_revision: base.input_revision.clone(),
         element_order: base.element_order,
-        gmsh_version: base.gmsh_version.clone(),
-        calculix_version: base.calculix_version.clone(),
+        gmsh_version: base.gmsh_version.clone().context("missing Gmsh version")?,
+        calculix_version: base
+            .calculix_version
+            .clone()
+            .context("missing CalculiX version")?,
         steps: Vec::with_capacity(runs.len()),
     };
     for run in runs {

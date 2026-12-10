@@ -54,6 +54,7 @@ pub(crate) enum Command {
     InspectFemAnalysis(fem::FemAnalysisTarget),
     ConfigureFemMesh(fem::ConfigureFemMesh),
     InspectFemMesh(fem_mesh::InspectFemMesh),
+    StartFemMesh(fem_mesh::StartFemMesh),
     ReadFemMeshGroup(fem_mesh::ReadFemMeshGroup),
     ImportFemMesh(fem_mesh::ImportFemMesh),
     ExportFemMesh(fem_mesh::ExportFemMesh),
@@ -814,6 +815,8 @@ pub(crate) struct Session {
     #[serde(default)]
     fem_mesh_exchange: bool,
     #[serde(default)]
+    fem_mesh_generation: bool,
+    #[serde(default)]
     cam_milling: bool,
 }
 
@@ -985,6 +988,12 @@ impl Connection {
             ensure!(
                 self.session.fem_static,
                 "The running FreeCAD add-on does not support static FEM. Check the FEM workbench and add-on installation."
+            );
+        }
+        if matches!(&command, Command::StartFemMesh(_)) {
+            ensure!(
+                self.session.fem_mesh_generation,
+                "Install the current Cadela add-on and restart FreeCAD to generate stand-alone FEM meshes."
             );
         }
         if matches!(
@@ -1442,6 +1451,7 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::GenerateCamPaths(_)
         | Command::PostprocessCamJob(_)
         | Command::StartFemAnalysis(_)
+        | Command::StartFemMesh(_)
         | Command::ExportFemResults(_)
         | Command::CreateDrawingPage(_)
         | Command::SetDrawingTitleBlock(_)

@@ -19,6 +19,7 @@ from . import (
     fem,
     fem_assembly,
     fem_mesh,
+    fem_meshing,
     fem_results,
     interchange,
     material,
@@ -86,6 +87,7 @@ def _capabilities() -> Capabilities:
         "dependency_executables": {
             "gmsh": fem.dependency_path("Gmsh", "gmsh"),
             "ccx": fem.dependency_path("Ccx", "ccx"),
+            "netgen_console": fem_meshing.netgen_console(),
             "ElmerSolver": which("ElmerSolver", path=str(bin_dir))
             or which("ElmerSolver"),
         },
@@ -191,6 +193,8 @@ Result = (
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, fem_mesh_requests.StartFemMesh):
+        return fem_meshing.start(request)
     if isinstance(request, fem_mesh_requests.ReadFemMeshGroup):
         return fem_mesh.read_group(request)
     if isinstance(request, fem_mesh_requests.ExportFemMesh):
