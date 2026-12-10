@@ -118,13 +118,22 @@ def cam_core_milling_workflow(client: Client, directory: Path) -> None:
         ):
             if key in options:
                 assert operation[key] == options[key], operation
+        if kind == "adaptive":
+            client.call("generate_cam_paths", **setup)
+            reply = client.request(
+                "tools/call",
+                {
+                    "name": "simulate_cam_stock",
+                    "arguments": {**setup, "chord_error_mm": 0.25},
+                },
+            )
+            if reply.get("isError"):
+                assert "requires Shapely 2" in str(reply), reply
+            else:
+                assert (
+                    42 * 32 < reply["structuredContent"]["removed_volume_mm3"] < 3000
+                ), reply
     client.call("generate_cam_paths", **setup)
-    simulation = client.request(
-        "tools/call", {"name": "simulate_cam_stock", "arguments": setup}
-    )
-    assert simulation["isError"] and "unsupported_cam_simulation" in str(simulation), (
-        simulation
-    )
     for (kind, options), operation_id in zip(operations, ids, strict=True):
         path = client.call("inspect_cam_path", **setup, operation_id=operation_id)
         assert path["total"] > 2 and path["bounds_mm"], path

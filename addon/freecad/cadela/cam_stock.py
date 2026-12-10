@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from importlib import import_module
 from itertools import pairwise
-from math import ceil
-from typing import TYPE_CHECKING, TypedDict
+from math import asin, ceil, pi, sqrt
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import FreeCAD as App
 
@@ -117,6 +118,62 @@ def _remove(stock: Part.Shape, cuts: list[Part.Shape]) -> Part.Shape:
     return result
 
 
+def _adaptive_cuts(
+    segments: list[tuple[App.Vector, App.Vector]],
+    radius: float,
+    top: float,
+    error: float,
+) -> Iterator[list[Part.Shape]]:
+    import Part
+
+    try:
+        geometry = import_module("shapely")
+        orient = import_module("shapely.geometry.polygon").orient
+        union_all = geometry.union_all
+    except (ImportError, AttributeError) as cause:
+        raise CommandError(
+            "unsupported_cam_simulation",
+            "Adaptive stock simulation requires Shapely 2 in FreeCAD.",
+        ) from cause
+
+    z_step = error / 2
+    # Quantize upward and inscribe the footprint so the simulation leaves material behind.
+    quadrants = max(4, ceil(pi / (8 * asin(sqrt(min(z_step / radius, 1) / 2)))))
+    if quadrants > 128:
+        raise CommandError(
+            "cam_simulation_limit", "Use a larger chord error for this cutter radius."
+        )
+    layers: dict[float, list[Any]] = {}
+    for start, end in segments:
+        a, b = (start.x, start.y), (end.x, end.y)
+        depth = min(start.z, end.z) if a == b else max(start.z, end.z)
+        z = ceil((depth - cam.TOLERANCE) / z_step) * z_step
+        if z < top - cam.TOLERANCE:
+            centerline = geometry.Point(a) if a == b else geometry.LineString((a, b))
+            layers.setdefault(z, []).append(
+                centerline.buffer(radius, quad_segs=quadrants)
+            )
+    if len(layers) > 128:
+        raise CommandError(
+            "cam_simulation_limit",
+            "Use a larger chord error or split the adaptive depth range into setups.",
+        )
+
+    for z, polygons in sorted(layers.items(), reverse=True):
+        merged = union_all(polygons)
+        islands = (merged,) if merged.geom_type == "Polygon" else merged.geoms
+        cuts = []
+        for island in islands:
+            polygon = orient(island, sign=1)
+            wires = [
+                Part.makePolygon([App.Vector(x, y, z) for x, y in ring.coords])
+                for ring in (polygon.exterior, *polygon.interiors)
+            ]
+            cuts.append(Part.Face(wires).extrude(App.Vector(0, 0, top - z)))
+        if cuts:
+            yield cuts
+
+
 def simulate(args: requests.SimulateCamStock) -> StockResult:
     job = cam._job(args)
     document = job.Document
@@ -137,11 +194,6 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
     for op in operations:
         cam._audit(op)
         base, _ = cam_dressup.chain(op)
-        if base.CadelaOperationKind == "adaptive":
-            raise CommandError(
-                "unsupported_cam_simulation",
-                "Adaptive clearing is unavailable in the swept-stock simulator. Inspect the native path or simulate in FreeCAD.",
-            )
         if base.ToolController.CadelaToolKind not in ("end_mill", "drill"):
             raise CommandError(
                 "unsupported_cam_simulation",
@@ -151,15 +203,22 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
     for op in operations:
         base, _ = cam_dressup.chain(op)
         radius = cam._value(base.ToolController.Tool.Diameter) / 2
+        adaptive = base.CadelaOperationKind == "adaptive"
+        segments = []
         cuts = []
-        for start, end in _segments(op, args.chord_error_mm):
+        for start, end in _segments(
+            op, args.chord_error_mm / 2 if adaptive else args.chord_error_mm
+        ):
             count += 1
             if count > MAX_SWEEPS:
                 raise CommandError(
                     "cam_simulation_limit",
                     "Use a larger arc chord error or split the machining setup.",
                 )
-            cut = _sweep(start, end, radius, top)
+            if adaptive:
+                segments.append((start, end))
+            elif (cut := _sweep(start, end, radius, top)) is not None:
+                cuts.append(cut)
             envelope = (
                 _sweep(start, end, radius, fixture_top, fixture=True)
                 if fixtures
@@ -175,10 +234,14 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
                         "cam_fixture_interference",
                         f"{op.Name} cuts into a setup fixture.",
                     )
-            if cut is not None:
-                cuts.append(cut)
-        if cuts:
-            stock = _remove(stock, cuts)
+        batches = (
+            _adaptive_cuts(segments, radius, top, args.chord_error_mm)
+            if adaptive
+            else (cuts,)
+        )
+        for batch in batches:
+            if batch:
+                stock = _remove(stock, batch)
             if stock.isNull() or not stock.Solids:
                 raise CommandError(
                     "cam_simulation_failed", "The simulation removed the entire blank."
