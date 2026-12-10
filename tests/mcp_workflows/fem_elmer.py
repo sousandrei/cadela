@@ -67,6 +67,17 @@ def fem_elmer_workflow(client: Client, directory: Path) -> None:
     expected = 20 * 40 / float(FEM_STEEL["youngs_modulus_mpa"])
     assert math.isclose(displacement, expected, rel_tol=0.005), (displacement, expected)
     assert math.isclose(run["result"]["max_von_mises_mpa"], 20, rel_tol=0.005), run
+    finer = start_fem_run(client, doc, analysis, max_element_size_mm=3)
+    comparison = client.call(
+        "compare_fem_runs", **doc, run_ids=[finer["run_id"], run["run_id"]]
+    )
+    assert comparison["solver"] == "elmer"
+    assert comparison["solver_version"] == run["solver_version"]
+    assert "calculix_version" not in comparison
+    assert [step["run_id"] for step in comparison["steps"]] == [
+        run["run_id"],
+        finer["run_id"],
+    ]
     input_path = directory / "Elmer input.zip"
     result_path = directory / "Elmer result.zip"
     for kind, path in (("input", input_path), ("result", result_path)):

@@ -160,6 +160,7 @@ def fem_refinement_workflow(client: Client, directory: Path) -> None:
         restored["mesh"]["min_tetra_mean_ratio"], saved["mesh"]["min_tetra_mean_ratio"]
     )
     after = client.call("read_saved_fem_result", **result, limit=3)
+    assert all("temperature_k" not in row for row in after["nodes"]), after
     assert after["total"] == live_page["total"] and after["next_offset"] == 3
     for new, old in zip(after["nodes"], live_page["nodes"], strict=True):
         assert new["node_id"] == old["node_id"], (new, old)

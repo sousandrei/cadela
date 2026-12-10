@@ -128,6 +128,15 @@ def solver_files(work: Path, kind: str) -> list[Path]:
 
 
 def read_solution(job: Job) -> None:
+    if job.log_path is not None:
+        with job.log_path.open(encoding="utf-8", errors="replace") as log:
+            if any(
+                "linear iteration did not converge to tolerance" in line.casefold()
+                for line in log
+            ):
+                raise RuntimeError(
+                    "Elmer's linear solver did not converge. Review the solver tolerance and iteration settings."
+                )
     vtk = import_module("vtkmodules.vtkIOXML")
     results = sorted((Path(job.directory.name) / "Result").glob("*.vtu"))
     if not results or "ELMER SOLVER FINISHED" not in job.log_tail:

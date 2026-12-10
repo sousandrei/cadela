@@ -281,13 +281,28 @@ struct FemConvergence {
     input_revision: String,
     element_order: Option<u8>,
     gmsh_version: String,
-    calculix_version: String,
+    solver: String,
+    solver_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    calculix_version: Option<String>,
     steps: Vec<RefinementStep>,
 }
 
 fn percent_change(previous: f64, current: f64) -> Option<f64> {
     let change = (current - previous) / previous.abs() * 100.0;
     change.is_finite().then_some(change)
+}
+
+fn solver_identity(run: &Run) -> Option<(&str, &str)> {
+    let version = run
+        .solver_version
+        .as_deref()
+        .or(run.calculix_version.as_deref())?;
+    let solver = run
+        .solver
+        .as_deref()
+        .or_else(|| run.calculix_version.as_ref().map(|_| "calculix"))?;
+    Some((solver, version))
 }
 
 async fn convergence(
@@ -328,13 +343,14 @@ async fn convergence(
             .total_cmp(&first.max_element_size_mm)
     });
     let base = &runs[0];
+    let (solver, solver_version) = solver_identity(base).context("missing FEM solver identity")?;
     ensure!(
         runs.iter().all(|run| {
             run.analysis_id == base.analysis_id
                 && run.input_revision == base.input_revision
                 && run.element_order == base.element_order
                 && run.gmsh_version == base.gmsh_version
-                && run.calculix_version == base.calculix_version
+                && solver_identity(run) == Some((solver, solver_version))
         }),
         "compare refinements of the same analysis revision with the same element order and solver versions"
     );
@@ -349,10 +365,9 @@ async fn convergence(
         input_revision: base.input_revision.clone(),
         element_order: base.element_order,
         gmsh_version: base.gmsh_version.clone().context("missing Gmsh version")?,
-        calculix_version: base
-            .calculix_version
-            .clone()
-            .context("missing CalculiX version")?,
+        solver: solver.to_owned(),
+        solver_version: solver_version.to_owned(),
+        calculix_version: base.calculix_version.clone(),
         steps: Vec::with_capacity(runs.len()),
     };
     for run in runs {

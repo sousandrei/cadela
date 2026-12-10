@@ -223,7 +223,7 @@ def save(args: requests.SaveFemResult) -> SavedResult:
     parsed = read_frd_result(str(path))
     fields = parsed["Results"][-1]
     nodes = sorted(fields["disp"])
-    for name in ("disp", "stress", "strain"):
+    for name in ("disp", "stress", "strain", "temp"):
         if name in fields and fields[name].keys() == fields["disp"].keys():
             fields[name] = {node: fields[name][node] for node in nodes}
     with undoable_transaction(document, "Save native FEM result"):
@@ -267,9 +267,15 @@ def read(args: requests.ReadSavedFemResult) -> fem.Results:
     ids = result.NodeNumbers
     displacement = result.DisplacementVectors
     stress = result.vonMises
+    temperature = getattr(result, "Temperature", [])
     positions = result.Mesh.FemMesh.Nodes
     total = len(ids)
-    if not total or len(displacement) != total or len(stress) != total:
+    if (
+        not total
+        or len(displacement) != total
+        or len(stress) != total
+        or (temperature and len(temperature) != total)
+    ):
         raise CommandError(
             "invalid_saved_fem_result",
             "The saved mesh and nodal fields have different lengths.",
@@ -283,14 +289,15 @@ def read(args: requests.ReadSavedFemResult) -> fem.Results:
                 "invalid_saved_fem_result",
                 "A result node is missing from its native mesh.",
             )
-        rows.append(
-            {
-                "node_id": node,
-                "position_mm": fem._vector(positions[node]),
-                "displacement_mm": fem._vector(displacement[index]),
-                "von_mises_mpa": stress[index],
-            }
-        )
+        row: fem.Node = {
+            "node_id": node,
+            "position_mm": fem._vector(positions[node]),
+            "displacement_mm": fem._vector(displacement[index]),
+            "von_mises_mpa": stress[index],
+        }
+        if temperature:
+            row["temperature_k"] = temperature[index]
+        rows.append(row)
     return {
         "stale": _stale(result),
         "total": total,

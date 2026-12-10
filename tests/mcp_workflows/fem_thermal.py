@@ -1,7 +1,7 @@
 import math
 from pathlib import Path
 
-from .client import Client
+from .client import Client, close_document
 from .fem import FEM_STEEL, start_fem_run
 from .fem_structural import _nodes
 
@@ -43,6 +43,7 @@ def fem_thermal_workflow(client: Client, directory: Path) -> None:
             {"kind": "temperature", "face": "Face2", "temperature_k": 400},
         ],
     }
+    saved_coupled = None
     for mode in ("heat_transfer", "uncoupled", "coupled"):
         analysis = client.call(
             "create_fem_analysis",
@@ -62,6 +63,12 @@ def fem_thermal_workflow(client: Client, directory: Path) -> None:
             print(
                 f"CalculiX {mode} thermoelastic bar: {actual:.6f} mm expansion vs. 0.060000 mm analytical."
             )
+            if mode == "coupled":
+                saved = client.call("save_fem_result", **doc, run_id=run["run_id"])
+                saved_coupled = (
+                    saved["result_id"],
+                    {node["node_id"]: node["temperature_k"] for node in nodes},
+                )
         else:
             assert run["result"] is None and all(
                 "displacement_mm" not in node for node in nodes
@@ -142,7 +149,34 @@ def fem_thermal_workflow(client: Client, directory: Path) -> None:
     assert math.isclose(thermal["time_s"], duration, abs_tol=1e-6), thermal
     assert math.isclose(thermal["min_temperature_k"], expected, abs_tol=0.003), thermal
     assert math.isclose(thermal["max_temperature_k"], expected, abs_tol=0.003), thermal
-    assert client.call("discard_document", **doc)["state"] == "closed"
+    path = str(directory / "Thermoelastic result.FCStd")
+    client.call("save_document_as", **doc, path=path)
+    close_document(client, doc["document_id"])
+    doc["document_id"] = client.call("open_document", path=path)["document_id"]
+    assert saved_coupled is not None
+    result_id, live_temperatures = saved_coupled
+    offset = 0
+    restored = {}
+    while True:
+        page = client.call(
+            "read_saved_fem_result",
+            **doc,
+            result_id=result_id,
+            offset=offset,
+            limit=100,
+        )
+        restored.update(
+            (node["node_id"], node["temperature_k"]) for node in page["nodes"]
+        )
+        if page["next_offset"] is None:
+            break
+        offset = page["next_offset"]
+    assert restored.keys() == live_temperatures.keys()
+    assert all(
+        math.isclose(float(value), live_temperatures[node], abs_tol=1e-8)
+        for node, value in restored.items()
+    )
+    close_document(client, doc["document_id"])
     print(
         f"CalculiX transient body heat: {thermal['max_temperature_k']:.4f} K vs. {expected:.4f} K."
     )
