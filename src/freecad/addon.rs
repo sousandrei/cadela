@@ -118,6 +118,10 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../addon/freecad/cadela/cam.py"),
     ),
     (
+        "freecad/cadela/cam_3d.py",
+        include_bytes!("../../addon/freecad/cadela/cam_3d.py"),
+    ),
+    (
         "freecad/cadela/cam_dressup.py",
         include_bytes!("../../addon/freecad/cadela/cam_dressup.py"),
     ),

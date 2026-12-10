@@ -6,12 +6,12 @@ from contextlib import contextmanager
 from hashlib import sha256
 from importlib import import_module
 from importlib.util import find_spec
-from math import isclose, isfinite, tau
+from math import ceil, isclose, isfinite, tau
 from typing import Any, TypedDict
 
 import FreeCAD as App
 
-from . import cam_dressup, cam_revision, document_files
+from . import cam_3d, cam_dressup, cam_revision, document_files
 from .interchange import _absolute_path, _export_file
 from .native import (
     require_document,
@@ -45,9 +45,14 @@ FACTORIES = {
     "flute": "Flute",
     "planar_surface": "PlanarSurface",
     "probe": "Probe",
+    "rough_3d": "Adaptive",
+    "pocket_3d": "Adaptive",
+    "surface_3d": "Surface",
+    "waterline": "Waterline",
 }
 TOOL_SHAPES = {
     "end_mill": ("endmill", "endmill"),
+    "ball_end_mill": ("ballend", "ballend"),
     "drill": ("drill", "drill"),
     "tap": ("tap", "tap"),
     "thread_mill": ("thread-mill", "threadmill"),
@@ -113,6 +118,7 @@ class OperationOptions(TypedDict, total=False):
     chamfer_width_mm: float
     profile_side: str
     probe_grid: dict[str, int | str]
+    three_axis: cam_3d.Settings
 
 
 class Operation(OperationOptions):
@@ -545,11 +551,12 @@ def _check_spindle(job: App.DocumentObject, rpm: float) -> None:
 def _check_operation_tool(
     job: App.DocumentObject, kind: str, tool: App.DocumentObject | None
 ) -> None:
-    allowed = (
-        ("end_mill", "v_bit")
-        if kind == "engrave"
-        else (OPERATION_TOOLS.get(kind, "end_mill"),)
-    )
+    allowed = {
+        "engrave": ("end_mill", "v_bit"),
+        "surface_3d": ("end_mill", "ball_end_mill"),
+        "waterline": ("end_mill", "ball_end_mill"),
+        "planar_surface": ("end_mill", "ball_end_mill"),
+    }.get(kind, (OPERATION_TOOLS.get(kind, "end_mill"),))
     tool_kind = getattr(tool, "CadelaToolKind", "")
     shape = getattr(getattr(tool, "Tool", None), "ShapeType", "").casefold()
     if (
@@ -587,6 +594,10 @@ def _operation_clone(
 def _faces(clone: App.DocumentObject, kind: str, names: list[str]) -> None:
     import Part
 
+    if kind in cam_3d.ROUGHING | cam_3d.FINISHING:
+        for name in names:
+            require_subelement(clone, name)
+        return
     if kind in ("face", "probe", "custom_motion"):
         if names:
             raise CommandError("invalid_cam_face", "Use the full stock for facing.")
@@ -763,6 +774,15 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
     document_files._ensure_idle(document)
     tool = _member(job.Tools, args.tool_id, "tool")
     _check_operation_tool(job, args.kind, tool)
+    options = args.three_axis or cam.ThreeAxisOptions()
+    planar_strategy = options.planar_strategy or "surface_scan"
+    if args.kind in cam_3d.FINISHING:
+        cam_3d.check_strategy(
+            args.kind,
+            options.waterline_algorithm or "drop_cutter",
+            planar_strategy,
+            adaptive_sampling=options.adaptive_sampling or False,
+        )
     op = None
     effective = None
     if args.operation_id is not None:
@@ -779,6 +799,14 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
     start, final = args.start_z_mm, args.final_z_mm
     if args.kind != "deburr" and (start is None or final is None):
         raise CommandError("invalid_arguments", "Supply start and final Z.")
+    if args.kind in cam_3d.FINISHING:
+        _check_finish_sampling(
+            job,
+            options.sample_interval_mm or 1,
+            _value(start) - _value(final),
+            args.step_down_mm or 0,
+            layered=args.kind == "waterline" or planar_strategy != "surface_scan",
+        )
     with _active(document), undoable_transaction(document, "Set milling operation"):
         clone = _operation_clone(job, args.object_id)
         _selection(clone, args.kind, args.faces, args.edges, args.whole_model)
@@ -848,11 +876,6 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             op.Side = (args.profile_side or "outside").title()
             if args.kind == "knife_profile":
                 op.UseComp = False
-        elif args.kind in ("pocket", "pocket_shape"):
-            op.UseRestMachining = False
-        elif args.kind == "adaptive":
-            op.Side = "Inside"
-            op.OperationType = "Clearing"
         elif args.kind == "slot":
             trim = _value(tool.Tool.Diameter) / 2 if args.faces or args.edges else 0
             op.ExtendPathStart = -trim
@@ -890,7 +913,11 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             op.ClearingPattern = FACING_PATTERNS[args.facing_pattern]
             _property(op, "Bool", "CadelaExplicitFacingPattern", True)
         if args.step_over_percent is not None:
-            name = "StepOverPercent" if args.kind == "adaptive" else "StepOver"
+            name = (
+                "StepOverPercent"
+                if args.kind in cam_3d.ROUGHING | {"adaptive"}
+                else "StepOver"
+            )
             setattr(op, name, args.step_over_percent)
             _property(op, "Bool", "CadelaExplicitStepOver", True)
         if start is not None and final is not None:
@@ -903,6 +930,13 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             op.setExpression(depth_prop, None)
             setattr(op, depth_prop, args.step_down_mm)
         _heights(job, op)
+        if args.kind != "planar_surface":
+            cam_3d.configure(op, args.kind, options)
+        elif args.three_axis is not None or getattr(op, "CadelaExplicit3D", False):
+            cam_3d.configure(op, args.kind, options)
+            _property(op, "Bool", "CadelaExplicit3D", True)
+        if options.rest_machining and args.active:
+            _check_rest_machining(job, op)
         if args.kind == "custom_motion":
             _set_custom_motion(op, args.motion_nc)
             _audit(op)
@@ -1013,7 +1047,7 @@ def _heights(job: App.DocumentObject, op: App.DocumentObject) -> None:
     if op.CadelaOperationKind == "drill":
         op.setExpression("PeckRetract", None)
         op.PeckRetract = top + job.CadelaSafeOffset
-    if op.CadelaOperationKind == "adaptive":
+    if op.CadelaOperationKind in cam_3d.ROUGHING | {"adaptive"}:
         # Native clear links use a constant lift measured from each cutting depth.
         op.LiftDistance = top + job.CadelaSafeOffset - _value(op.FinalDepth)
 
@@ -1091,10 +1125,12 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
             if value == op.ClearingPattern:
                 result["facing_pattern"] = key
                 break
-    if result["kind"] == "adaptive":
+    if kind in cam_3d.ROUGHING | {"adaptive"}:
         result["step_over_percent"] = _value(op.StepOverPercent)
     elif getattr(op, "CadelaExplicitStepOver", False):
         result["step_over_percent"] = _value(op.StepOver)
+    if settings := cam_3d.settings(op, kind):
+        result["three_axis"] = settings
     if layers:
         result["dressups"] = cam_dressup.settings(layers)
     return result
@@ -1436,6 +1472,41 @@ def _active_operations(job: App.DocumentObject) -> list[App.DocumentObject]:
     ]
 
 
+def _check_rest_machining(
+    job: App.DocumentObject, operation: App.DocumentObject
+) -> None:
+    predecessors = []
+    for path in _active_operations(job):
+        base, _ = cam_dressup.chain(path)
+        if base == operation:
+            break
+        predecessors.append(base)
+    if not predecessors or any(
+        getattr(getattr(base, "ToolController", None), "CadelaToolKind", "")
+        not in ("end_mill", "drill")
+        for base in predecessors
+    ):
+        raise CommandError(
+            "invalid_cam_rest_machining",
+            "Place rest machining after at least one active operation using a cylindrical cutter or drill.",
+        )
+
+
+def _check_finish_sampling(
+    job: App.DocumentObject,
+    interval: float,
+    depth: float,
+    step: float,
+    *,
+    layered: bool,
+) -> None:
+    if layered and not step > 0:
+        raise CommandError("invalid_cam_depth", "Set a positive finishing step down.")
+    model = _model_bounds(job)
+    levels = max(1, ceil(depth / step)) if layered else 1
+    cam_3d.check_sampling(model.XLength, model.YLength, interval, levels=levels)
+
+
 def generate_paths(args: cam.GenerateCamPaths) -> Job:
     job = _job(args)
     document = job.Document
@@ -1450,6 +1521,24 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
             op, layers = cam_dressup.chain(effective)
             if kind := getattr(op, "CadelaOperationKind", None):
                 _check_operation_tool(job, kind, op.ToolController)
+            if getattr(op, "UseRestMachining", False):
+                _check_rest_machining(job, op)
+            if kind in cam_3d.FINISHING:
+                options = cam_3d.settings(op, kind)
+                planar_strategy = options.get("planar_strategy", "surface_scan")
+                cam_3d.check_strategy(
+                    kind,
+                    options.get("waterline_algorithm", "drop_cutter"),
+                    planar_strategy,
+                    adaptive_sampling=options.get("adaptive_sampling", False),
+                )
+                _check_finish_sampling(
+                    job,
+                    op.SampleInterval.Value,
+                    op.StartDepth.Value - op.FinalDepth.Value,
+                    op.StepDown.Value,
+                    layered=kind == "waterline" or planar_strategy != "surface_scan",
+                )
             for layer in layers:
                 cam_dressup.prepare(job, layer)
         document.recompute()
@@ -1504,6 +1593,12 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
                 if layer.CadelaDressupKind == "drag_knife":
                     cam_dressup.prepare(job, layer)
                 layer.touch()
+        if any(
+            getattr(cam_dressup.chain(path)[0], "UseRestMachining", False)
+            for path in operations
+        ):
+            for path in operations:
+                document.recompute([cam_dressup.chain(path)[0], path], True)
         document.recompute()
         for effective in operations:
             op, layers = cam_dressup.chain(effective)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from importlib import import_module
 from itertools import pairwise
 from math import asin, ceil, pi, sqrt
@@ -8,7 +9,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 
 import FreeCAD as App
 
-from . import cam, cam_dressup, document_files
+from . import cam, cam_3d, cam_dressup, document_files
 from .native import require_object, undoable_transaction
 from .protocol import CommandError
 from .protocol import cam as requests
@@ -17,9 +18,31 @@ if TYPE_CHECKING:
     import Part
 
 MAX_SWEEPS = 1600
+MAX_LAYERED_SWEEPS = 8000
+MAX_LAYER_FOOTPRINTS = 100_000
 
 
-class StockResult(TypedDict):
+@dataclass(frozen=True)
+class LayeredCut:
+    segments: list[tuple[App.Vector, App.Vector]]
+    radius: float
+    ball_end: bool
+
+
+class StockSample(TypedDict):
+    xy_mm: tuple[float, float]
+    model_z_mm: float | None
+    stock_z_mm: float | None
+    deviation_mm: float | None
+
+
+class ModelComparison(TypedDict, total=False):
+    excess_volume_mm3: float
+    gouge_volume_mm3: float
+    deviation_samples: list[StockSample]
+
+
+class StockResult(ModelComparison):
     document_id: str
     job_id: str
     stock_object_id: str
@@ -118,9 +141,8 @@ def _remove(stock: Part.Shape, cuts: list[Part.Shape]) -> Part.Shape:
     return result
 
 
-def _adaptive_cuts(
-    segments: list[tuple[App.Vector, App.Vector]],
-    radius: float,
+def _layered_cuts(
+    operations: list[LayeredCut],
     top: float,
     error: float,
 ) -> Iterator[list[Part.Shape]]:
@@ -133,33 +155,51 @@ def _adaptive_cuts(
     except (ImportError, AttributeError) as cause:
         raise CommandError(
             "unsupported_cam_simulation",
-            "Adaptive stock simulation requires Shapely 2 in FreeCAD.",
+            "Layered stock simulation requires Shapely 2 in FreeCAD.",
         ) from cause
 
     z_step = error / 2
-    # Quantize upward and inscribe the footprint so the simulation leaves material behind.
-    quadrants = max(4, ceil(pi / (8 * asin(sqrt(min(z_step / radius, 1) / 2)))))
-    if quadrants > 128:
-        raise CommandError(
-            "cam_simulation_limit", "Use a larger chord error for this cutter radius."
-        )
-    layers: dict[float, list[Any]] = {}
-    for start, end in segments:
-        a, b = (start.x, start.y), (end.x, end.y)
-        depth = min(start.z, end.z) if a == b else max(start.z, end.z)
-        z = ceil((depth - cam.TOLERANCE) / z_step) * z_step
-        if z < top - cam.TOLERANCE:
-            centerline = geometry.Point(a) if a == b else geometry.LineString((a, b))
-            layers.setdefault(z, []).append(
-                centerline.buffer(radius, quad_segs=quadrants)
+    layers: dict[int, list[Any]] = {}
+    footprints = 0
+    for operation in operations:
+        radius = operation.radius
+        # Quantize upward and inscribe the footprint so the simulation leaves material behind.
+        quadrants = max(4, ceil(pi / (8 * asin(sqrt(min(z_step / radius, 1) / 2)))))
+        if quadrants > 128:
+            raise CommandError(
+                "cam_simulation_limit",
+                "Use a larger chord error for this cutter radius.",
             )
-    if len(layers) > 128:
-        raise CommandError(
-            "cam_simulation_limit",
-            "Use a larger chord error or split the adaptive depth range into setups.",
-        )
+        for start, end in operation.segments:
+            a, b = (start.x, start.y), (end.x, end.y)
+            depth = min(start.z, end.z) if a == b else max(start.z, end.z)
+            first = ceil((depth - cam.TOLERANCE) / z_step)
+            full_width = (
+                ceil((depth + radius) / z_step) if operation.ball_end else first
+            )
+            last = min(full_width, ceil((top - cam.TOLERANCE) / z_step) - 1)
+            if last < first:
+                continue
+            centerline = geometry.Point(a) if a == b else geometry.LineString((a, b))
+            for layer in range(first, last + 1):
+                height = layer * z_step - depth
+                width = radius
+                if operation.ball_end and height < radius:
+                    # Use the lower cross-section for each strip of the ball tip.
+                    width = sqrt(max(0, height * (2 * radius - height)))
+                if width > cam.TOLERANCE:
+                    layers.setdefault(layer, []).append(
+                        centerline.buffer(width, quad_segs=quadrants)
+                    )
+                    footprints += 1
+                if len(layers) > 128 or footprints > MAX_LAYER_FOOTPRINTS:
+                    raise CommandError(
+                        "cam_simulation_limit",
+                        "Use a larger chord error or split the depth range into setups.",
+                    )
 
-    for z, polygons in sorted(layers.items(), reverse=True):
+    for layer, polygons in sorted(layers.items(), reverse=True):
+        z = layer * z_step
         merged = union_all(polygons)
         islands = (merged,) if merged.geom_type == "Polygon" else merged.geoms
         cuts = []
@@ -172,6 +212,39 @@ def _adaptive_cuts(
             cuts.append(Part.Face(wires).extrude(App.Vector(0, 0, top - z)))
         if cuts:
             yield cuts
+
+
+def _surface_height(shape: Part.Shape, x: float, y: float) -> float | None:
+    import Part
+
+    if shape.isNull():
+        return None
+    bounds = shape.BoundBox
+    line = Part.makeLine(
+        App.Vector(x, y, bounds.ZMin - 1), App.Vector(x, y, bounds.ZMax + 1)
+    )
+    intersection = shape.section(line)
+    return max((vertex.Point.z for vertex in intersection.Vertexes), default=None)
+
+
+def _deviation_samples(
+    model: Part.Shape, stock: Part.Shape, points: tuple[tuple[float, float], ...]
+) -> list[StockSample]:
+    result: list[StockSample] = []
+    for x, y in points:
+        expected = _surface_height(model, x, y)
+        actual = _surface_height(stock, x, y)
+        result.append(
+            {
+                "xy_mm": (x, y),
+                "model_z_mm": expected,
+                "stock_z_mm": actual,
+                "deviation_mm": actual - expected
+                if actual is not None and expected is not None
+                else None,
+            }
+        )
+    return result
 
 
 def simulate(args: requests.SimulateCamStock) -> StockResult:
@@ -191,31 +264,45 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
     ]
     fixture_top = max((fixture.BoundBox.ZMax for fixture in fixtures), default=top)
     operations = cam._active_operations(job)
+    model = None
+    model_in_stock = None
+    if args.compare_model or args.deviation_samples_xy_mm:
+        first, *others = (clone.Shape for clone in job.Model.Group)
+        model = first.fuse(others) if others else first
+        if args.compare_model:
+            model_in_stock = model.common(stock)
     for op in operations:
         cam._audit(op)
         base, _ = cam_dressup.chain(op)
-        if base.ToolController.CadelaToolKind not in ("end_mill", "drill"):
+        if base.ToolController.CadelaToolKind not in (
+            "end_mill",
+            "ball_end_mill",
+            "drill",
+        ):
             raise CommandError(
                 "unsupported_cam_simulation",
-                f"Cylindrical stock simulation does not support the tool geometry for {base.Name}.",
+                f"Stock simulation does not support the tool geometry for {base.Name}.",
             )
-    count = 0
+    layered_count = exact_count = 0
+    layered_cuts = []
     for op in operations:
         base, _ = cam_dressup.chain(op)
         radius = cam._value(base.ToolController.Tool.Diameter) / 2
-        adaptive = base.CadelaOperationKind == "adaptive"
+        ball_end = base.ToolController.CadelaToolKind == "ball_end_mill"
+        layered = ball_end or base.CadelaOperationKind in cam_3d.ROUGHING | {"adaptive"}
         segments = []
         cuts = []
         for start, end in _segments(
-            op, args.chord_error_mm / 2 if adaptive else args.chord_error_mm
+            op, args.chord_error_mm / 2 if layered else args.chord_error_mm
         ):
-            count += 1
-            if count > MAX_SWEEPS:
+            layered_count += int(layered)
+            exact_count += int(not layered or bool(fixtures))
+            if exact_count > MAX_SWEEPS or layered_count > MAX_LAYERED_SWEEPS:
                 raise CommandError(
                     "cam_simulation_limit",
                     "Use a larger arc chord error or split the machining setup.",
                 )
-            if adaptive:
+            if layered:
                 segments.append((start, end))
             elif (cut := _sweep(start, end, radius, top)) is not None:
                 cuts.append(cut)
@@ -234,19 +321,35 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
                         "cam_fixture_interference",
                         f"{op.Name} cuts into a setup fixture.",
                     )
-        batches = (
-            _adaptive_cuts(segments, radius, top, args.chord_error_mm)
-            if adaptive
-            else (cuts,)
-        )
-        for batch in batches:
-            if batch:
-                stock = _remove(stock, batch)
+        if layered:
+            layered_cuts.append(LayeredCut(segments, radius, ball_end))
+        elif cuts:
+            stock = _remove(stock, cuts)
             if stock.isNull() or not stock.Solids:
-                raise CommandError(
-                    "cam_simulation_failed", "The simulation removed the entire blank."
-                )
+                break
+    if layered_cuts and not stock.isNull() and stock.Solids:
+        for batch in _layered_cuts(layered_cuts, top, args.chord_error_mm):
+            stock = _remove(stock, batch)
+            if stock.isNull() or not stock.Solids:
+                break
+    if stock.isNull() or not stock.Solids:
+        raise CommandError(
+            "cam_simulation_failed", "The simulation removed the entire blank."
+        )
     remaining = stock.Volume
+    comparison: ModelComparison = {}
+    if model_in_stock is not None:
+        overlap = (
+            stock.common(model_in_stock).Volume if not model_in_stock.isNull() else 0
+        )
+        comparison = {
+            "excess_volume_mm3": max(0, remaining - overlap),
+            "gouge_volume_mm3": max(0, model_in_stock.Volume - overlap),
+        }
+    if model is not None and args.deviation_samples_xy_mm:
+        comparison["deviation_samples"] = _deviation_samples(
+            model, stock, args.deviation_samples_xy_mm
+        )
     stock = stock.removeSplitter()
     stock.Placement = cam.setup_frame(job) * stock.Placement
     with undoable_transaction(document, "Save simulated milling stock"):
@@ -268,4 +371,5 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
         "remaining_volume_mm3": remaining,
         "removed_volume_mm3": max(0, initial - remaining),
         "chord_error_mm": args.chord_error_mm,
+        **comparison,
     }

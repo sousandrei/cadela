@@ -46,6 +46,8 @@ pub(super) struct Capabilities {
     #[serde(default)]
     cam_setups: bool,
     #[serde(default)]
+    cam_3d_finishing: Vec<String>,
+    #[serde(default)]
     fem_interfaces: bool,
     #[serde(default)]
     fem_result_pipelines: bool,

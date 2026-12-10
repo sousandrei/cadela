@@ -104,6 +104,17 @@ pub(crate) struct SimulateCamStock {
         description = "Maximum planar arc chord error and maximum vertical increment for sloped stock sweeps, in millimeters."
     )]
     chord_error_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[schemars(
+        description = "Measure excess material and gouged target volume against the setup models."
+    )]
+    compare_model: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        length(max = 64),
+        description = "Setup XY points in millimeters for measuring stock-to-model surface height deviation."
+    )]
+    deviation_samples_xy_mm: Vec<[f64; 2]>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -117,6 +128,7 @@ pub(crate) struct CamJobTarget {
 #[serde(rename_all = "snake_case")]
 enum ToolKind {
     EndMill,
+    BallEndMill,
     Drill,
     Tap,
     ThreadMill,
@@ -213,6 +225,132 @@ enum OperationKind {
     KnifeProfile,
     CustomMotion,
     FromShape,
+    #[serde(rename = "rough_3d")]
+    Rough3d,
+    #[serde(rename = "pocket_3d")]
+    Pocket3d,
+    #[serde(rename = "surface_3d")]
+    Surface3d,
+    Waterline,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum SurfacePattern {
+    Line,
+    Zigzag,
+    Circular,
+    CircularZigzag,
+    Offset,
+    Spiral,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum WaterlineAlgorithm {
+    DropCutter,
+    Adaptive,
+    Experimental,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum PlanarStrategy {
+    SurfaceScan,
+    Waterline,
+    ZLevelHybrid,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ZLevelPattern {
+    None,
+    Line,
+    Zigzag,
+    Offset,
+    Adaptive,
+    Grid,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ThreeAxisOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 10))]
+    radial_stock_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 10))]
+    axial_stock_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Use cleared regions from preceding active milling operations in this setup."
+    )]
+    rest_machining: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    surface_pattern: Option<SurfacePattern>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waterline_algorithm: Option<WaterlineAlgorithm>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    planar_strategy: Option<PlanarStrategy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    z_level_pattern: Option<ZLevelPattern>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    adaptive_sampling: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.05, max = 5))]
+    sample_interval_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Distance of the finishing tool tip above the calculated surface, in millimeters."
+    )]
+    finishing_offset_mm: Option<f64>,
+}
+
+impl ThreeAxisOptions {
+    fn validate(&self, kind: OperationKind) -> Result<()> {
+        let roughing = matches!(kind, OperationKind::Rough3d | OperationKind::Pocket3d);
+        let planar = kind == OperationKind::PlanarSurface;
+        let finishing =
+            planar || matches!(kind, OperationKind::Surface3d | OperationKind::Waterline);
+        let planar_scan = planar
+            && self
+                .planar_strategy
+                .as_ref()
+                .is_none_or(|value| *value == PlanarStrategy::SurfaceScan);
+        ensure!(
+            self.radial_stock_mm.is_none_or(|value| {
+                (0.0..=10.0).contains(&value) && (roughing || kind == OperationKind::Adaptive)
+            }) && self
+                .axial_stock_mm
+                .is_none_or(|value| { (0.0..=10.0).contains(&value) && roughing }),
+            "use stock allowances from 0 to 10 mm on a supported roughing operation"
+        );
+        ensure!(
+            self.rest_machining.is_none_or(|_| roughing
+                || matches!(
+                    kind,
+                    OperationKind::Pocket | OperationKind::PocketShape | OperationKind::Adaptive
+                )),
+            "use rest machining for pocketing or adaptive clearing"
+        );
+        ensure!(
+            (self.surface_pattern.is_none() || kind == OperationKind::Surface3d || planar_scan)
+                && (self.waterline_algorithm.is_none() || kind == OperationKind::Waterline)
+                && (self.planar_strategy.is_none() || planar)
+                && (self.z_level_pattern.is_none()
+                    || (planar && self.planar_strategy == Some(PlanarStrategy::ZLevelHybrid)))
+                && (self.adaptive_sampling.is_none()
+                    || (planar && self.planar_strategy != Some(PlanarStrategy::ZLevelHybrid)))
+                && self
+                    .sample_interval_mm
+                    .is_none_or(|value| finishing && (0.05..=5.0).contains(&value))
+                && self
+                    .finishing_offset_mm
+                    .is_none_or(|value| finishing && (0.0..=10.0).contains(&value)),
+            "use a finishing pattern, algorithm, sample interval or offset on the matching finishing operation"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -274,6 +412,8 @@ pub(crate) struct SetCamOperation {
     start_xy_mm: Option<[f64; 2]>,
     tool_id: String,
     kind: OperationKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    three_axis: Option<ThreeAxisOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
         with = "Option<String>",
@@ -558,6 +698,15 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                     .is_none_or(|value| (0.01..=2.0).contains(&value)),
                 "use a chord error of 0.01 to 2 mm"
             );
+            ensure!(
+                args.deviation_samples_xy_mm.len() <= 64
+                    && args
+                        .deviation_samples_xy_mm
+                        .iter()
+                        .flatten()
+                        .all(|value| value.abs() <= 1e6),
+                "use up to 64 finite setup XY samples within ±1,000,000 mm"
+            );
             (&args.document_id, &args.job_id)
         }
         Command::AddCamTool(args) => {
@@ -590,8 +739,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                     ]
                     .into_iter()
                     .all(positive)
-                    && args.cut_length_mm <= args.length_mm,
-                "use valid positive tool dimensions and feeds, zero RPM for probes, and positive RPM for cutting tools"
+                    && args.cut_length_mm <= args.length_mm
+                    && (!matches!(args.kind, ToolKind::BallEndMill)
+                        || args.cut_length_mm >= args.diameter_mm / 2.0),
+                "use valid tool dimensions and feeds, zero RPM for non-rotating tools, and a ball end mill cutting length at least its radius"
             );
             (&args.document_id, &args.job_id)
         }
@@ -610,6 +761,9 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             (&args.document_id, &args.job_id)
         }
         Command::SetCamOperation(args) => {
+            if let Some(options) = &args.three_axis {
+                options.validate(args.kind)?;
+            }
             ensure!(
                 valid_id(&args.tool_id) && args.operation_id.as_deref().is_none_or(valid_id),
                 "use valid tool and operation IDs"
@@ -666,6 +820,30 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 "supply motion_nc only for a custom motion operation"
             );
             match args.kind {
+                OperationKind::Rough3d => ensure!(
+                    count == 0 && !outline && args.object_id.is_none(),
+                    "3D roughing uses the complete setup model without a selection"
+                ),
+                OperationKind::Pocket3d => ensure!(
+                    (count > 0 || outline) && !args.whole_model,
+                    "select 3D pocket faces or a closed outline"
+                ),
+                OperationKind::Surface3d => ensure!(
+                    !outline && (count > 0 || args.object_id.is_none()),
+                    "finish selected faces or the complete setup model"
+                ),
+                OperationKind::Waterline => ensure!(
+                    !outline
+                        && (count > 0 || args.object_id.is_none())
+                        && (count == 0
+                            || args.three_axis.as_ref().is_some_and(|options| {
+                                matches!(
+                                    options.waterline_algorithm,
+                                    Some(WaterlineAlgorithm::Adaptive)
+                                )
+                            })),
+                    "use the complete setup for waterline, or select faces with the adaptive waterline algorithm"
+                ),
                 OperationKind::CustomMotion => ensure!(
                     count == 0 && !outline && !args.whole_model && args.object_id.is_none(),
                     "custom motion uses setup coordinates without a geometry selection"
@@ -712,7 +890,17 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                     count > 0 || outline,
                     "select planar faces or edges for the uncompensated shape path"
                 ),
-                OperationKind::VCarve | OperationKind::PlanarSurface => {
+                OperationKind::PlanarSurface => ensure!(
+                    !outline
+                        && (count > 0 || args.object_id.is_none())
+                        && args.three_axis.as_ref().is_none_or(|options| {
+                            options.planar_strategy.as_ref().is_none_or(|strategy| {
+                                *strategy == PlanarStrategy::SurfaceScan || count == 0
+                            })
+                        }),
+                    "use selected faces for a planar surface scan or the complete setup for waterline and Z-level finishing"
+                ),
+                OperationKind::VCarve => {
                     ensure!(count > 0, "select planar source faces")
                 }
             }
@@ -749,6 +937,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                                 | OperationKind::PocketShape
                                 | OperationKind::Adaptive
                                 | OperationKind::PlanarSurface
+                                | OperationKind::Rough3d
+                                | OperationKind::Pocket3d
+                                | OperationKind::Surface3d
+                                | OperationKind::Waterline
                         )),
                 "use 1 to 100 percent stepover for facing, pocketing, adaptive clearing, or planar surfacing"
             );

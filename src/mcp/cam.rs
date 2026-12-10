@@ -15,7 +15,7 @@ use crate::rpc::{
     cam::{
         AddCamTool, CamJobTarget, ConfigureCamSetup, CopyCamOperation, CreateCamJob,
         ExportCamToolBit, InspectCamPath, ListCamToolAssets, OrderCamOperations, PostprocessCamJob,
-        SetCamOperation, SimulateCamStock,
+        SetCamOperation, SimulateCamStock, ThreeAxisOptions,
     },
     cam_dressup::SetCamDressups,
     cam_review::ReviewCamJob,
@@ -57,6 +57,8 @@ struct Operation {
     facing_pattern: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     step_over_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    three_axis: Option<ThreeAxisOptions>,
     command_count: usize,
     stale: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -205,6 +207,20 @@ struct StockResult {
     remaining_volume_mm3: f64,
     removed_volume_mm3: f64,
     chord_error_mm: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    excess_volume_mm3: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gouge_volume_mm3: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deviation_samples: Option<Vec<StockSample>>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct StockSample {
+    xy_mm: [f64; 2],
+    model_z_mm: Option<f64>,
+    stock_z_mm: Option<f64>,
+    deviation_mm: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -328,7 +344,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Simulate material removal for current 2.5D milling paths using cylindrical cutter envelopes and planar arc approximation. Save the remaining solid in document coordinates for the next setup.",
+        description = "Simulate remaining stock for current flat end mill, ball end mill, and drill paths. Optionally compare excess material and gouges against the setup models. Save the simulated stock as a solid in document coordinates.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn simulate_cam_stock(
@@ -372,7 +388,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Create or update a FreeCAD CAM operation. Use list_subelements to pick geometry. Use setup coordinates for depths, slot endpoints, and custom G0/G1 motion. Knife profiles require a drag-knife tool and dress-up before generation.",
+        description = "Create or update a FreeCAD CAM operation. Use list_subelements to select geometry and setup coordinates for depths, slot endpoints, and custom G0/G1 motion. Use three_axis for roughing allowance, rest machining, and finishing strategies. Knife profiles require a drag-knife tool and dress-up.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn set_cam_operation(

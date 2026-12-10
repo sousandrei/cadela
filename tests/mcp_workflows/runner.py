@@ -13,6 +13,7 @@ from .assembly_extended import (
     assembly_saved_simulation_workflow,
 )
 from .cam import cam_setup_workflow
+from .cam_3d import cam_three_axis_strategies_workflow, cam_three_axis_workflow
 from .cam_dressup import cam_dressup_workflow
 from .cam_finishing import cam_finishing_workflow
 from .cam_helix import cam_helical_bore_workflow
@@ -147,6 +148,10 @@ def freecad_workflow(client: Client, directory: Path) -> None:
             cam_probing_workflow(client, directory)
             cam_custom_motion_workflow(client, directory)
             cam_drag_knife_workflow(client, directory)
+            if "surface_3d" in capabilities["cam_3d_finishing"]:
+                cam_three_axis_workflow(client, directory)
+            if capabilities["cam_3d_finishing"]:
+                cam_three_axis_strategies_workflow(client, directory)
             if run_fem and session["fem_reference_repair"]:
                 clamp_revision_workflow(client, directory)
         standalone_part_workflow(client, directory)

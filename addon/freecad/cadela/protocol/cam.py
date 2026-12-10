@@ -82,12 +82,15 @@ class ConfigureCamSetup(JobTarget):
 @dataclass(frozen=True)
 class SimulateCamStock(JobTarget):
     chord_error_mm: float = 0.1
+    compare_model: bool = False
+    deviation_samples_xy_mm: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass(frozen=True)
 class AddCamTool(JobTarget):
     kind: Literal[
         "end_mill",
+        "ball_end_mill",
         "drill",
         "tap",
         "thread_mill",
@@ -146,6 +149,29 @@ class Motion:
 
 
 @dataclass(frozen=True)
+class ThreeAxisOptions:
+    radial_stock_mm: float | None = None
+    axial_stock_mm: float | None = None
+    rest_machining: bool | None = None
+    surface_pattern: (
+        Literal["line", "zigzag", "circular", "circular_zigzag", "offset", "spiral"]
+        | None
+    ) = None
+    waterline_algorithm: Literal["drop_cutter", "adaptive", "experimental"] | None = (
+        None
+    )
+    planar_strategy: Literal["surface_scan", "waterline", "z_level_hybrid"] | None = (
+        None
+    )
+    z_level_pattern: (
+        Literal["none", "line", "zigzag", "offset", "adaptive", "grid"] | None
+    ) = None
+    adaptive_sampling: bool | None = None
+    sample_interval_mm: float | None = None
+    finishing_offset_mm: float | None = None
+
+
+@dataclass(frozen=True)
 class SetCamOperation(JobTarget):
     tool_id: str
     kind: Literal[
@@ -168,6 +194,10 @@ class SetCamOperation(JobTarget):
         "knife_profile",
         "custom_motion",
         "from_shape",
+        "rough_3d",
+        "pocket_3d",
+        "surface_3d",
+        "waterline",
     ]
     faces: list[str]
     start_z_mm: float | None = None
@@ -201,6 +231,7 @@ class SetCamOperation(JobTarget):
     step_over_percent: int | None = None
     profile_side: Literal["inside", "outside"] | None = None
     motion_nc: tuple[Motion, ...] | None = None
+    three_axis: ThreeAxisOptions | None = None
 
 
 @dataclass(frozen=True)
@@ -279,7 +310,9 @@ PARSERS = {
     "configure_cam_setup": request_parser(
         ConfigureCamSetup, origin_mm=_origin, fixture_ids=_ids
     ),
-    "simulate_cam_stock": request_parser(SimulateCamStock),
+    "simulate_cam_stock": request_parser(
+        SimulateCamStock, deviation_samples_xy_mm=_items(_start_xy, 0, 64)
+    ),
     "inspect_cam_job": request_parser(InspectCamJob),
     "generate_cam_paths": request_parser(GenerateCamPaths),
     "add_cam_tool": request_parser(AddCamTool),
@@ -294,6 +327,7 @@ PARSERS = {
         thread=request_parser(ThreadSettings),
         probe_grid=request_parser(ProbeGrid),
         motion_nc=_items(request_parser(Motion), 3, 128),
+        three_axis=request_parser(ThreeAxisOptions),
     ),
     "order_cam_operations": request_parser(OrderCamOperations, operation_ids=_names),
     "copy_cam_operation": request_parser(CopyCamOperation),

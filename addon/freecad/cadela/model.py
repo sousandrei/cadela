@@ -10,6 +10,7 @@ from . import (
     assembly_workflows,
     body,
     cam,
+    cam_3d,
     cam_dressup,
     cam_library,
     cam_review,
@@ -71,6 +72,7 @@ class Capabilities(TypedDict):
     static_fem: bool
     cam_milling: bool
     cam_setups: bool
+    cam_3d_finishing: list[str]
     fem_interfaces: bool
     fem_result_pipelines: bool
 
@@ -100,6 +102,7 @@ def _capabilities() -> Capabilities:
         "static_fem": fem.available(),
         "cam_milling": cam.available(),
         "cam_setups": cam.available(),
+        "cam_3d_finishing": cam_3d.finishing_strategies(),
         "fem_interfaces": fem.available(),
         "fem_result_pipelines": fem_post.available(),
     }
