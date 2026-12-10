@@ -8,10 +8,19 @@ from .fem_mesh_exchange import _geometry, _groups, _members
 
 
 def _mesh_run(
-    client: Client, doc: dict[str, str], obj: str, **settings: Any
+    client: Client,
+    doc: dict[str, str],
+    obj: str,
+    *,
+    max_element_size_mm: float = 4,
+    **settings: Any,
 ) -> dict[str, Any]:
     run = client.call(
-        "start_fem_mesh", **doc, object_id=obj, max_element_size_mm=4, **settings
+        "start_fem_mesh",
+        **doc,
+        object_id=obj,
+        max_element_size_mm=max_element_size_mm,
+        **settings,
     )
     assert run["state"] == "running" and run["phase"] == "meshing", run
     assert run["analysis_id"] is None and run["source_id"] == obj, run

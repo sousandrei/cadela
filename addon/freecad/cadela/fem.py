@@ -62,6 +62,7 @@ class MeshSettings(TypedDict):
     min_element_size_mm: float
     max_element_size_mm: float
     element_order: int
+    hex_divisions: int | None
     regions: list[MeshRegionInfo]
 
 
@@ -78,6 +79,8 @@ class AnalysisInspection(Analysis):
 class MeshQuality(TypedDict, total=False):
     min_tetra_mean_ratio: float
     min_hexa_scaled_jacobian: float
+    surface_elements: int
+    min_triangle_mean_ratio: float
 
 
 class MeshSummary(MeshQuality):
@@ -165,6 +168,7 @@ class Job:
     mesher: Literal["gmsh", "netgen"] = "gmsh"
     hex_divisions: int | None = None
     expected_hex_count: int | None = None
+    surface_mesh: bool = False
     state: State = "running"
     phase: Phase = "meshing"
     process: subprocess.Popen[bytes] | None = None
@@ -413,10 +417,13 @@ def _mesh_regions(mesh: App.DocumentObject) -> list[App.DocumentObject]:
 
 
 def _mesh_settings(setup: Setup) -> MeshSettings:
+    from .fem_meshing import transfinite_divisions
+
     return {
         "min_element_size_mm": setup.mesh.CharacteristicLengthMin.Value,
         "max_element_size_mm": setup.mesh.CharacteristicLengthMax.Value,
         "element_order": 1 if setup.mesh.ElementOrder == "1st" else 2,
+        "hex_divisions": transfinite_divisions(setup.mesh),
         "regions": [
             {
                 "region_id": member.Name,
@@ -428,6 +435,8 @@ def _mesh_settings(setup: Setup) -> MeshSettings:
 
 
 def configure_mesh(args: fem.ConfigureFemMesh) -> AnalysisInspection:
+    from .fem_meshing import configure_transfinite
+
     setup = analysis_setup(args)
     document = setup.analysis.Document
     document_files._ensure_idle(document)
@@ -439,6 +448,11 @@ def configure_mesh(args: fem.ConfigureFemMesh) -> AnalysisInspection:
         setup.mesh.CharacteristicLengthMin = f"{args.min_element_size_mm} mm"
         setup.mesh.CharacteristicLengthMax = f"{args.max_element_size_mm} mm"
         setup.mesh.ElementOrder = "1st" if args.element_order == 1 else "2nd"
+        transfinite = configure_transfinite(
+            setup.mesh, setup.source, args.hex_divisions
+        )
+        if transfinite is not None and transfinite not in setup.analysis.Group:
+            setup.analysis.addObject(transfinite)
         document.recompute()
         return inspect_analysis(args)
 
@@ -612,6 +626,8 @@ def register_run(job: Job) -> Run:
 
 
 def start_analysis(args: fem.StartFemAnalysis) -> Run:
+    from .fem_meshing import expected_hexahedra
+
     document = require_document(args.document_id)
     document_files._ensure_idle(document)
     setup = _setup(require_object(document, args.analysis_id))
@@ -631,6 +647,13 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
             "invalid_fem_geometry",
             "The analysis no longer has the expected valid solids.",
         )
+    divisions = settings["hex_divisions"]
+    if divisions is not None and settings["element_order"] != 1:
+        raise CommandError(
+            "invalid_hexa_mesh",
+            "Use first-order elements for transfinite Gmsh hexahedra.",
+        )
+    expected_hex_count = expected_hexahedra(shape, divisions)
     missing = list(
         dict.fromkeys(
             reference["member_id"]
@@ -684,6 +707,8 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
             gmsh_version,
             ccx_version,
             element_order=settings["element_order"],
+            hex_divisions=divisions,
+            expected_hex_count=expected_hex_count,
         )
         _launch(job, gmsh, ["-v", "3", "-", driver.model_file])
     except Exception:
@@ -736,6 +761,7 @@ def _start_solver(job: Job) -> None:
     from femtools.ccxtools import FemToolsCcx
 
     from .fem_mesh import snapshot_mesh
+    from .fem_meshing import hexa_summary
 
     if job.snapshot_id is None or job.analysis_id is None or job.ccx is None:
         raise RuntimeError("The FEM run has no solver snapshot.")
@@ -743,7 +769,12 @@ def _start_solver(job: Job) -> None:
     driver.update_properties()
     snapshot = App.getDocument(job.snapshot_id)
     snapshot.recompute()
-    job.mesh = _mesh_summary(driver.obj.FemMesh)
+    mesh = driver.obj.FemMesh
+    job.mesh = (
+        _mesh_summary(mesh)
+        if job.expected_hex_count is None
+        else hexa_summary(mesh, job.expected_hex_count)
+    )
     job.mesh_revision = mesh_file_revision(Path(driver.temp_file_mesh))
     analysis = snapshot.getObject(job.analysis_id)
     setup = _setup(analysis)

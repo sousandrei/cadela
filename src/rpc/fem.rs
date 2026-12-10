@@ -210,6 +210,12 @@ pub(crate) struct ConfigureFemMesh {
     #[serde(default = "second_order")]
     #[schemars(range(min = 1, max = 2))]
     element_order: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        range(min = 1, max = 32),
+        description = "Uniform divisions per edge for transfinite hexahedra. Set element_order to 1 when using this. Omit for tetrahedra."
+    )]
+    hex_divisions: Option<u32>,
 }
 
 fn second_order() -> u8 {
@@ -351,6 +357,11 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                     && (0.0..=args.max_element_size_mm).contains(&args.min_element_size_mm)
                     && matches!(args.element_order, 1 | 2),
                 "use mesh order 1 or 2 and a nonnegative minimum size no greater than the positive maximum"
+            );
+            ensure!(
+                args.hex_divisions
+                    .is_none_or(|count| (1..=32).contains(&count) && args.element_order == 1),
+                "use 1 to 32 divisions for first-order transfinite hexahedra"
             );
             &args.document_id
         }

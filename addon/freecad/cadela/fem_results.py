@@ -39,6 +39,14 @@ def _stale(result: App.DocumentObject) -> bool:
 
 
 def _info(result: App.DocumentObject) -> SavedResult:
+    mesh: fem.MeshSummary = {
+        "nodes": result.CadelaMeshNodes,
+        "volume_elements": result.CadelaMeshVolumes,
+    }
+    if getattr(result, "CadelaHexMesh", False):
+        mesh["min_hexa_scaled_jacobian"] = result.CadelaMeshQuality
+    else:
+        mesh["min_tetra_mean_ratio"] = result.CadelaMeshQuality
     return {
         "document_id": result.Document.Name,
         "result_id": result.Name,
@@ -51,11 +59,7 @@ def _info(result: App.DocumentObject) -> SavedResult:
         "element_order": result.CadelaElementOrder,
         "gmsh_version": result.CadelaGmshVersion,
         "calculix_version": result.CadelaCalculixVersion,
-        "mesh": {
-            "nodes": result.CadelaMeshNodes,
-            "volume_elements": result.CadelaMeshVolumes,
-            "min_tetra_mean_ratio": result.CadelaMeshQuality,
-        },
+        "mesh": mesh,
         "result": {
             "max_displacement_mm": result.CadelaMaxDisplacement.Value,
             "max_von_mises_mpa": result.CadelaMaxStress,
@@ -100,7 +104,12 @@ def _write_provenance(
         ("String", "CadelaCalculixVersion", job.calculix_version),
         ("Integer", "CadelaMeshNodes", mesh["nodes"]),
         ("Integer", "CadelaMeshVolumes", mesh["volume_elements"]),
-        ("Float", "CadelaMeshQuality", mesh["min_tetra_mean_ratio"]),
+        ("Bool", "CadelaHexMesh", "min_hexa_scaled_jacobian" in mesh),
+        (
+            "Float",
+            "CadelaMeshQuality",
+            mesh.get("min_hexa_scaled_jacobian", mesh.get("min_tetra_mean_ratio")),
+        ),
         ("Length", "CadelaMaxDisplacement", summary["max_displacement_mm"]),
         ("Float", "CadelaMaxStress", summary["max_von_mises_mpa"]),
         (

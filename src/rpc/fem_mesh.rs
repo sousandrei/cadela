@@ -35,6 +35,22 @@ struct GeometryGroupDefinition {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct BoundaryLayer {
+    #[schemars(
+        length(min = 1, max = 16),
+        description = "Distinct edges on one planar Gmsh surface."
+    )]
+    edges: Vec<String>,
+    #[schemars(range(min = 1, max = 32))]
+    layers: u32,
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    first_thickness_mm: f64,
+    #[schemars(range(min = 1))]
+    growth_ratio: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct StartFemMesh {
     document_id: String,
     #[schemars(description = "Solid or partitioned solid to mesh.")]
@@ -55,6 +71,8 @@ pub(crate) struct StartFemMesh {
     #[serde(default)]
     #[schemars(length(max = 16), description = "Named geometry groups for Gmsh.")]
     groups: Vec<GeometryGroupDefinition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    boundary_layer: Option<BoundaryLayer>,
 }
 
 fn first_order() -> u8 {
@@ -213,6 +231,31 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 ensure!(
                     names.insert(group.name.to_ascii_lowercase()),
                     "use distinct mesh group names"
+                );
+            }
+            if let Some(layer) = &args.boundary_layer {
+                let mut edges = HashSet::new();
+                ensure!(
+                    matches!(args.mesher, Mesher::Gmsh)
+                        && args.hex_divisions.is_none()
+                        && (1..=16).contains(&layer.edges.len())
+                        && layer
+                            .edges
+                            .iter()
+                            .all(|edge| geometry_kind(edge) == Some("Edge") && edges.insert(edge))
+                        && (1..=32).contains(&layer.layers)
+                        && layer.first_thickness_mm.is_finite()
+                        && layer.first_thickness_mm > 0.0
+                        && layer.growth_ratio.is_finite()
+                        && layer.growth_ratio >= 1.0,
+                    "use Gmsh with distinct surface edges, 1 to 32 layers, positive first thickness, and growth ratio of at least one"
+                );
+                let thickness: f64 = (0..layer.layers)
+                    .map(|index| layer.first_thickness_mm * layer.growth_ratio.powi(index as i32))
+                    .sum();
+                ensure!(
+                    thickness.is_finite(),
+                    "use a finite total boundary layer thickness"
                 );
             }
             &args.document_id

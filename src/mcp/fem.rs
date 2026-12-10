@@ -60,6 +60,8 @@ struct MeshSettings {
     min_element_size_mm: f64,
     max_element_size_mm: f64,
     element_order: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hex_divisions: Option<u32>,
     regions: Vec<MeshRegion>,
 }
 
@@ -89,6 +91,13 @@ struct MeshSummary {
     #[schemars(description = "Minimum scaled corner Jacobian across hexahedra, from 0 to 1.")]
     #[serde(skip_serializing_if = "Option::is_none")]
     min_hexa_scaled_jacobian: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    surface_elements: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Minimum triangle corner-node mean ratio on a surface mesh, from 0 to 1."
+    )]
+    min_triangle_mean_ratio: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -312,7 +321,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Set Gmsh global size limits and first- or second-order tetrahedral elements.",
+        description = "Set Gmsh global size limits and tetrahedral element order, or configure first-order transfinite hexahedra for a solid analysis.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn configure_fem_mesh(

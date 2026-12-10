@@ -31,6 +31,14 @@ class GeometryGroupDefinition:
 
 
 @dataclass(frozen=True)
+class BoundaryLayer:
+    edges: tuple[str, ...]
+    layers: int
+    first_thickness_mm: float
+    growth_ratio: float
+
+
+@dataclass(frozen=True)
 class StartFemMesh:
     document_id: str
     object_id: str
@@ -39,6 +47,7 @@ class StartFemMesh:
     element_order: Literal[1, 2] = 1
     hex_divisions: int | None = None
     groups: tuple[GeometryGroupDefinition, ...] = ()
+    boundary_layer: BoundaryLayer | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +141,11 @@ PARSERS = {
             ),
             0,
             16,
+        ),
+        boundary_layer=request_parser(
+            BoundaryLayer,
+            edges=_items(_element, 1, 16),
+            first_thickness_mm=lambda value: dimension(value, "first_thickness_mm"),
         ),
     ),
     "inspect_fem_mesh": request_parser(InspectFemMesh, source=_source),

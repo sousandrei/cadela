@@ -20,6 +20,10 @@ from .documents import document_workflow
 from .drawings import spreadsheet_workflow
 from .feature_options import compound_body_workflow, native_feature_options_workflow
 from .fem import fem_workflow, multipart_fem_workflow
+from .fem_layer_and_hex import (
+    fem_boundary_layer_workflow,
+    fem_hexahedral_solver_workflow,
+)
 from .fem_mesh_exchange import fem_mesh_exchange_workflow
 from .fem_meshing import fem_meshing_workflow
 from .fem_refinement import fem_refinement_workflow
@@ -101,6 +105,9 @@ def freecad_workflow(client: Client, directory: Path) -> None:
                 fem_mesh_exchange_workflow(client, directory)
         if session["fem_mesh_generation"] and fem_dependencies["gmsh"]:
             fem_meshing_workflow(client, directory)
+            fem_boundary_layer_workflow(client, directory)
+            if run_fem:
+                fem_hexahedral_solver_workflow(client, directory)
         clamp_jaw_workflow(
             client,
             directory,

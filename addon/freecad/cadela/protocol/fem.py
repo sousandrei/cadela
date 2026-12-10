@@ -151,6 +151,7 @@ class ConfigureFemMesh(InspectFemAnalysis):
     max_element_size_mm: float
     min_element_size_mm: float = 0
     element_order: Literal[1, 2] = 2
+    hex_divisions: int | None = None
 
 
 @dataclass(frozen=True)

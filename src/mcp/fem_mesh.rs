@@ -95,7 +95,7 @@ struct MeshWithSet {
 #[tool_router(router = fem_mesh_tools, vis = "pub(super)")]
 impl CadelaServer {
     #[tool(
-        description = "Generate a mesh from a solid or partitioned solid without a FEM analysis. Choose tetrahedral Gmsh or native Netgen, or request first-order transfinite Gmsh hexahedra. Poll inspect_fem_run, then inspect or export the retained mesh by run ID.",
+        description = "Generate a mesh without a FEM analysis. Choose tetrahedral Gmsh or Netgen, first-order transfinite Gmsh hexahedra, or a Gmsh boundary layer along planar surface edges. Poll inspect_fem_run, then inspect or export the retained mesh by run ID.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn start_fem_mesh(
