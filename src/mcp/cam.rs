@@ -74,6 +74,8 @@ struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     dwell_s: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    chamfer_width_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     thread: Option<ThreadSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     helix_pitch_mm: Option<f64>,

@@ -38,6 +38,11 @@ FACTORIES = {
     "profile": "Profile",
     "adaptive": "Adaptive",
     "slot": "Slot",
+    "engrave": "Engrave",
+    "deburr": "Deburr",
+    "v_carve": "Vcarve",
+    "flute": "Flute",
+    "planar_surface": "PlanarSurface",
 }
 TOOL_SHAPES = {
     "end_mill": ("endmill", "endmill"),
@@ -47,7 +52,15 @@ TOOL_SHAPES = {
     "v_bit": ("v-bit", "vbit"),
     "chamfer": ("chamfer", "chamfer"),
 }
-OPERATION_TOOLS = {"drill": "drill", "tapping": "tap", "thread_mill": "thread_mill"}
+OPERATION_TOOLS = {
+    "drill": "drill",
+    "tapping": "tap",
+    "thread_mill": "thread_mill",
+    "engrave": "v_bit",
+    "v_carve": "v_bit",
+    "deburr": "chamfer",
+}
+EDGE_FINISHING = {"engrave", "deburr", "flute"}
 FACING_PATTERNS = {
     "zigzag": "ZigZag",
     "bidirectional": "Bidirectional",
@@ -91,6 +104,7 @@ class OperationOptions(TypedDict, total=False):
     feed_retract: bool
     dwell_s: float
     thread: dict[str, float | int]
+    chamfer_width_mm: float
 
 
 class Operation(OperationOptions):
@@ -584,6 +598,8 @@ def _selection(
         return
     if edges:
         selected = [require_subelement(clone, name) for name in edges]
+        if kind in EDGE_FINISHING:
+            return
         for chain in Part.sortEdges(selected):
             wire = Part.Wire(chain)
             box = wire.BoundBox
@@ -705,12 +721,14 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
         raise CommandError(
             "cam_operation_limit", "The job supports up to 64 operations."
         )
+    start, final = args.start_z_mm, args.final_z_mm
+    if args.kind != "deburr" and (start is None or final is None):
+        raise CommandError("invalid_arguments", "Supply start and final Z.")
     with _active(document), undoable_transaction(document, "Set milling operation"):
         clone = _operation_clone(job, args.object_id)
         _selection(clone, args.kind, args.faces, args.edges, args.whole_model)
-        _depths(
-            job, clone, args.kind, args.faces, args.start_z_mm, args.final_z_mm, tool
-        )
+        if start is not None and final is not None:
+            _depths(job, clone, args.kind, args.faces, start, final, tool)
         if op is None:
             op = _create_operation(job, args.kind)
             _property(op, "String", "CadelaOperationKind", args.kind)
@@ -721,7 +739,7 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             if args.whole_model and args.kind == "profile":
                 names = [""]
             if args.whole_model and args.kind == "pocket":
-                names = _pocket_floors(clone, args.final_z_mm)
+                names = _pocket_floors(clone, _value(final))
             if args.whole_model or hasattr(op, "CadelaWholeModel"):
                 _property(op, "Bool", "CadelaWholeModel", args.whole_model)
             op.Base = [(clone, names)] if names else []
@@ -729,7 +747,7 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
         if hasattr(op, "UseStartPoint"):
             op.UseStartPoint = args.start_xy_mm is not None
             if args.start_xy_mm is not None:
-                op.StartPoint = App.Vector(*args.start_xy_mm, args.start_z_mm)
+                op.StartPoint = App.Vector(*args.start_xy_mm, _value(start))
         if args.kind in ("drill", "tapping"):
             op.Strategy = "Tapping" if args.kind == "tapping" else "Drilling"
             op.PeckEnabled = args.peck_depth_mm is not None
@@ -779,19 +797,29 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
         elif args.kind == "slot":
             if args.slot_points_mm is None:
                 raise CommandError("invalid_arguments", "Supply slot endpoints.")
-            start, end = args.slot_points_mm
-            op.CustomPoint1 = App.Vector(*start, args.start_z_mm)
-            op.CustomPoint2 = App.Vector(*end, args.start_z_mm)
+            first, second = args.slot_points_mm
+            op.CustomPoint1 = App.Vector(*first, _value(start))
+            op.CustomPoint2 = App.Vector(*second, _value(start))
+        elif args.kind == "deburr":
+            if args.chamfer_width_mm is None or args.chamfer_width_mm <= 0:
+                raise CommandError(
+                    "invalid_arguments", "Supply a positive chamfer width."
+                )
+            op.Width = args.chamfer_width_mm
+        elif args.kind == "planar_surface":
+            op.Strategy = "SurfaceScan"
+            op.KeepToolDownRatio = 0
         if args.facing_pattern is not None:
             op.ClearingPattern = FACING_PATTERNS[args.facing_pattern]
         if args.step_over_percent is not None:
             name = "StepOverPercent" if args.kind == "adaptive" else "StepOver"
             setattr(op, name, args.step_over_percent)
             _property(op, "Bool", "CadelaExplicitStepOver", True)
-        op.setExpression("StartDepth", None)
-        op.setExpression("FinalDepth", None)
-        op.StartDepth = args.start_z_mm
-        op.FinalDepth = args.final_z_mm
+        if start is not None and final is not None:
+            op.setExpression("StartDepth", None)
+            op.setExpression("FinalDepth", None)
+            op.StartDepth = start
+            op.FinalDepth = final
         if args.step_down_mm is not None:
             op.setExpression("StepDown", None)
             op.StepDown = args.step_down_mm
@@ -805,7 +833,19 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
 def _create_operation(job: App.DocumentObject, kind: str) -> App.DocumentObject:
     from PathScripts import PathUtils
 
-    factory = import_module(f"Path.Op.{FACTORIES[kind]}")
+    if kind == "v_carve":
+        path = import_module("Path")
+        if not hasattr(getattr(path, "Voronoi", None), "Diagram"):
+            raise CommandError(
+                "cam_operation_unavailable",
+                "V-carving requires a FreeCAD build with OpenVoronoi.",
+            )
+    try:
+        factory = import_module(f"Path.Op.{FACTORIES[kind]}")
+    except ImportError as error:
+        raise CommandError(
+            "cam_operation_unavailable", f"FreeCAD could not load {kind}: {error}"
+        ) from error
     user_input = PathUtils.UserInput
     # FreeCAD's factory can open a tool chooser before the explicit controller is assigned.
     PathUtils.UserInput = None
@@ -819,8 +859,13 @@ def _create_operation(job: App.DocumentObject, kind: str) -> App.DocumentObject:
 
 def _heights(job: App.DocumentObject, op: App.DocumentObject) -> None:
     top = job.Stock.Shape.BoundBox.ZMax
+    safe_offset = (
+        job.CadelaClearanceOffset
+        if op.CadelaOperationKind in ("v_carve", "deburr", "engrave")
+        else job.CadelaSafeOffset
+    )
     for name, value in (
-        ("SafeHeight", top + job.CadelaSafeOffset),
+        ("SafeHeight", top + safe_offset),
         ("ClearanceHeight", top + job.CadelaClearanceOffset),
     ):
         op.setExpression(name, None)
@@ -877,6 +922,8 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
             "pitch_mm": _value(op.Pitch),
             "passes": op.Passes,
         }
+    if result["kind"] == "deburr":
+        result["chamfer_width_mm"] = _value(op.Width)
     if result["kind"] == "helical_bore":
         result["helix_pitch_mm"] = _value(op.HelixMaxPitch)
     if edges := [name for name in names if name.startswith("Edge")]:
@@ -1194,15 +1241,16 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
                 operation.get("whole_model", False),
             )
             _check_spindle(job, _value(op.ToolController.SpindleSpeed))
-            _depths(
-                job,
-                clone,
-                kind,
-                faces,
-                _value(op.StartDepth),
-                _value(op.FinalDepth),
-                op.ToolController,
-            )
+            if kind != "deburr":
+                _depths(
+                    job,
+                    clone,
+                    kind,
+                    faces,
+                    _value(op.StartDepth),
+                    _value(op.FinalDepth),
+                    op.ToolController,
+                )
             _heights(job, op)
             op.CadelaReviewedGeometry = source
             op.touch()

@@ -196,6 +196,11 @@ enum OperationKind {
     Profile,
     Adaptive,
     Slot,
+    Engrave,
+    Deburr,
+    VCarve,
+    Flute,
+    PlanarSurface,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
@@ -246,7 +251,7 @@ pub(crate) struct SetCamOperation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(
         length(max = 64),
-        description = "Numbered horizontal edges forming a closed outline for a profile, pocket_shape, or adaptive operation."
+        description = "Numbered edges for engraving, deburring, or fluting, or closed horizontal outlines for profile, pocket_shape, or adaptive clearing."
     )]
     edges: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -265,13 +270,22 @@ pub(crate) struct SetCamOperation {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
         range(min = 1, max = 100),
-        description = "Cutter stepover percentage for facing, pocketing, or adaptive clearing."
+        description = "Cutter stepover percentage for facing, pocketing, adaptive clearing, or planar surfacing."
     )]
     step_over_percent: Option<u8>,
-    #[schemars(description = "Start Z in the job coordinate system, in millimeters.")]
-    start_z_mm: f64,
-    #[schemars(description = "Final Z in the job coordinate system, below the start Z.")]
-    final_z_mm: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Start Z in setup millimeters. Supply for all operations except deburring."
+    )]
+    start_z_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Final Z below the start in setup millimeters. Deburring computes depth from the chamfer width and cutter."
+    )]
+    final_z_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Finished chamfer width in millimeters for deburring.")]
+    chamfer_width_mm: Option<f64>,
     #[schemars(
         description = "Depth per pass in millimeters. Supply for facing, pocketing, profiling, and helical boring."
     )]
@@ -516,12 +530,20 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 }),
                 "use finite start coordinates for a pocket or profile"
             );
-            ensure!(
-                args.start_z_mm.is_finite()
-                    && args.final_z_mm.is_finite()
-                    && args.start_z_mm > args.final_z_mm,
-                "use finite depths with start Z above final Z"
-            );
+            let depth = match (args.start_z_mm, args.final_z_mm) {
+                (None, None) if args.kind == OperationKind::Deburr => 0.0,
+                (Some(start), Some(final_z))
+                    if args.kind != OperationKind::Deburr
+                        && start.is_finite()
+                        && final_z.is_finite()
+                        && start > final_z =>
+                {
+                    start - final_z
+                }
+                _ => anyhow::bail!(
+                    "use finite depths with start Z above final Z, or omit both for deburring"
+                ),
+            };
             let mut seen = HashSet::new();
             ensure!(
                 args.faces.len() <= 64
@@ -580,6 +602,13 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                     count == 0 && !outline && !args.whole_model,
                     "use two slot centerline points"
                 ),
+                OperationKind::Engrave | OperationKind::Deburr | OperationKind::Flute => ensure!(
+                    count > 0 || outline,
+                    "select faces or edges for this finishing operation"
+                ),
+                OperationKind::VCarve | OperationKind::PlanarSurface => {
+                    ensure!(count > 0, "select planar source faces")
+                }
             }
             ensure!(
                 if args.kind == OperationKind::Slot {
@@ -605,25 +634,27 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                                 | OperationKind::Pocket
                                 | OperationKind::PocketShape
                                 | OperationKind::Adaptive
+                                | OperationKind::PlanarSurface
                         )),
-                "use 1 to 100 percent stepover for facing, pocketing, or adaptive clearing"
+                "use 1 to 100 percent stepover for facing, pocketing, adaptive clearing, or planar surfacing"
             );
             ensure!(
                 if matches!(
                     args.kind,
-                    OperationKind::Drill | OperationKind::Tapping | OperationKind::ThreadMill
+                    OperationKind::Drill
+                        | OperationKind::Tapping
+                        | OperationKind::ThreadMill
+                        | OperationKind::Deburr
                 ) {
                     args.step_down_mm.is_none()
                 } else {
                     args.step_down_mm.is_some_and(positive)
                 },
-                "provide a positive step down for milling and omit it for drilling"
+                "provide a positive step down except for drilling, tapping, thread milling, and deburring"
             );
             ensure!(
-                args.peck_depth_mm.is_none_or(|depth| {
-                    args.kind == OperationKind::Drill
-                        && positive(depth)
-                        && depth < args.start_z_mm - args.final_z_mm
+                args.peck_depth_mm.is_none_or(|peck| {
+                    args.kind == OperationKind::Drill && positive(peck) && peck < depth
                 }),
                 "use a positive drill peck depth smaller than the drilling depth"
             );
@@ -657,7 +688,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                         positive(thread.major_diameter_mm)
                             && positive(thread.pitch_mm)
                             && (1..=16).contains(&thread.passes)
-                            && (args.start_z_mm - args.final_z_mm) / thread.pitch_mm <= 1_000.0
+                            && depth / thread.pitch_mm <= 1_000.0
                     })
                 } else {
                     args.thread.is_none()
@@ -669,12 +700,20 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                     args.helix_pitch_mm.is_some_and(|pitch| {
                         positive(pitch)
                             && args.step_down_mm.is_some_and(|step| pitch <= step)
-                            && (args.start_z_mm - args.final_z_mm) / pitch <= 1_000.0
+                            && depth / pitch <= 1_000.0
                     })
                 } else {
                     args.helix_pitch_mm.is_none()
                 },
                 "helical boring requires a positive pitch no greater than the step down and a cut depth no greater than 1000 pitches"
+            );
+            ensure!(
+                if args.kind == OperationKind::Deburr {
+                    args.chamfer_width_mm.is_some_and(positive)
+                } else {
+                    args.chamfer_width_mm.is_none()
+                },
+                "only deburring requires a positive chamfer width"
             );
             (&args.document_id, &args.job_id)
         }

@@ -133,10 +133,16 @@ class SetCamOperation(JobTarget):
         "profile",
         "adaptive",
         "slot",
+        "engrave",
+        "deburr",
+        "v_carve",
+        "flute",
+        "planar_surface",
     ]
     faces: list[str]
-    start_z_mm: float
-    final_z_mm: float
+    start_z_mm: float | None = None
+    final_z_mm: float | None = None
+    chamfer_width_mm: float | None = None
     step_down_mm: float | None = None
     peck_depth_mm: float | None = None
     chip_break: bool = False
