@@ -18,6 +18,7 @@ from . import (
     document_files,
     fem,
     fem_assembly,
+    fem_results,
     interchange,
     material,
     measurement,
@@ -165,6 +166,7 @@ Result = (
     | fem.Run
     | fem.Results
     | fem.ResultsFile
+    | fem_results.SavedResult
     | cam.Job
     | cam.Tool
     | cam.Operation
@@ -211,6 +213,10 @@ def execute(request: Request) -> Result | None:
         return fem.create_analysis(request)
     if isinstance(request, fem_requests.RepairFemMaterialRegions):
         return fem_assembly.repair_material_regions(request)
+    if isinstance(request, fem_requests.ConfigureFemMesh):
+        return fem.configure_mesh(request)
+    if isinstance(request, fem_requests.SetFemMeshRegion):
+        return fem.set_mesh_region(request)
     if isinstance(request, fem_requests.InspectFemAnalysis):
         return fem.inspect_analysis(request)
     if isinstance(request, fem_requests.StartFemAnalysis):
@@ -223,6 +229,12 @@ def execute(request: Request) -> Result | None:
         return fem.read_results(request)
     if isinstance(request, fem_requests.ExportFemResults):
         return fem.export_results(request)
+    if isinstance(request, fem_requests.SaveFemResult):
+        return fem_results.save(request)
+    if isinstance(request, fem_requests.ReadSavedFemResult):
+        return fem_results.read(request)
+    if isinstance(request, fem_requests.InspectSavedFemResult):
+        return fem_results.inspect(request)
     if isinstance(request, workflow_requests.SampleAssemblyMotion):
         return assembly_workflows.sample_assembly_motion(request)
     if isinstance(request, workflow_requests.CreateAssemblySimulation):

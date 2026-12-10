@@ -196,10 +196,67 @@ pub(crate) struct RepairFemMaterialRegions {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct FemRunTarget {
+pub(crate) struct ConfigureFemMesh {
     document_id: String,
+    analysis_id: String,
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    max_element_size_mm: f64,
+    #[serde(default)]
+    #[schemars(
+        range(min = 0),
+        description = "Zero leaves the global lower bound automatic."
+    )]
+    min_element_size_mm: f64,
+    #[serde(default = "second_order")]
+    #[schemars(range(min = 1, max = 2))]
+    element_order: u8,
+}
+
+fn second_order() -> u8 {
+    2
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetFemMeshRegion {
+    document_id: String,
+    analysis_id: String,
+    #[schemars(
+        pattern("^(Face|Edge)[1-9][0-9]{0,8}$"),
+        description = "Face or edge on the analysis source geometry."
+    )]
+    element: String,
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    element_size_mm: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    region_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SavedFemResultTarget {
+    document_id: String,
+    result_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReadSavedFemResult {
+    document_id: String,
+    result_id: String,
+    #[serde(default)]
+    offset: u32,
+    #[serde(default = "default_limit")]
+    #[schemars(range(min = 1, max = 100))]
+    limit: u32,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FemRunTarget {
+    pub(crate) document_id: String,
     #[schemars(pattern("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"))]
-    run_id: String,
+    pub(crate) run_id: String,
 }
 
 fn default_limit() -> u32 {
@@ -247,6 +304,11 @@ pub(crate) fn is_fem(command: &Command) -> bool {
             | Command::StartFemAnalysis(_)
             | Command::InspectFemAnalysis(_)
             | Command::RepairFemMaterialRegions(_)
+            | Command::ConfigureFemMesh(_)
+            | Command::SetFemMeshRegion(_)
+            | Command::SaveFemResult(_)
+            | Command::InspectSavedFemResult(_)
+            | Command::ReadSavedFemResult(_)
             | Command::InspectFemRun(_)
             | Command::CancelFemRun(_)
             | Command::ReadFemResults(_)
@@ -282,6 +344,40 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             ensure!(valid_id(&args.analysis_id), "use a valid analysis ID");
             &args.document_id
         }
+        Command::ConfigureFemMesh(args) => {
+            ensure!(valid_id(&args.analysis_id), "use a valid analysis ID");
+            ensure!(
+                positive(args.max_element_size_mm)
+                    && (0.0..=args.max_element_size_mm).contains(&args.min_element_size_mm)
+                    && matches!(args.element_order, 1 | 2),
+                "use mesh order 1 or 2 and a nonnegative minimum size no greater than the positive maximum"
+            );
+            &args.document_id
+        }
+        Command::SetFemMeshRegion(args) => {
+            ensure!(
+                valid_id(&args.analysis_id)
+                    && args.region_id.as_deref().is_none_or(valid_id)
+                    && args.element.len() <= 13
+                    && (element(&args.element, "Face") || element(&args.element, "Edge"))
+                    && positive(args.element_size_mm),
+                "use valid analysis and region IDs, a numbered face or edge, and a positive mesh size"
+            );
+            &args.document_id
+        }
+        Command::InspectSavedFemResult(args) => {
+            ensure!(valid_id(&args.result_id), "use a valid saved FEM result ID");
+            &args.document_id
+        }
+        Command::ReadSavedFemResult(args) => {
+            ensure!(
+                valid_id(&args.result_id)
+                    && (1..=100).contains(&args.limit)
+                    && args.offset < i32::MAX as u32,
+                "use a valid saved FEM result ID and page"
+            );
+            &args.document_id
+        }
         Command::RepairFemMaterialRegions(args) => {
             ensure!(valid_id(&args.analysis_id), "use a valid analysis ID");
             let mut materials = HashSet::new();
@@ -298,7 +394,9 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             );
             &args.document_id
         }
-        Command::InspectFemRun(args) | Command::CancelFemRun(args) => {
+        Command::InspectFemRun(args)
+        | Command::CancelFemRun(args)
+        | Command::SaveFemResult(args) => {
             validate_run_id(&args.run_id)?;
             &args.document_id
         }

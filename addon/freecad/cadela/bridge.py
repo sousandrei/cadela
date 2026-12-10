@@ -243,6 +243,7 @@ class Bridge:
             "material_cards": find_spec("Materials") is not None,
             "fem_static": self.fem_static,
             "fem_reference_repair": self.fem_static,
+            "fem_mesh_results": self.fem_static,
             "cam_milling": self.cam_milling,
             "techdraw_pages": find_spec("TechDraw") is not None
             and find_spec("TechDrawGui") is not None,
@@ -289,6 +290,9 @@ class Bridge:
                 fem.CreateFemAnalysis,
                 fem.CreateMultipartFemAnalysis,
                 fem.RepairFemMaterialRegions,
+                fem.ConfigureFemMesh,
+                fem.SetFemMeshRegion,
+                fem.SaveFemResult,
                 fem.StartFemAnalysis,
                 fem.ExportFemResults,
                 cam.CreateCamJob,

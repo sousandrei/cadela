@@ -51,6 +51,11 @@ pub(crate) enum Command {
     CreateFemAnalysis(fem::CreateFemAnalysis),
     CreateMultipartFemAnalysis(fem::CreateMultipartFemAnalysis),
     InspectFemAnalysis(fem::FemAnalysisTarget),
+    ConfigureFemMesh(fem::ConfigureFemMesh),
+    SetFemMeshRegion(fem::SetFemMeshRegion),
+    SaveFemResult(fem::FemRunTarget),
+    InspectSavedFemResult(fem::SavedFemResultTarget),
+    ReadSavedFemResult(fem::ReadSavedFemResult),
     RepairFemMaterialRegions(fem::RepairFemMaterialRegions),
     StartFemAnalysis(fem::StartFemAnalysis),
     InspectFemRun(fem::FemRunTarget),
@@ -798,6 +803,8 @@ pub(crate) struct Session {
     #[serde(default)]
     fem_reference_repair: bool,
     #[serde(default)]
+    fem_mesh_results: bool,
+    #[serde(default)]
     cam_milling: bool,
 }
 
@@ -950,6 +957,19 @@ impl Connection {
             ensure!(
                 self.session.fem_reference_repair,
                 "Install the current Cadela add-on and restart FreeCAD to inspect or repair FEM references."
+            );
+        }
+        if matches!(
+            &command,
+            Command::ConfigureFemMesh(_)
+                | Command::SetFemMeshRegion(_)
+                | Command::SaveFemResult(_)
+                | Command::InspectSavedFemResult(_)
+                | Command::ReadSavedFemResult(_)
+        ) {
+            ensure!(
+                self.session.fem_mesh_results,
+                "Install the current Cadela add-on and restart FreeCAD to configure meshes or use saved results."
             );
         }
         if fem::is_fem(&command) {
@@ -1383,6 +1403,9 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::CreateFemAnalysis(_)
         | Command::CreateMultipartFemAnalysis(_)
         | Command::RepairFemMaterialRegions(_)
+        | Command::ConfigureFemMesh(_)
+        | Command::SetFemMeshRegion(_)
+        | Command::SaveFemResult(_)
         | Command::CreateCamJob(_)
         | Command::ConfigureCamSetup(_)
         | Command::SimulateCamStock(_)

@@ -52,12 +52,26 @@ class AnalysisReference(TypedDict):
     valid: bool
 
 
+class MeshRegionInfo(TypedDict):
+    region_id: str
+    element_size_mm: float
+
+
+class MeshSettings(TypedDict):
+    min_element_size_mm: float
+    max_element_size_mm: float
+    element_order: int
+    regions: list[MeshRegionInfo]
+
+
 class AnalysisInspection(Analysis):
     source_id: str
     region_object_ids: list[str]
     references: list[AnalysisReference]
     missing_reference_count: int
     truncated: bool
+    mesh_settings: MeshSettings
+    saved_result_ids: list[str]
 
 
 class MeshSummary(TypedDict):
@@ -83,6 +97,8 @@ class Run(TypedDict):
     run_id: str
     input_revision: str
     max_element_size_mm: float
+    element_order: int
+    mesh_revision: str | None
     state: State
     phase: Phase
     stale: bool
@@ -143,6 +159,8 @@ class Job:
     log_path: Path | None = None
     started: float = 0.0
     deck: Path | None = None
+    element_order: int = 2
+    mesh_revision: str | None = None
     mesh: MeshSummary | None = None
     summary: Summary | None = None
     diagnostic: str | None = None
@@ -361,7 +379,89 @@ def inspect_analysis(args: fem.InspectFemAnalysis) -> AnalysisInspection:
             not reference["valid"] for reference in references
         ),
         "truncated": len(references) > 256,
+        "mesh_settings": _mesh_settings(setup),
+        "saved_result_ids": [
+            item.Name
+            for item in setup.analysis.InList
+            if getattr(item, "CadelaFemAnalysis", None) == setup.analysis
+        ][:100],
     }
+
+
+def _mesh_regions(mesh: App.DocumentObject) -> list[App.DocumentObject]:
+    members: list[App.DocumentObject] = getattr(
+        mesh, "MeshRefinementList", getattr(mesh, "MeshRegionList", [])
+    )
+    return [
+        member
+        for member in members
+        if getattr(getattr(member, "Proxy", None), "Type", "") == "Fem::MeshRegion"
+    ]
+
+
+def _mesh_settings(setup: Setup) -> MeshSettings:
+    return {
+        "min_element_size_mm": setup.mesh.CharacteristicLengthMin.Value,
+        "max_element_size_mm": setup.mesh.CharacteristicLengthMax.Value,
+        "element_order": 1 if setup.mesh.ElementOrder == "1st" else 2,
+        "regions": [
+            {
+                "region_id": member.Name,
+                "element_size_mm": member.CharacteristicLength.Value,
+            }
+            for member in _mesh_regions(setup.mesh)
+        ],
+    }
+
+
+def configure_mesh(args: fem.ConfigureFemMesh) -> AnalysisInspection:
+    setup = analysis_setup(args)
+    document = setup.analysis.Document
+    document_files._ensure_idle(document)
+    if not 0 <= args.min_element_size_mm <= args.max_element_size_mm:
+        raise CommandError(
+            "invalid_fem_mesh_size", "Use a minimum size no greater than the maximum."
+        )
+    with undoable_transaction(document, "Configure FEM mesh"):
+        setup.mesh.CharacteristicLengthMin = f"{args.min_element_size_mm} mm"
+        setup.mesh.CharacteristicLengthMax = f"{args.max_element_size_mm} mm"
+        setup.mesh.ElementOrder = "1st" if args.element_order == 1 else "2nd"
+        document.recompute()
+        return inspect_analysis(args)
+
+
+def set_mesh_region(args: fem.SetFemMeshRegion) -> AnalysisInspection:
+    import ObjectsFem
+
+    setup = analysis_setup(args)
+    document = setup.analysis.Document
+    document_files._ensure_idle(document)
+    require_subelement(setup.source, args.element)
+    regions = _mesh_regions(setup.mesh)
+    existing = next(
+        (region for region in regions if region.Name == args.region_id), None
+    )
+    if args.region_id is not None and existing is None:
+        raise CommandError(
+            "invalid_fem_mesh_region",
+            "Choose a mesh region belonging to this analysis.",
+        )
+    if existing is None and len(regions) >= 32:
+        raise CommandError(
+            "invalid_fem_mesh_region",
+            "An analysis supports up to 32 local mesh regions.",
+        )
+    with undoable_transaction(document, "Set FEM mesh region"):
+        region = (
+            existing
+            if existing is not None
+            else ObjectsFem.makeMeshRegion(document, setup.mesh)
+        )
+        region.CharacteristicLength = f"{args.element_size_mm} mm"
+        region.References = [(setup.source, [args.element])]
+        setup.analysis.addObject(region)
+        document.recompute()
+        return inspect_analysis(args)
 
 
 def _revision(setup: Setup) -> str:
@@ -465,6 +565,15 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
     document_files._ensure_idle(document)
     setup = _setup(require_object(document, args.analysis_id))
     shape = require_shape(setup.source)
+    settings = _mesh_settings(setup)
+    if (
+        args.max_element_size_mm is not None
+        and args.max_element_size_mm < settings["min_element_size_mm"]
+    ):
+        raise CommandError(
+            "invalid_fem_mesh_size",
+            "Use a maximum mesh size at least as large as the configured minimum.",
+        )
     component_count = getattr(setup.analysis, "CadelaFemComponentCount", 1)
     if len(shape.Solids) != component_count or not shape.isValid():
         raise CommandError(
@@ -532,6 +641,7 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
             ccx,
             gmsh_version,
             ccx_version,
+            element_order=settings["element_order"],
         )
         _launch(job, gmsh, ["-v", "3", "-", driver.model_file])
     except Exception:
@@ -546,7 +656,7 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
             App.setActiveDocument(previous.Name)
     _jobs[run_id] = job
     while len(_jobs) > MAX_RETAINED_RUNS:
-        del _jobs[next(iter(_jobs))]
+        _jobs.pop(next(iter(_jobs))).directory.cleanup()
     return _report(job)
 
 
@@ -591,6 +701,11 @@ def _start_solver(job: Job) -> None:
     snapshot = App.getDocument(job.snapshot_id)
     snapshot.recompute()
     job.mesh = _mesh_summary(driver.obj.FemMesh)
+    digest = sha256()
+    with Path(driver.temp_file_mesh).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    job.mesh_revision = digest.hexdigest()
     analysis = snapshot.getObject(job.analysis_id)
     setup = _setup(analysis)
     multipart = getattr(analysis, "CadelaFemComponentCount", 1) > 1
@@ -787,7 +902,8 @@ def _finish(job: Job, state: State) -> None:
     try:
         _close_snapshot(job.snapshot_id)
     finally:
-        job.directory.cleanup()
+        if state != "completed":
+            job.directory.cleanup()
 
 
 def advance_runs() -> None:
@@ -824,6 +940,8 @@ def stop_runs() -> None:
     for job in _jobs.values():
         if job.state == "running":
             _finish(job, "canceled")
+        else:
+            job.directory.cleanup()
     _jobs.clear()
 
 
@@ -847,6 +965,8 @@ def _report(job: Job) -> Run:
         "run_id": job.run_id,
         "input_revision": job.revision,
         "max_element_size_mm": job.max_element_size_mm,
+        "element_order": job.element_order,
+        "mesh_revision": job.mesh_revision,
         "state": job.state,
         "phase": job.phase,
         "stale": _stale(job),

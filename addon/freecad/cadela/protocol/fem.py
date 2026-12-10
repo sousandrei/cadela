@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Literal, TypeVar
 from uuid import UUID
 
 from .arguments import (
@@ -147,6 +147,20 @@ class RepairFemMaterialRegions(InspectFemAnalysis):
 
 
 @dataclass(frozen=True)
+class ConfigureFemMesh(InspectFemAnalysis):
+    max_element_size_mm: float
+    min_element_size_mm: float = 0
+    element_order: Literal[1, 2] = 2
+
+
+@dataclass(frozen=True)
+class SetFemMeshRegion(InspectFemAnalysis):
+    element: str
+    element_size_mm: float
+    region_id: str | None = None
+
+
+@dataclass(frozen=True)
 class RunTarget:
     document_id: str
     run_id: str
@@ -158,6 +172,22 @@ class InspectFemRun(RunTarget):
 
 class CancelFemRun(RunTarget):
     pass
+
+
+class SaveFemResult(RunTarget):
+    pass
+
+
+@dataclass(frozen=True)
+class InspectSavedFemResult:
+    document_id: str
+    result_id: str
+
+
+@dataclass(frozen=True)
+class ReadSavedFemResult(InspectSavedFemResult):
+    offset: int = 0
+    limit: int = 25
 
 
 @dataclass(frozen=True)
@@ -173,6 +203,15 @@ class ExportFemResults(RunTarget):
 
 def _positive(name: str):
     return lambda value: dimension(value, name)
+
+
+def _mesh_order(value: object) -> Literal[1, 2]:
+    if type(value) is int:
+        if value == 1:
+            return 1
+        if value == 2:
+            return 2
+    raise CommandError("invalid_arguments", "Use mesh element order 1 or 2.")
 
 
 def _optional_displacement(name: str):
@@ -272,6 +311,11 @@ Request = (
     | StartFemAnalysis
     | InspectFemAnalysis
     | RepairFemMaterialRegions
+    | ConfigureFemMesh
+    | SetFemMeshRegion
+    | SaveFemResult
+    | InspectSavedFemResult
+    | ReadSavedFemResult
     | InspectFemRun
     | CancelFemRun
     | ReadFemResults
@@ -307,6 +351,19 @@ PARSERS = {
         RepairFemMaterialRegions,
         assignments=_items(request_parser(MaterialRegionAssignment), 2, 12),
     ),
+    "configure_fem_mesh": request_parser(
+        ConfigureFemMesh,
+        max_element_size_mm=_positive("max_element_size_mm"),
+        element_order=_mesh_order,
+    ),
+    "set_fem_mesh_region": request_parser(
+        SetFemMeshRegion,
+        element=element_name,
+        element_size_mm=_positive("element_size_mm"),
+    ),
+    "save_fem_result": request_parser(SaveFemResult, run_id=_run_id),
+    "inspect_saved_fem_result": request_parser(InspectSavedFemResult),
+    "read_saved_fem_result": request_parser(ReadSavedFemResult),
     "inspect_fem_run": request_parser(InspectFemRun, run_id=_run_id),
     "cancel_fem_run": request_parser(CancelFemRun, run_id=_run_id),
     "read_fem_results": request_parser(ReadFemResults, run_id=_run_id),

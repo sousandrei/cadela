@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+from importlib import import_module
+from typing import TypedDict
+
+import FreeCAD as App
+
+from . import document_files, fem
+from .native import require_document, require_object, undoable_transaction
+from .protocol import CommandError
+from .protocol import fem as requests
+
+
+class SavedResult(TypedDict):
+    document_id: str
+    result_id: str
+    analysis_id: str
+    mesh_id: str
+    run_id: str
+    input_revision: str
+    mesh_revision: str
+    max_element_size_mm: float
+    element_order: int
+    gmsh_version: str
+    calculix_version: str
+    mesh: fem.MeshSummary
+    result: fem.Summary
+    stale: bool
+
+
+def _stale(result: App.DocumentObject) -> bool:
+    analysis = result.CadelaFemAnalysis
+    if analysis is None or analysis.Name != result.CadelaAnalysisId:
+        return True
+    try:
+        return fem._revision(fem._setup(analysis)) != result.CadelaInputRevision
+    except (CommandError, RuntimeError):
+        return True
+
+
+def _info(result: App.DocumentObject) -> SavedResult:
+    return {
+        "document_id": result.Document.Name,
+        "result_id": result.Name,
+        "analysis_id": result.CadelaAnalysisId,
+        "mesh_id": result.Mesh.Name,
+        "run_id": result.CadelaRunId,
+        "input_revision": result.CadelaInputRevision,
+        "mesh_revision": result.CadelaMeshRevision,
+        "max_element_size_mm": result.CadelaMaxElementSize.Value,
+        "element_order": result.CadelaElementOrder,
+        "gmsh_version": result.CadelaGmshVersion,
+        "calculix_version": result.CadelaCalculixVersion,
+        "mesh": {
+            "nodes": result.CadelaMeshNodes,
+            "volume_elements": result.CadelaMeshVolumes,
+            "min_tetra_mean_ratio": result.CadelaMeshQuality,
+        },
+        "result": {
+            "max_displacement_mm": result.CadelaMaxDisplacement.Value,
+            "max_von_mises_mpa": result.CadelaMaxStress,
+            "reactions": [
+                {"node_set": name, "force_n": fem._vector(force)}
+                for name, force in zip(
+                    result.CadelaReactionSets, result.CadelaReactionForces, strict=True
+                )
+            ],
+        },
+        "stale": _stale(result),
+    }
+
+
+def _saved(args: requests.InspectSavedFemResult) -> App.DocumentObject:
+    result = require_object(require_document(args.document_id), args.result_id)
+    if not getattr(result, "CadelaRunId", "") or not getattr(result, "Mesh", None):
+        raise CommandError(
+            "invalid_saved_fem_result",
+            "Choose a saved Cadela FEM result with its native mesh.",
+        )
+    return result
+
+
+def _write_provenance(
+    result: App.DocumentObject,
+    analysis: App.DocumentObject,
+    job: fem.Job,
+    mesh: fem.MeshSummary,
+    summary: fem.Summary,
+    mesh_revision: str,
+) -> None:
+    properties = (
+        ("Link", "CadelaFemAnalysis", analysis),
+        ("String", "CadelaAnalysisId", analysis.Name),
+        ("String", "CadelaRunId", job.run_id),
+        ("String", "CadelaInputRevision", job.revision),
+        ("String", "CadelaMeshRevision", mesh_revision),
+        ("Length", "CadelaMaxElementSize", job.max_element_size_mm),
+        ("Integer", "CadelaElementOrder", job.element_order),
+        ("String", "CadelaGmshVersion", job.gmsh_version),
+        ("String", "CadelaCalculixVersion", job.calculix_version),
+        ("Integer", "CadelaMeshNodes", mesh["nodes"]),
+        ("Integer", "CadelaMeshVolumes", mesh["volume_elements"]),
+        ("Float", "CadelaMeshQuality", mesh["min_tetra_mean_ratio"]),
+        ("Length", "CadelaMaxDisplacement", summary["max_displacement_mm"]),
+        ("Float", "CadelaMaxStress", summary["max_von_mises_mpa"]),
+        (
+            "StringList",
+            "CadelaReactionSets",
+            [row["node_set"] for row in summary["reactions"]],
+        ),
+        (
+            "VectorList",
+            "CadelaReactionForces",
+            [App.Vector(*row["force_n"]) for row in summary["reactions"]],
+        ),
+    )
+    for kind, name, value in properties:
+        result.addProperty(f"App::Property{kind}", name, "Cadela")
+        setattr(result, name, value)
+        result.setEditorMode(name, 1)
+
+
+def save(args: requests.SaveFemResult) -> SavedResult:
+    import ObjectsFem
+    from feminout.importCcxFrdResults import read_frd_result
+
+    import_tools = import_module("feminout.importToolsFem")
+    resulttools = import_module("femresult.resulttools")
+
+    job = fem._completed(args)
+    document = require_document(args.document_id)
+    document_files._ensure_idle(document)
+    if document != job.document or job.deck is None:
+        raise CommandError(
+            "fem_results_unavailable", "Save the run from the original open document."
+        )
+    analysis = require_object(document, job.analysis_id)
+    if getattr(analysis, "CadelaFemId", None) != job.analysis_token:
+        raise CommandError(
+            "invalid_fem_analysis", "The original analysis is no longer available."
+        )
+    for item in analysis.InList:
+        if getattr(item, "CadelaRunId", None) == job.run_id and getattr(
+            item, "Mesh", None
+        ):
+            return _info(item)
+    mesh_summary, summary, revision = job.mesh, job.summary, job.mesh_revision
+    path = job.deck.with_suffix(".frd")
+    if (
+        mesh_summary is None
+        or summary is None
+        or revision is None
+        or not path.is_file()
+    ):
+        raise CommandError(
+            "fem_results_unavailable",
+            "The retained run no longer has a complete native result.",
+        )
+    parsed = read_frd_result(str(path))
+    fields = parsed["Results"][-1]
+    nodes = sorted(fields["disp"])
+    for name in ("disp", "stress", "strain"):
+        if name in fields and fields[name].keys() == fields["disp"].keys():
+            fields[name] = {node: fields[name][node] for node in nodes}
+    with undoable_transaction(document, "Save native FEM result"):
+        result = ObjectsFem.makeResultMechanical(document, "CadelaFemResult")
+        mesh = ObjectsFem.makeMeshResult(document, "CadelaFemResultMesh")
+        mesh.FemMesh = import_tools.make_femmesh(parsed)
+        result.Mesh = mesh
+        import_tools.fill_femresult_mechanical(result, fields)
+        resulttools.add_disp_apps(result)
+        resulttools.add_von_mises(result)
+        resulttools.add_principal_stress_std(result)
+        resulttools.fill_femresult_stats(result)
+        if (
+            len(result.NodeNumbers) != len(job.nodes)
+            or mesh.FemMesh.VolumeCount != mesh_summary["volume_elements"]
+        ):
+            raise CommandError(
+                "invalid_saved_fem_result",
+                "FreeCAD did not produce the expected nodes and volumes.",
+            )
+        _write_provenance(result, analysis, job, mesh_summary, summary, revision)
+        mesh.ViewObject.Visibility = False
+        document.recompute()
+        return _info(result)
+
+
+def inspect(args: requests.InspectSavedFemResult) -> SavedResult:
+    return _info(_saved(args))
+
+
+def read(args: requests.ReadSavedFemResult) -> fem.Results:
+    result = _saved(args)
+    ids = result.NodeNumbers
+    displacement = result.DisplacementVectors
+    stress = result.vonMises
+    positions = result.Mesh.FemMesh.Nodes
+    total = len(ids)
+    if not total or len(displacement) != total or len(stress) != total:
+        raise CommandError(
+            "invalid_saved_fem_result",
+            "The saved mesh and nodal fields have different lengths.",
+        )
+    end = min(total, args.offset + min(100, max(1, args.limit)))
+    rows: list[fem.Node] = []
+    for index in range(args.offset, end):
+        node = ids[index]
+        if node not in positions:
+            raise CommandError(
+                "invalid_saved_fem_result",
+                "A result node is missing from its native mesh.",
+            )
+        rows.append(
+            {
+                "node_id": node,
+                "position_mm": fem._vector(positions[node]),
+                "displacement_mm": fem._vector(displacement[index]),
+                "von_mises_mpa": stress[index],
+            }
+        )
+    return {
+        "stale": _stale(result),
+        "total": total,
+        "next_offset": end if end < total else None,
+        "nodes": rows,
+    }

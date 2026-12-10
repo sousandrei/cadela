@@ -5,13 +5,15 @@ use rmcp::{
     tool, tool_router,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 use super::{CadelaServer, tool_result};
 use crate::rpc::{
     Command,
     fem::{
-        CreateFemAnalysis, CreateMultipartFemAnalysis, ExportFemResults, FemAnalysisTarget,
-        FemRunTarget, ReadFemResults, RepairFemMaterialRegions, StartFemAnalysis,
+        ConfigureFemMesh, CreateFemAnalysis, CreateMultipartFemAnalysis, ExportFemResults,
+        FemAnalysisTarget, FemRunTarget, ReadFemResults, ReadSavedFemResult,
+        RepairFemMaterialRegions, SavedFemResultTarget, SetFemMeshRegion, StartFemAnalysis,
     },
 };
 
@@ -42,6 +44,23 @@ struct AnalysisInspection {
     references: Vec<AnalysisReference>,
     missing_reference_count: u32,
     truncated: bool,
+    mesh_settings: Option<MeshSettings>,
+    #[serde(default)]
+    saved_result_ids: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct MeshRegion {
+    region_id: String,
+    element_size_mm: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct MeshSettings {
+    min_element_size_mm: f64,
+    max_element_size_mm: f64,
+    element_order: u8,
+    regions: Vec<MeshRegion>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -88,6 +107,8 @@ struct Run {
     run_id: String,
     input_revision: String,
     max_element_size_mm: f64,
+    element_order: Option<u8>,
+    mesh_revision: Option<String>,
     state: State,
     phase: Phase,
     stale: bool,
@@ -122,8 +143,224 @@ struct ResultsFile {
     stale: bool,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct SavedResult {
+    document_id: String,
+    result_id: String,
+    analysis_id: String,
+    mesh_id: String,
+    run_id: String,
+    input_revision: String,
+    mesh_revision: String,
+    max_element_size_mm: f64,
+    element_order: u8,
+    gmsh_version: String,
+    calculix_version: String,
+    mesh: MeshSummary,
+    result: Summary,
+    stale: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CompareFemRuns {
+    document_id: String,
+    #[schemars(length(min = 2, max = 4))]
+    run_ids: Vec<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct RefinementStep {
+    run_id: String,
+    max_element_size_mm: f64,
+    mesh_revision: Option<String>,
+    mesh: MeshSummary,
+    result: Summary,
+    displacement_change_percent: Option<f64>,
+    stress_change_percent: Option<f64>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct FemConvergence {
+    document_id: String,
+    analysis_id: String,
+    input_revision: String,
+    element_order: Option<u8>,
+    gmsh_version: String,
+    calculix_version: String,
+    steps: Vec<RefinementStep>,
+}
+
+fn percent_change(previous: f64, current: f64) -> Option<f64> {
+    let change = (current - previous) / previous.abs() * 100.0;
+    change.is_finite().then_some(change)
+}
+
+async fn convergence(
+    server: &CadelaServer,
+    args: CompareFemRuns,
+) -> anyhow::Result<FemConvergence> {
+    use anyhow::{Context, ensure};
+
+    let distinct = args
+        .run_ids
+        .iter()
+        .map(|id| id.to_ascii_lowercase())
+        .collect::<HashSet<_>>();
+    ensure!(
+        (2..=4).contains(&args.run_ids.len()) && distinct.len() == args.run_ids.len(),
+        "select 2 to 4 distinct retained runs"
+    );
+    let mut runs = Vec::with_capacity(args.run_ids.len());
+    for run_id in args.run_ids {
+        let run: Run = serde_json::from_value(
+            server
+                .options
+                .model(Command::InspectFemRun(FemRunTarget {
+                    document_id: args.document_id.clone(),
+                    run_id,
+                }))
+                .await?,
+        )?;
+        ensure!(
+            matches!(run.state, State::Completed) && !run.stale,
+            "compare completed runs from the current analysis revision"
+        );
+        runs.push(run);
+    }
+    runs.sort_by(|first, second| {
+        second
+            .max_element_size_mm
+            .total_cmp(&first.max_element_size_mm)
+    });
+    let base = &runs[0];
+    ensure!(
+        runs.iter().all(|run| {
+            run.analysis_id == base.analysis_id
+                && run.input_revision == base.input_revision
+                && run.element_order == base.element_order
+                && run.gmsh_version == base.gmsh_version
+                && run.calculix_version == base.calculix_version
+        }),
+        "compare refinements of the same analysis revision with the same element order and solver versions"
+    );
+    ensure!(
+        runs.windows(2)
+            .all(|pair| pair[0].max_element_size_mm > pair[1].max_element_size_mm),
+        "compare runs with distinct maximum mesh sizes"
+    );
+    let mut response = FemConvergence {
+        document_id: args.document_id,
+        analysis_id: base.analysis_id.clone(),
+        input_revision: base.input_revision.clone(),
+        element_order: base.element_order,
+        gmsh_version: base.gmsh_version.clone(),
+        calculix_version: base.calculix_version.clone(),
+        steps: Vec::with_capacity(runs.len()),
+    };
+    for run in runs {
+        let result = run
+            .result
+            .context("FreeCAD did not report completed FEM fields")?;
+        let previous = response.steps.last();
+        response.steps.push(RefinementStep {
+            run_id: run.run_id,
+            max_element_size_mm: run.max_element_size_mm,
+            mesh_revision: run.mesh_revision,
+            mesh: run
+                .mesh
+                .context("FreeCAD did not report a completed FEM mesh")?,
+            displacement_change_percent: previous.and_then(|step| {
+                percent_change(step.result.max_displacement_mm, result.max_displacement_mm)
+            }),
+            stress_change_percent: previous.and_then(|step| {
+                percent_change(step.result.max_von_mises_mpa, result.max_von_mises_mpa)
+            }),
+            result,
+        });
+    }
+    Ok(response)
+}
+
 #[tool_router(router = fem_tools, vis = "pub(super)")]
 impl CadelaServer {
+    #[tool(
+        description = "Compare completed runs from one current analysis revision, ordered from coarsest to finest maximum element size. Reports mesh quality, reactions, and signed changes in peak displacement and stress.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn compare_fem_runs(
+        &self,
+        Parameters(args): Parameters<CompareFemRuns>,
+    ) -> Result<Json<FemConvergence>, CallToolResult> {
+        convergence(self, args)
+            .await
+            .map(Json)
+            .map_err(super::tool_error)
+    }
+
+    #[tool(
+        description = "Set Gmsh global size limits and first- or second-order tetrahedral elements.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn configure_fem_mesh(
+        &self,
+        Parameters(args): Parameters<ConfigureFemMesh>,
+    ) -> Result<Json<AnalysisInspection>, CallToolResult> {
+        tool_result(self.options.model(Command::ConfigureFemMesh(args)).await)
+    }
+
+    #[tool(
+        description = "Add or edit a local Gmsh size region. Select a face or edge on the source returned by inspect_fem_analysis.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn set_fem_mesh_region(
+        &self,
+        Parameters(args): Parameters<SetFemMeshRegion>,
+    ) -> Result<Json<AnalysisInspection>, CallToolResult> {
+        tool_result(self.options.model(Command::SetFemMeshRegion(args)).await)
+    }
+
+    #[tool(
+        description = "Attach a completed run's native mechanical result and mesh to its original open FreeCAD document. Save the document to keep both artifacts.",
+        annotations(
+            idempotent_hint = true,
+            destructive_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn save_fem_result(
+        &self,
+        Parameters(args): Parameters<FemRunTarget>,
+    ) -> Result<Json<SavedResult>, CallToolResult> {
+        tool_result(self.options.model(Command::SaveFemResult(args)).await)
+    }
+
+    #[tool(
+        description = "Read a saved FEM result's solver and mesh provenance, summary, reactions, and whether the analysis has changed.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn inspect_saved_fem_result(
+        &self,
+        Parameters(args): Parameters<SavedFemResultTarget>,
+    ) -> Result<Json<SavedResult>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::InspectSavedFemResult(args))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Read paged displacement, stress, and position values from a saved native FEM result mesh.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn read_saved_fem_result(
+        &self,
+        Parameters(args): Parameters<ReadSavedFemResult>,
+    ) -> Result<Json<Results>, CallToolResult> {
+        tool_result(self.options.model(Command::ReadSavedFemResult(args)).await)
+    }
+
     #[tool(
         description = "Inspect native FEM source solids and material, load, restraint, interface, and local mesh references. Reports unresolved geometry before solving.",
         annotations(read_only_hint = true, open_world_hint = false)

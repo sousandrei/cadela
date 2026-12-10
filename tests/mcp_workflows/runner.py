@@ -20,6 +20,7 @@ from .documents import document_workflow
 from .drawings import spreadsheet_workflow
 from .feature_options import compound_body_workflow, native_feature_options_workflow
 from .fem import fem_workflow, multipart_fem_workflow
+from .fem_refinement import fem_refinement_workflow
 from .interchange import interchange_workflow
 from .mechanisms import assembly_mechanism_workflow
 from .part import plate_workflow, standalone_part_workflow
@@ -92,6 +93,8 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         if run_fem:
             fem_workflow(client, directory)
             multipart_fem_workflow(client, directory)
+            if session["fem_mesh_results"]:
+                fem_refinement_workflow(client, directory)
         clamp_jaw_workflow(
             client,
             directory,
