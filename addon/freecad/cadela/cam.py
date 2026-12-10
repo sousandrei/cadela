@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from hashlib import sha256
 from importlib import import_module
 from importlib.util import find_spec
-from math import isclose, isfinite
+from math import isclose, isfinite, tau
 from typing import Any, TypedDict
 
 import FreeCAD as App
@@ -28,6 +28,7 @@ MOTION_CODES = {"G0", "G1", "G2", "G3"} | DRILL_CYCLES
 FACTORIES = {
     "face": "MillFacing",
     "drill": "Drilling",
+    "helical_bore": "Helix",
     "pocket": "Pocket",
     "profile": "Profile",
 }
@@ -56,6 +57,7 @@ class Tool(TypedDict):
 
 class OperationOptions(TypedDict, total=False):
     peck_depth_mm: float
+    helix_pitch_mm: float
     dressups: cam_dressup.Dressups
 
 
@@ -498,12 +500,12 @@ def _faces(clone: App.DocumentObject, kind: str, names: list[str]) -> None:
         if names:
             raise CommandError("invalid_cam_face", "Use the full stock for facing.")
         return
-    if not names or (kind == "profile" and len(names) != 1):
+    if not names or (kind in ("profile", "helical_bore") and len(names) != 1):
         raise CommandError("invalid_cam_face", "Select the required machining faces.")
     for name in names:
         face = require_subelement(clone, name)
         surface = face.Surface
-        if kind == "drill":
+        if kind in ("drill", "helical_bore"):
             valid = isinstance(surface, Part.Cylinder) and isclose(
                 abs(surface.Axis.z), 1.0, abs_tol=TOLERANCE
             )
@@ -515,8 +517,21 @@ def _faces(clone: App.DocumentObject, kind: str, names: list[str]) -> None:
         if not valid:
             raise CommandError(
                 "invalid_cam_face",
-                f"{name} must be a vertical cylinder for drilling or an upward planar face for milling.",
+                f"{name} must be a vertical cylinder for drilling or boring, or an upward planar face for facing, pocketing, or profiling.",
             )
+        if kind == "helical_bore":
+            u0, u1, v0, v1 = face.ParameterRange
+            u, v = (u0 + u1) / 2, (v0 + v1) / 2
+            radial = face.valueAt(u, v) - surface.Center
+            radial.z = 0
+            if (
+                not isclose(u1 - u0, tau, abs_tol=TOLERANCE)
+                or face.normalAt(u, v).dot(radial) >= 0
+            ):
+                raise CommandError(
+                    "invalid_cam_face",
+                    f"{name} must be a complete internal cylindrical bore wall.",
+                )
 
 
 def _depths(
@@ -563,6 +578,21 @@ def _depths(
                     "invalid_cam_tool",
                     f"The drill diameter must match cylindrical face {name}.",
                 )
+    if kind == "helical_bore":
+        (name,) = names
+        face = require_subelement(clone, name)
+        if _value(tool.Tool.Diameter) >= 2 * face.Surface.Radius - TOLERANCE:
+            raise CommandError(
+                "invalid_cam_tool", f"Choose an end mill smaller than bore {name}."
+            )
+        if (
+            final < face.BoundBox.ZMin - TOLERANCE
+            or final >= face.BoundBox.ZMax - TOLERANCE
+        ):
+            raise CommandError(
+                "invalid_cam_depth",
+                f"Final Z must enter bore {name} without passing its bottom.",
+            )
 
 
 def set_operation(args: cam.SetCamOperation) -> Operation:
@@ -616,6 +646,16 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
                 op.setExpression("PeckDepth", None)
                 op.PeckDepth = args.peck_depth_mm
             op.KeepToolDown = False
+        elif args.kind == "helical_bore":
+            if args.helix_pitch_mm is None or args.helix_pitch_mm <= 0:
+                raise CommandError(
+                    "invalid_arguments", "Supply a positive helix pitch."
+                )
+            op.Side = "Inside"
+            op.StartAt = "Inside"
+            op.RetractFromWall = False
+            op.setExpression("HelixMaxPitch", None)
+            op.HelixMaxPitch = args.helix_pitch_mm
         elif args.kind == "profile":
             op.processPerimeter = True
             op.processHoles = False
@@ -645,7 +685,9 @@ def _create_operation(job: App.DocumentObject, kind: str) -> App.DocumentObject:
     # FreeCAD's factory can open a tool chooser before the explicit controller is assigned.
     PathUtils.UserInput = None
     try:
-        return factory.Create(kind.title(), parentJob=job)
+        return factory.Create(
+            "HelicalBore" if kind == "helical_bore" else kind.title(), parentJob=job
+        )
     finally:
         PathUtils.UserInput = user_input
 
@@ -694,6 +736,8 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
     }
     if getattr(op, "PeckEnabled", False):
         result["peck_depth_mm"] = _value(op.PeckDepth)
+    if result["kind"] == "helical_bore":
+        result["helix_pitch_mm"] = _value(op.HelixMaxPitch)
     if layers:
         result["dressups"] = cam_dressup.settings(layers)
     return result

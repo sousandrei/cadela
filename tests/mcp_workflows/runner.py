@@ -14,6 +14,7 @@ from .assembly_extended import (
 )
 from .cam import cam_setup_workflow
 from .cam_dressup import cam_dressup_workflow
+from .cam_helix import cam_helical_bore_workflow
 from .clamp import clamp_jaw_workflow
 from .client import LEGACY, MODERN, Client
 from .components import components_workflow
@@ -133,6 +134,7 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         if capabilities["cam_milling"]:
             cam_setup_workflow(client, directory)
             cam_dressup_workflow(client, directory)
+            cam_helical_bore_workflow(client, directory)
             if run_fem and session["fem_reference_repair"]:
                 clamp_revision_workflow(client, directory)
         standalone_part_workflow(client, directory)

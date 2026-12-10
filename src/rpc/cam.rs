@@ -184,6 +184,7 @@ pub(crate) struct ExportCamToolBit {
 enum OperationKind {
     Face,
     Drill,
+    HelicalBore,
     Pocket,
     Profile,
 }
@@ -211,7 +212,7 @@ pub(crate) struct SetCamOperation {
     #[serde(default)]
     #[schemars(
         length(max = 64),
-        description = "Source face names from list_subelements. Use cylindrical hole faces for drilling, planar floors for pockets, one planar face for profiling, and omit for stock facing."
+        description = "Source face names from list_subelements. Use cylindrical hole faces for drilling, one cylindrical bore wall for helical boring, planar floors for pockets, one planar face for profiling, and omit for stock facing."
     )]
     faces: Vec<String>,
     #[schemars(description = "Start Z in the job coordinate system, in millimeters.")]
@@ -219,13 +220,18 @@ pub(crate) struct SetCamOperation {
     #[schemars(description = "Final Z in the job coordinate system, below the start Z.")]
     final_z_mm: f64,
     #[schemars(
-        description = "Depth per pass in millimeters. Supply for facing, pocketing and profiling."
+        description = "Depth per pass in millimeters. Supply for facing, pocketing, profiling, and helical boring."
     )]
     #[serde(skip_serializing_if = "Option::is_none")]
     step_down_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Depth per peck in millimeters for a full-retract drilling cycle.")]
     peck_depth_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Maximum descent per revolution in millimeters, required for helical boring and at most the step down."
+    )]
+    helix_pitch_mm: Option<f64>,
 }
 
 fn enabled() -> bool {
@@ -462,6 +468,9 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 OperationKind::Profile => {
                     ensure!(count == 1, "select a single planar outline face")
                 }
+                OperationKind::HelicalBore => {
+                    ensure!(count == 1, "select a single cylindrical bore wall")
+                }
             }
             ensure!(
                 if args.kind == OperationKind::Drill {
@@ -478,6 +487,18 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                         && depth < args.start_z_mm - args.final_z_mm
                 }),
                 "use a positive drill peck depth smaller than the drilling depth"
+            );
+            ensure!(
+                if args.kind == OperationKind::HelicalBore {
+                    args.helix_pitch_mm.is_some_and(|pitch| {
+                        positive(pitch)
+                            && args.step_down_mm.is_some_and(|step| pitch <= step)
+                            && (args.start_z_mm - args.final_z_mm) / pitch <= 1_000.0
+                    })
+                } else {
+                    args.helix_pitch_mm.is_none()
+                },
+                "helical boring requires a positive pitch no greater than the step down and a cut depth no greater than 1000 pitches"
             );
             (&args.document_id, &args.job_id)
         }

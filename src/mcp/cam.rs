@@ -58,6 +58,8 @@ struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     peck_depth_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    helix_pitch_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     dressups: Option<Dressups>,
 }
 
@@ -276,7 +278,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Create or update a facing, drilling, pocketing, or profiling operation. Use list_subelements on the original solid to select any required faces.",
+        description = "Create or update stock facing, drilling, helical boring, pocketing, or profiling. Use list_subelements on the original solid to select any required faces. For a helical bore, select the internal cylindrical wall and use a smaller end mill.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn set_cam_operation(

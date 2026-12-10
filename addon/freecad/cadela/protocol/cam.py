@@ -115,12 +115,13 @@ class ExportCamToolBit(JobTarget):
 @dataclass(frozen=True)
 class SetCamOperation(JobTarget):
     tool_id: str
-    kind: Literal["face", "drill", "pocket", "profile"]
+    kind: Literal["face", "drill", "helical_bore", "pocket", "profile"]
     faces: list[str]
     start_z_mm: float
     final_z_mm: float
     step_down_mm: float | None = None
     peck_depth_mm: float | None = None
+    helix_pitch_mm: float | None = None
     operation_id: str | None = None
     object_id: str | None = None
     active: bool = True
