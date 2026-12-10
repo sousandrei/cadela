@@ -161,6 +161,7 @@ class Job:
     deck: Path | None = None
     element_order: int = 2
     mesh_revision: str | None = None
+    mesh_snapshot: Any = None
     mesh: MeshSummary | None = None
     summary: Summary | None = None
     diagnostic: str | None = None
@@ -337,7 +338,7 @@ def _reference_valid(obj: App.DocumentObject | None, name: str | None) -> bool:
 def _analysis_references(setup: Setup) -> list[AnalysisReference]:
     references: list[AnalysisReference] = []
     multipart = getattr(setup.analysis, "CadelaFemComponentCount", 1) > 1
-    for member in setup.analysis.Group:
+    for member in [*setup.analysis.Group, *setup.mesh.MeshGroupList]:
         if not hasattr(member, "References"):
             continue
         if member.isDerivedFrom("App::MaterialObjectPython") and not multipart:
@@ -467,6 +468,16 @@ def set_mesh_region(args: fem.SetFemMeshRegion) -> AnalysisInspection:
 def _revision(setup: Setup) -> str:
     signature = sha256(require_shape(setup.source).exportBrepToString().encode())
     signature.update(setup.source.Name.encode())
+    for group in setup.mesh.MeshGroupList:
+        references = [
+            (obj.Name if obj is not None else None, names)
+            for obj, names in group.References
+        ]
+        signature.update(
+            repr(
+                (group.Name, group.Label, group.UseLabel, group.Suppressed, references)
+            ).encode()
+        )
     for obj in sorted(setup.analysis.Group, key=lambda member: member.Name):
         signature.update(repr((obj.Name, obj.TypeId)).encode())
         for name in sorted(obj.PropertiesList):
@@ -696,6 +707,8 @@ def _mesh_summary(mesh: Any) -> MeshSummary:
 def _start_solver(job: Job) -> None:
     from femtools.ccxtools import FemToolsCcx
 
+    from .fem_mesh import retain_mesh
+
     driver = job.mesh_driver
     driver.update_properties()
     snapshot = App.getDocument(job.snapshot_id)
@@ -710,6 +723,7 @@ def _start_solver(job: Job) -> None:
     setup = _setup(analysis)
     multipart = getattr(analysis, "CadelaFemComponentCount", 1) > 1
     material_elements = _prepare_material_groups(setup) if multipart else {}
+    retain_mesh(job, setup)
     solver = FemToolsCcx(analysis, setup.solver)
     solver.setup_working_dir(job.directory.name)
     solver.update_objects()

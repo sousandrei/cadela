@@ -1,0 +1,197 @@
+use std::collections::HashSet;
+
+use anyhow::{Result, ensure};
+use rmcp::schemars::{self, JsonSchema};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Command, fem,
+    validation::{absolute_file, identifier, valid_id},
+};
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum MeshSource {
+    Run { run_id: String },
+    Object { mesh_id: String },
+}
+
+impl MeshSource {
+    fn validate(&self) -> Result<()> {
+        match self {
+            Self::Run { run_id } => fem::validate_run_id(run_id),
+            Self::Object { mesh_id } => {
+                ensure!(valid_id(mesh_id), "use a valid native FEM mesh ID");
+                Ok(())
+            }
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InspectFemMesh {
+    document_id: String,
+    source: MeshSource,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReadFemMeshGroup {
+    document_id: String,
+    source: MeshSource,
+    group_id: u32,
+    #[serde(default)]
+    offset: u32,
+    #[serde(default = "page_size")]
+    #[schemars(range(min = 1, max = 50))]
+    limit: u32,
+}
+
+fn page_size() -> u32 {
+    25
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImportFemMesh {
+    document_id: String,
+    #[schemars(description = "Absolute path to a UNV FEM mesh file.")]
+    path: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExportFemMesh {
+    document_id: String,
+    source: MeshSource,
+    #[schemars(description = "New absolute .unv path.")]
+    path: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetFemMeshGroup {
+    document_id: String,
+    analysis_id: String,
+    #[schemars(pattern("^[A-Za-z_][A-Za-z0-9_]{0,47}$"))]
+    name: String,
+    #[schemars(
+        length(min = 1, max = 32),
+        description = "Distinct Vertex, Edge, Face or Solid names of one kind on the analysis source."
+    )]
+    elements: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum EntityKind {
+    Node,
+    Edge,
+    Face,
+    Volume,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AddFemMeshSet {
+    document_id: String,
+    mesh_id: String,
+    #[schemars(pattern("^[A-Za-z_][A-Za-z0-9_]{0,47}$"))]
+    name: String,
+    kind: EntityKind,
+    #[schemars(length(min = 1, max = 2048))]
+    entity_ids: Vec<u32>,
+}
+
+fn group_name(name: &str) -> bool {
+    name.len() <= 48 && identifier(name)
+}
+
+fn geometry_kind(name: &str) -> Option<&'static str> {
+    ["Vertex", "Edge", "Face", "Solid"]
+        .into_iter()
+        .find(|kind| {
+            name.strip_prefix(*kind).is_some_and(|number| {
+                (1..=9).contains(&number.len())
+                    && !number.starts_with('0')
+                    && number.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+}
+
+pub(crate) fn validate(command: &Command) -> Result<()> {
+    let document_id = match command {
+        Command::InspectFemMesh(args) => {
+            args.source.validate()?;
+            &args.document_id
+        }
+        Command::ReadFemMeshGroup(args) => {
+            args.source.validate()?;
+            ensure!(
+                args.group_id <= i32::MAX as u32
+                    && args.offset <= i32::MAX as u32
+                    && (1..=50).contains(&args.limit),
+                "use a valid mesh group ID and a limit of 1 to 50"
+            );
+            &args.document_id
+        }
+        Command::ImportFemMesh(args) => {
+            ensure!(
+                absolute_file(&args.path, &["unv"]),
+                "use an absolute .unv path"
+            );
+            &args.document_id
+        }
+        Command::ExportFemMesh(args) => {
+            args.source.validate()?;
+            ensure!(
+                absolute_file(&args.path, &["unv"]),
+                "use an absolute .unv path"
+            );
+            &args.document_id
+        }
+        Command::SetFemMeshGroup(args) => {
+            ensure!(
+                valid_id(&args.analysis_id)
+                    && args.group_id.as_deref().is_none_or(valid_id)
+                    && group_name(&args.name)
+                    && geometry_kind(&args.name).is_none(),
+                "use valid analysis and group IDs and an identifier that is not a numbered geometry name"
+            );
+            let kind = args.elements.first().and_then(|item| geometry_kind(item));
+            let mut ids = HashSet::new();
+            ensure!(
+                kind.is_some()
+                    && args.elements.len() <= 32
+                    && args
+                        .elements
+                        .iter()
+                        .all(|item| geometry_kind(item) == kind && ids.insert(item)),
+                "select 1 to 32 distinct numbered elements of one geometry kind"
+            );
+            &args.document_id
+        }
+        Command::AddFemMeshSet(args) => {
+            ensure!(
+                valid_id(&args.mesh_id) && group_name(&args.name),
+                "use a valid mesh ID and a set name of up to 48 letters, digits or underscores"
+            );
+            let mut ids = HashSet::new();
+            ensure!(
+                (1..=2048).contains(&args.entity_ids.len())
+                    && args
+                        .entity_ids
+                        .iter()
+                        .all(|&id| (1..=i32::MAX as u32).contains(&id) && ids.insert(id)),
+                "use 1 to 2048 distinct positive mesh entity IDs"
+            );
+            &args.document_id
+        }
+        _ => return Ok(()),
+    };
+    ensure!(valid_id(document_id), "use a valid document ID");
+    Ok(())
+}

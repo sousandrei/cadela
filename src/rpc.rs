@@ -4,6 +4,7 @@ pub(crate) mod assembly_workflows;
 pub(crate) mod cam;
 pub(crate) mod components;
 pub(crate) mod fem;
+pub(crate) mod fem_mesh;
 pub(crate) mod material;
 pub(crate) mod mechanical;
 pub(crate) mod part;
@@ -52,6 +53,12 @@ pub(crate) enum Command {
     CreateMultipartFemAnalysis(fem::CreateMultipartFemAnalysis),
     InspectFemAnalysis(fem::FemAnalysisTarget),
     ConfigureFemMesh(fem::ConfigureFemMesh),
+    InspectFemMesh(fem_mesh::InspectFemMesh),
+    ReadFemMeshGroup(fem_mesh::ReadFemMeshGroup),
+    ImportFemMesh(fem_mesh::ImportFemMesh),
+    ExportFemMesh(fem_mesh::ExportFemMesh),
+    SetFemMeshGroup(fem_mesh::SetFemMeshGroup),
+    AddFemMeshSet(fem_mesh::AddFemMeshSet),
     SetFemMeshRegion(fem::SetFemMeshRegion),
     SaveFemResult(fem::FemRunTarget),
     InspectSavedFemResult(fem::SavedFemResultTarget),
@@ -805,6 +812,8 @@ pub(crate) struct Session {
     #[serde(default)]
     fem_mesh_results: bool,
     #[serde(default)]
+    fem_mesh_exchange: bool,
+    #[serde(default)]
     cam_milling: bool,
 }
 
@@ -976,6 +985,20 @@ impl Connection {
             ensure!(
                 self.session.fem_static,
                 "The running FreeCAD add-on does not support static FEM. Check the FEM workbench and add-on installation."
+            );
+        }
+        if matches!(
+            &command,
+            Command::InspectFemMesh(_)
+                | Command::ReadFemMeshGroup(_)
+                | Command::ImportFemMesh(_)
+                | Command::ExportFemMesh(_)
+                | Command::SetFemMeshGroup(_)
+                | Command::AddFemMeshSet(_)
+        ) {
+            ensure!(
+                self.session.fem_mesh_exchange,
+                "Install the current Cadela add-on and restart FreeCAD to exchange native FEM meshes."
             );
         }
         if matches!(
@@ -1404,6 +1427,10 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::CreateMultipartFemAnalysis(_)
         | Command::RepairFemMaterialRegions(_)
         | Command::ConfigureFemMesh(_)
+        | Command::ImportFemMesh(_)
+        | Command::ExportFemMesh(_)
+        | Command::SetFemMeshGroup(_)
+        | Command::AddFemMeshSet(_)
         | Command::SetFemMeshRegion(_)
         | Command::SaveFemResult(_)
         | Command::CreateCamJob(_)

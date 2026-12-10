@@ -426,7 +426,7 @@ fn positive(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
 
-fn validate_run_id(value: &str) -> Result<()> {
+pub(super) fn validate_run_id(value: &str) -> Result<()> {
     ensure!(
         Uuid::parse_str(value)
             .is_ok_and(|id| id.hyphenated().to_string().eq_ignore_ascii_case(value)),

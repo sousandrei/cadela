@@ -18,6 +18,7 @@ from . import (
     document_files,
     fem,
     fem_assembly,
+    fem_mesh,
     fem_results,
     interchange,
     material,
@@ -41,6 +42,7 @@ from .protocol import body as body_requests
 from .protocol import cam as cam_requests
 from .protocol import components as component_requests
 from .protocol import fem as fem_requests
+from .protocol import fem_mesh as fem_mesh_requests
 from .protocol import interchange as interchange_requests
 from .protocol import material as material_requests
 from .protocol import measurement as measurement_requests
@@ -166,6 +168,12 @@ Result = (
     | fem.Run
     | fem.Results
     | fem.ResultsFile
+    | fem_mesh.MeshInfo
+    | fem_mesh.GroupPage
+    | fem_mesh.MeshImport
+    | fem_mesh.MeshExport
+    | fem_mesh.GeometryGroup
+    | fem_mesh.MeshWithSet
     | fem_results.SavedResult
     | cam.Job
     | cam.Tool
@@ -183,6 +191,18 @@ Result = (
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, fem_mesh_requests.ReadFemMeshGroup):
+        return fem_mesh.read_group(request)
+    if isinstance(request, fem_mesh_requests.ExportFemMesh):
+        return fem_mesh.export_mesh(request)
+    if isinstance(request, fem_mesh_requests.InspectFemMesh):
+        return fem_mesh.inspect(request)
+    if isinstance(request, fem_mesh_requests.ImportFemMesh):
+        return fem_mesh.import_mesh(request)
+    if isinstance(request, fem_mesh_requests.SetFemMeshGroup):
+        return fem_mesh.set_geometry_group(request)
+    if isinstance(request, fem_mesh_requests.AddFemMeshSet):
+        return fem_mesh.add_set(request)
     if isinstance(request, cam_requests.ListCamToolAssets):
         return cam_library.list_assets(request)
     if isinstance(request, cam_requests.ExportCamToolBit):

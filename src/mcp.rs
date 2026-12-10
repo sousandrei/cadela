@@ -4,6 +4,7 @@ mod cam;
 mod components;
 mod documents;
 mod fem;
+mod fem_mesh;
 mod interchange;
 mod material;
 mod measurement;
@@ -44,6 +45,7 @@ impl CadelaServer {
             + Self::interchange_tools()
             + Self::material_tools()
             + Self::fem_tools()
+            + Self::fem_mesh_tools()
             + Self::objects_tools()
             + Self::viewport_tools()
             + Self::measurement_tools()
