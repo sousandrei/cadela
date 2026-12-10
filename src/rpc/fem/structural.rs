@@ -100,11 +100,20 @@ pub(super) enum MechanicalCondition {
         sectors: u32,
         tolerance_mm: f64,
     },
+    Spring {
+        face: String,
+        #[schemars(
+            extend("exclusiveMinimum" = 0),
+            description = "Normal traction per unit displacement in N/m³, integrated over the face."
+        )]
+        normal_stiffness_n_m3: f64,
+    },
 }
 
 pub(super) fn validate_mechanical_conditions(
     conditions: &[MechanicalCondition],
     geometry: Option<&StructuralGeometry>,
+    elmer: bool,
 ) -> Result<bool> {
     ensure!(
         conditions.len() <= 32,
@@ -121,6 +130,7 @@ pub(super) fn validate_mechanical_conditions(
     let mut gravity = false;
     let mut additional_load = false;
     let mut transforms = HashSet::new();
+    let mut springs = HashSet::new();
     for condition in conditions {
         match condition {
             MechanicalCondition::Gravity {
@@ -219,6 +229,16 @@ pub(super) fn validate_mechanical_conditions(
                     && (2..=360).contains(sectors)
                     && positive(*tolerance_mm),
                 "use two distinct solid faces, a finite axis, 2 to 360 sectors and a positive tolerance"
+            ),
+            MechanicalCondition::Spring {
+                face,
+                normal_stiffness_n_m3,
+            } => ensure!(
+                elmer
+                    && element(face, "Face")
+                    && springs.insert(face)
+                    && positive(*normal_stiffness_n_m3),
+                "use Elmer with one positive normal spring stiffness per numbered face"
             ),
         }
     }

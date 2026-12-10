@@ -178,6 +178,13 @@ class CyclicSymmetry:
     tolerance_mm: float
 
 
+@dataclass(frozen=True)
+class Spring:
+    kind: Literal["spring"]
+    face: str
+    normal_stiffness_n_m3: float
+
+
 MechanicalCondition = (
     Gravity
     | Centrifugal
@@ -186,6 +193,7 @@ MechanicalCondition = (
     | RigidBodyLoad
     | SectionOutput
     | CyclicSymmetry
+    | Spring
 )
 
 
@@ -569,6 +577,7 @@ _MECHANICAL = {
         origin_mm=vector,
         axis=vector,
     ),
+    "spring": request_parser(Spring, face=_face),
 }
 
 

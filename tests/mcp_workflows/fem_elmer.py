@@ -131,3 +131,73 @@ def fem_elmer_workflow(client: Client, directory: Path) -> None:
     print(
         f"Elmer {run['solver_version']} and both CalculiX adapters: {displacement:.8f}, {ccx_displacement:.8f}, and {native_displacement:.8f} mm."
     )
+
+
+def fem_spring_workflow(client: Client, _directory: Path) -> None:
+    doc = {
+        "document_id": client.call("create_document", label="Elmer Normal Spring")[
+            "document_id"
+        ]
+    }
+    bar = client.call("create_box", **doc, length_mm=40, width_mm=8, height_mm=6)[
+        "object_id"
+    ]
+    options = {
+        **doc,
+        "object_id": bar,
+        "material": FEM_STEEL,
+        "max_element_size_mm": 4,
+        "boundaries": [
+            *AXIAL_RESTRAINTS[1:],
+            {
+                "kind": "force",
+                "element": "Face2",
+                "force_n": 96,
+                "direction_element": "Face2",
+            },
+        ],
+    }
+    spring = {"kind": "spring", "face": "Face1", "normal_stiffness_n_m3": 1e11}
+    invalid = client.request(
+        "tools/call",
+        {
+            "name": "create_fem_analysis",
+            "arguments": {
+                **options,
+                "solver": "calculix",
+                "mechanical_conditions": [spring],
+            },
+        },
+    )
+    assert invalid["isError"] and "use Elmer" in invalid["content"][0]["text"], invalid
+    dependencies = client.call("inspect_capabilities")["dependency_executables"]
+    if not (dependencies["ElmerSolver"] and dependencies["ElmerGrid"]):
+        assert client.call("discard_document", **doc)["state"] == "closed"
+        return
+    elastic_extension = 2 * 40 / float(FEM_STEEL["youngs_modulus_mpa"])
+    for stiffness in (1e11, 2e11):
+        analysis = client.call(
+            "create_fem_analysis",
+            **options,
+            solver="elmer",
+            mechanical_conditions=[{**spring, "normal_stiffness_n_m3": stiffness}],
+        )["analysis_id"]
+        run = start_fem_run(client, doc, analysis)
+        nodes = _nodes(client, doc, run)
+        support = [
+            node["displacement_mm"][0]
+            for node in nodes
+            if abs(node["position_mm"][0]) < 1e-6
+        ]
+        displacement = max(node["displacement_mm"][0] for node in nodes)
+        spring_travel = 2e6 / stiffness * 1000
+        assert support and all(
+            math.isclose(value, spring_travel, rel_tol=0.005) for value in support
+        ), (support, min(node["displacement_mm"][0] for node in nodes), displacement)
+        assert math.isclose(
+            displacement, spring_travel + elastic_extension, rel_tol=0.005
+        )
+        print(
+            f"Elmer spring {stiffness:.0e} N/m³: {min(support):.8f} mm support travel vs. {spring_travel:.8f} mm."
+        )
+    assert client.call("discard_document", **doc)["state"] == "closed"

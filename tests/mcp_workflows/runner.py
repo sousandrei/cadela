@@ -20,7 +20,7 @@ from .documents import document_workflow
 from .drawings import spreadsheet_workflow
 from .feature_options import compound_body_workflow, native_feature_options_workflow
 from .fem import fem_workflow, multipart_fem_workflow
-from .fem_elmer import fem_elmer_workflow
+from .fem_elmer import fem_elmer_workflow, fem_spring_workflow
 from .fem_layer_and_hex import (
     fem_boundary_layer_workflow,
     fem_hexahedral_solver_workflow,
@@ -121,6 +121,7 @@ def freecad_workflow(client: Client, directory: Path) -> None:
                 fem_thermal_workflow(client, directory)
                 fem_nonlinear_workflow(client, directory)
                 fem_elmer_workflow(client, directory)
+                fem_spring_workflow(client, directory)
         clamp_jaw_workflow(
             client,
             directory,

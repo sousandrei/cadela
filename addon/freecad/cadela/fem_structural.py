@@ -145,6 +145,13 @@ def configure_condition(setup: Setup, condition: requests.MechanicalCondition) -
         member = ObjectsFem.makeConstraintSelfWeight(document)
         member.GravityAcceleration = f"{condition.acceleration_m_per_s2} m/s^2"
         member.GravityDirection = _unit_vector(condition.direction)
+    elif isinstance(condition, requests.Spring):
+        require_subelement(setup.source, condition.face)
+        member = ObjectsFem.makeConstraintSpring(document)
+        member.ElmerStiffness = "Normal Stiffness"
+        # FreeCAD passes the number through as Elmer StressSolver's signed traction coefficient.
+        member.NormalStiffness = f"{-condition.normal_stiffness_n_m3} N/m"
+        member.References = [(setup.source, [condition.face])]
     elif isinstance(condition, requests.Centrifugal):
         axis = require_object(document, condition.axis_object_id)
         edge = require_subelement(axis, condition.axis_edge)

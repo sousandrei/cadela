@@ -398,7 +398,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 ensure!(
                     args.geometry.is_none()
                         && args.study.is_none()
-                        && args.mechanical_conditions.is_empty(),
+                        && args.mechanical_conditions.iter().all(|condition| matches!(
+                            condition,
+                            MechanicalCondition::Spring { .. }
+                        )),
                     "use a single solid and supported face conditions for Elmer elasticity"
                 );
                 ensure!(
@@ -425,6 +428,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             let has_load = validate_mechanical_conditions(
                 &args.mechanical_conditions,
                 args.geometry.as_ref(),
+                matches!(args.solver, Backend::Elmer),
             )?;
             if let Some(study) = &args.study {
                 study.validate()?;

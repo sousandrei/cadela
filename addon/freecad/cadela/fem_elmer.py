@@ -60,6 +60,16 @@ def convert_mesh(job: Job, setup: Setup) -> None:
         raise RuntimeError("The Elmer run has no ElmerGrid executable.")
     native_writer = import_module("femsolver.elmer.writer")
     membertools = import_module("femtools.membertools")
+    for spring in membertools.get_member(setup.analysis, "Fem::ConstraintSpring"):
+        coefficient = spring.NormalStiffness.getValueAs("N/m").Value
+        if (
+            spring.ElmerStiffness != "Normal Stiffness"
+            or not isfinite(coefficient)
+            or coefficient >= 0
+        ):
+            raise RuntimeError(
+                "Use a normal spring with a negative native traction coefficient for a restoring Elmer support."
+            )
     work = Path(job.directory.name)
     writer = native_writer.Writer(setup.solver, str(work))
     writer.write_solver_input()
