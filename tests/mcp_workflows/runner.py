@@ -14,6 +14,7 @@ from .client import LEGACY, MODERN, Client
 from .components import components_workflow
 from .documents import document_workflow
 from .drawings import spreadsheet_workflow
+from .feature_options import compound_body_workflow, native_feature_options_workflow
 from .fem import fem_workflow, multipart_fem_workflow
 from .interchange import interchange_workflow
 from .mechanisms import assembly_mechanism_workflow
@@ -63,6 +64,8 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         body_revision_workflow(client, directory)
         if tuple(map(int, session["version"].split(".")[:2])) >= (26, 3):
             part_design_26_3_workflow(client)
+            compound_body_workflow(client, directory)
+            native_feature_options_workflow(client, directory)
         projection_and_deletion_workflow(client, directory)
         components_workflow(client, directory)
         rotational_workflow(client, directory)

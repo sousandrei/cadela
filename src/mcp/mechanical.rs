@@ -64,7 +64,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Edit a Pad or Pocket extent in one Undo step. Supports fixed, symmetric and two-sided lengths, face or datum limits, and native first, last or through-all limits where applicable.",
+        description = "Edit a Pad or Pocket extent in one Undo step. Use length, symmetric length, independent two-sided limits, a face or shape, or the native first, last, and through-all limits.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn set_profile_extent(

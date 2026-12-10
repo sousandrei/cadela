@@ -76,24 +76,44 @@ enum Recess {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(untagged)]
 enum Extent {
+    Limit(ProfileLimit),
+    Special(SpecialExtent),
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ProfileLimit {
     Length {
-        #[serde(deserialize_with = "validation::positive")]
-        #[schemars(transform = positive_dimension)]
-        length_mm: f64,
-    },
-    Symmetric {
         #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         length_mm: f64,
     },
     UpToFace {
         support: Support,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        offset_mm: Option<f64>,
+    },
+    UpToShape {
+        #[schemars(length(min = 1, max = 16))]
+        supports: Vec<Support>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        offset_mm: Option<f64>,
     },
     UpToFirst,
     UpToLast,
     ThroughAll,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum SpecialExtent {
+    Symmetric {
+        #[serde(deserialize_with = "validation::positive")]
+        #[schemars(transform = positive_dimension)]
+        length_mm: f64,
+    },
     TwoSided {
         #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
@@ -101,6 +121,10 @@ enum Extent {
         #[serde(deserialize_with = "validation::positive")]
         #[schemars(transform = positive_dimension)]
         reverse_length_mm: f64,
+    },
+    TwoLimits {
+        forward: ProfileLimit,
+        reverse: ProfileLimit,
     },
 }
 
@@ -211,8 +235,43 @@ impl SetProfileExtent {
     pub(crate) fn requires_part_design_revision(&self) -> bool {
         matches!(
             self.extent,
-            Extent::UpToFirst | Extent::UpToLast | Extent::ThroughAll | Extent::TwoSided { .. }
+            Extent::Limit(
+                ProfileLimit::UpToFirst | ProfileLimit::UpToLast | ProfileLimit::ThroughAll
+            ) | Extent::Special(SpecialExtent::TwoSided { .. })
         )
+    }
+
+    pub(crate) fn requires_feature_options(&self) -> bool {
+        matches!(
+            self.extent,
+            Extent::Limit(
+                ProfileLimit::UpToShape { .. }
+                    | ProfileLimit::UpToFace {
+                        offset_mm: Some(_),
+                        ..
+                    }
+            ) | Extent::Special(SpecialExtent::TwoLimits { .. })
+        )
+    }
+
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        let validate_limit = |limit: &ProfileLimit| {
+            if let ProfileLimit::UpToShape { supports, .. } = limit {
+                anyhow::ensure!(
+                    (1..=16).contains(&supports.len()),
+                    "choose 1 to 16 limiting shapes"
+                );
+            }
+            Ok(())
+        };
+        match &self.extent {
+            Extent::Limit(limit) => validate_limit(limit),
+            Extent::Special(SpecialExtent::TwoLimits { forward, reverse }) => {
+                validate_limit(forward)?;
+                validate_limit(reverse)
+            }
+            _ => Ok(()),
+        }
     }
 }
 

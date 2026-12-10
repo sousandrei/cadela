@@ -319,6 +319,15 @@ def part_design_26_3_workflow(client: Client) -> None:
         )
         assert pattern["type_id"] == f"PartDesign::{type_name}"
         assert math.isclose(volume(pattern["object_id"]), 9000 - holes * 40 * math.pi)
+        if type_name == "PathPattern":
+            client.call(
+                "set_body_feature_option",
+                **target,
+                feature_id=pattern["object_id"],
+                option={"kind": "path_spacing", "spacing_mm": 8, "count": 2},
+            )
+            assert math.isclose(volume(pattern["object_id"]), 9000 - 80 * math.pi)
+            client.call("undo_document", **doc)
         client.call("undo_document", **doc)
     circular = client.call(
         "create_body_pattern",

@@ -10,7 +10,6 @@ from .native import (
     object_identity,
     require_document,
     require_object,
-    require_shape,
     require_subelement,
     transaction,
     undoable_transaction,
@@ -19,9 +18,18 @@ from .protocol import CommandError
 from .protocol import part_design as requests
 
 
-def create_body(document: App.Document, label: str | None) -> App.DocumentObject:
+def create_body(
+    document: App.Document, label: str | None, *, allow_compound: bool = False
+) -> App.DocumentObject:
     import_module("PartDesign")
     body = document.addObject("PartDesign::Body", "Body")
+    if "AllowCompound" in body.PropertiesList:
+        body.AllowCompound = allow_compound
+    elif allow_compound:
+        raise CommandError(
+            "unsupported_feature",
+            "This FreeCAD build does not support compound Bodies.",
+        )
     if label is not None:
         body.Label = label
     document.recompute()
@@ -39,10 +47,10 @@ def create_pad(
     pad.Profile = sketch
     pad.Length = thickness
     document.recompute()
-    if not pad.isValid() or pad.Shape.isNull() or len(pad.Shape.Solids) != 1:
+    if not has_body_solid(body, pad):
         raise CommandError(
             "pad_failed",
-            f"FreeCAD could not create one solid from the sketch: {pad.getStatusString()}",
+            f"FreeCAD could not create a solid from the sketch: {pad.getStatusString()}",
         )
     sketch.ViewObject.Visibility = False
     return pad
@@ -80,10 +88,10 @@ def _create_pocket(
         pocket.Length = depth_mm
     pocket.Reversed = reversed_direction
     document.recompute()
-    if not pocket.isValid() or pocket.Shape.isNull() or len(pocket.Shape.Solids) != 1:
+    if not has_body_solid(body, pocket):
         raise CommandError(
             "pocket_failed",
-            f"FreeCAD could not cut one solid from the sketch: {pocket.getStatusString()}",
+            f"FreeCAD could not cut the sketch: {pocket.getStatusString()}",
         )
     if not pocket.Shape.Volume < original_volume:
         raise CommandError(
@@ -155,7 +163,10 @@ def require_body(document: App.Document, body_id: str) -> App.DocumentObject:
 def new_body(request: requests.CreateBody) -> ObjectIdentity:
     document = require_document(request.document_id)
     with transaction(document, "Cadela: Create body"):
-        return object_identity(document, create_body(document, request.label))
+        return object_identity(
+            document,
+            create_body(document, request.label, allow_compound=request.allow_compound),
+        )
 
 
 def pad_sketch(request: requests.CreatePad) -> Pad:
@@ -191,6 +202,7 @@ class BodyState(ObjectIdentity):
     feature_count: int
     features: list[ObjectIdentity]
     next_offset: int | None
+    allow_compound: bool
 
 
 class DepthPocket(Pocket):
@@ -240,6 +252,7 @@ def body_state(
             object_identity(document, member) for member in members[offset:end]
         ],
         "next_offset": end if end < len(members) else None,
+        "allow_compound": getattr(body, "AllowCompound", False) is True,
     }
 
 
@@ -260,6 +273,13 @@ def pocket_sketch(request: requests.PocketSketch) -> DepthPocket:
         }
 
 
+def has_body_solid(body: App.DocumentObject, feature: App.DocumentObject) -> bool:
+    if not feature.isValid() or feature.Shape.isNull():
+        return False
+    solids = len(feature.Shape.Solids)
+    return solids == 1 or (solids > 1 and getattr(body, "AllowCompound", False) is True)
+
+
 def _solid_tip(body: App.DocumentObject, feature_id: str) -> App.DocumentObject:
     feature = body.Tip
     if (
@@ -271,8 +291,10 @@ def _solid_tip(body: App.DocumentObject, feature_id: str) -> App.DocumentObject:
             "invalid_tip",
             "Use the solid feature at the Body tip. Call inspect_body for its ID.",
         )
-    if not feature.isValid() or len(require_shape(feature).Solids) != 1:
-        raise CommandError("invalid_tip", "The Body tip must contain one valid solid.")
+    if not has_body_solid(body, feature):
+        raise CommandError(
+            "invalid_tip", "The Body tip must contain a valid solid result."
+        )
     return feature
 
 
@@ -283,14 +305,10 @@ def _finish_feature(
     feature: App.DocumentObject,
 ) -> None:
     document.recompute()
-    if (
-        not feature.isValid()
-        or feature.Shape.isNull()
-        or len(feature.Shape.Solids) != 1
-    ):
+    if not has_body_solid(body, feature):
         raise CommandError(
             "feature_failed",
-            f"FreeCAD could not create one solid: {feature.getStatusString()}",
+            f"FreeCAD could not create a valid solid result: {feature.getStatusString()}",
         )
     if body.Tip != feature:
         body.Tip = feature

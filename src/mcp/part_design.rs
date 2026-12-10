@@ -66,6 +66,8 @@ struct BodyState {
     feature_count: u32,
     features: Vec<output::ObjectIdentity>,
     next_offset: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allow_compound: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -227,7 +229,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Set a native feature's start plane or offset, switch a subtractive feature to Common, or toggle cosmetic threads on a threaded Hole.",
+        description = "Edit native Part Design feature options, including hole threads and drill points, chamfer variants, pattern spacing and suppression, datum attachment, and profile start offsets.",
         annotations(
             destructive_hint = true,
             idempotent_hint = true,

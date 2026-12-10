@@ -216,6 +216,7 @@ class Bridge:
             "sketch_refinement": True,
             "advanced_part_design": True,
             "part_design_revision": True,
+            "part_design_feature_options": True,
             "model_refinement": True,
             "linked_components": True,
             "view_orientation": True,

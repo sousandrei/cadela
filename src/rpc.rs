@@ -433,6 +433,9 @@ pub(crate) struct CreateBody {
         length(min = 1, max = 128)
     )]
     label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Allow the Body to contain disconnected solids. Defaults to false.")]
+    allow_compound: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -729,6 +732,8 @@ pub(crate) struct Session {
     #[serde(default)]
     part_design_revision: bool,
     #[serde(default)]
+    part_design_feature_options: bool,
+    #[serde(default)]
     model_refinement: bool,
     #[serde(default)]
     linked_components: bool,
@@ -802,6 +807,8 @@ impl Connection {
             Command::DefeatureBody(args) => args.validate()?,
             Command::CreateBodyPattern(args) => args.validate()?,
             Command::ReorderBodyFeature(args) => args.validate()?,
+            Command::SetBodyFeatureOption(args) => args.validate()?,
+            Command::SetProfileExtent(args) => args.validate()?,
             _ => {}
         }
         ensure!(
@@ -1011,6 +1018,15 @@ impl Connection {
             ensure!(
                 self.session.sketch_refinement,
                 "The running Cadela add-on does not support face discovery and sketch refinement. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(&command, Command::CreateBody(args) if args.allow_compound.is_some())
+            || matches!(&command, Command::SetBodyFeatureOption(args) if args.requires_feature_options())
+            || matches!(&command, Command::SetProfileExtent(args) if args.requires_feature_options())
+        {
+            ensure!(
+                self.session.part_design_feature_options,
+                "Install the current Cadela add-on and restart FreeCAD to use these Part Design options."
             );
         }
         if matches!(&command, Command::SetProfileExtent(args) if args.requires_part_design_revision())

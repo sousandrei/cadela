@@ -53,7 +53,7 @@ class ModelingTests(BridgeTestCase):
             patch.object(
                 self.bridge_module.App, "listDocuments", return_value={"Doc": document}
             ),
-            self.assertRaisesRegex(CommandError, "could not create one solid"),
+            self.assertRaisesRegex(CommandError, "could not create a solid"),
         ):
             self.bridge_module.model.execute(CreatePad("Doc", "Body", "Sketch", 5))
         document.abortTransaction.assert_called_once()

@@ -4,6 +4,7 @@ from typing import Literal
 
 from .advanced_design import _faces, _references
 from .arguments import (
+    CommandError,
     element_name,
     index,
     label,
@@ -118,8 +119,83 @@ class FeatureToggle:
     enabled: bool
 
 
+@dataclass(frozen=True)
+class HoleThread:
+    kind: Literal["hole_thread"]
+    standard: str
+    size: str
+    representation: Literal["cosmetic", "modeled", "drill_only"]
+    depth_mm: float | None = None
+    thread_class: str | None = None
+    fit: Literal["fine", "medium", "coarse"] | None = None
+    tapped: bool = False
+    left_handed: bool = False
+
+
+@dataclass(frozen=True)
+class HoleDrill:
+    kind: Literal["hole_drill"]
+    point_angle_deg: float | None = None
+    include_tip_in_depth: bool = False
+    taper_angle_deg: float | None = None
+
+
+@dataclass(frozen=True)
+class Chamfer:
+    kind: Literal["chamfer"]
+    size_mm: float
+    second_size_mm: float | None = None
+    angle_deg: float | None = None
+    reversed: bool = False
+
+
+@dataclass(frozen=True)
+class PatternSuppression:
+    kind: Literal["pattern_suppression"]
+    indices: tuple[int, ...] = ()
+    grid_positions: tuple[tuple[int, int], ...] = ()
+
+
+@dataclass(frozen=True)
+class PatternSpacing:
+    kind: Literal["pattern_spacing"]
+    gaps: tuple[float, ...]
+    second_direction: bool = False
+    axis: Literal["x", "y", "z"] | None = None
+
+
+@dataclass(frozen=True)
+class PathSpacing:
+    kind: Literal["path_spacing"]
+    spacing_mm: float
+    count: int | None = None
+    start_offset_mm: float = 0
+    end_offset_mm: float = 0
+
+
+@dataclass(frozen=True)
+class DatumAttachment:
+    kind: Literal["datum_attachment"]
+    mode: str
+    supports: tuple[Support, ...]
+    position_mm: tuple[float, float, float] | None = None
+    rotation_deg: tuple[float, float, float] | None = None
+    reversed: bool = False
+
+
 FeatureOption = (
-    ProfilePlane | StartOffsetMm | StartOffsetDeg | StartReference | FeatureToggle
+    ProfilePlane
+    | StartOffsetMm
+    | StartOffsetDeg
+    | StartReference
+    | FeatureToggle
+    | HoleThread
+    | HoleDrill
+    | Chamfer
+    | PatternSuppression
+    | PatternSpacing
+    | PathSpacing
+    | DatumAttachment
 )
 
 
@@ -127,16 +203,6 @@ FeatureOption = (
 class SetBodyFeatureOption(BodyTarget):
     feature_id: str
     option: FeatureOption
-
-
-_OPTION_PARSERS: dict[str, Callable[[object], FeatureOption]] = {
-    "profile_plane": request_parser(ProfilePlane),
-    "start_offset_mm": request_parser(StartOffsetMm),
-    "start_offset_deg": request_parser(StartOffsetDeg),
-    "start_reference": request_parser(StartReference, support=_support),
-    "common": request_parser(FeatureToggle),
-    "cosmetic_thread": request_parser(FeatureToggle),
-}
 
 
 def feature_option(value: object) -> FeatureOption:
@@ -239,6 +305,58 @@ def rotation(value: object) -> tuple[float, float, float]:
         number(args["pitch"], "pitch"),
         number(args["roll"], "roll"),
     )
+
+
+def option_list(value: object, maximum: int) -> list[object]:
+    if not isinstance(value, list) or len(value) > maximum:
+        raise CommandError(
+            "invalid_arguments", f"Use an array of at most {maximum} entries."
+        )
+    return value
+
+
+def _grid_positions(value: object) -> tuple[tuple[int, int], ...]:
+    def pair(item: object) -> tuple[int, int]:
+        if not isinstance(item, list) or len(item) != 2:
+            raise CommandError(
+                "invalid_arguments", "Each grid position needs two indices."
+            )
+        return index(item[0], "row"), index(item[1], "column")
+
+    return tuple(pair(item) for item in option_list(value, 100))
+
+
+_OPTION_PARSERS: dict[str, Callable[[object], FeatureOption]] = {
+    "profile_plane": request_parser(ProfilePlane),
+    "start_offset_mm": request_parser(StartOffsetMm),
+    "start_offset_deg": request_parser(StartOffsetDeg),
+    "start_reference": request_parser(StartReference, support=_support),
+    "common": request_parser(FeatureToggle),
+    "cosmetic_thread": request_parser(FeatureToggle),
+    "hole_thread": request_parser(HoleThread),
+    "hole_drill": request_parser(HoleDrill),
+    "chamfer": request_parser(Chamfer),
+    "pattern_suppression": request_parser(
+        PatternSuppression,
+        indices=lambda value: tuple(
+            index(item, "index") for item in option_list(value, 100)
+        ),
+        grid_positions=_grid_positions,
+    ),
+    "pattern_spacing": request_parser(
+        PatternSpacing,
+        gaps=lambda value: tuple(
+            number(item, "gap") for item in option_list(value, 100)
+        ),
+    ),
+    "path_spacing": request_parser(PathSpacing),
+    "datum_attachment": request_parser(
+        DatumAttachment,
+        supports=lambda value: tuple(_support(item) for item in option_list(value, 6)),
+        position_mm=vector,
+        rotation_deg=rotation,
+    ),
+}
 
 
 Request = (

@@ -229,53 +229,86 @@ def create_hole(
     return feature
 
 
-def set_profile_extent(
-    document: App.Document, request: requests.SetProfileExtent
-) -> App.DocumentObject:
-    feature = require_object(document, request.object_id)
-    if feature.TypeId not in ("PartDesign::Pad", "PartDesign::Pocket"):
-        raise CommandError("invalid_feature", "Select an existing Pad or Pocket.")
-    extent = request.extent
-    if extent.kind == "two_sided":
-        if "SideType" not in feature.PropertiesList:
-            raise CommandError(
-                "unsupported_extent",
-                "This FreeCAD build does not expose two-sided extents.",
-            )
-        feature.SideType = "Two sides"
-        feature.Type2 = "Length"
-        feature.Length2 = extent.reverse_length_mm
-    elif "SideType" in feature.PropertiesList:
-        feature.SideType = "Symmetric" if extent.kind == "symmetric" else "One side"
-    else:
-        feature.Midplane = extent.kind == "symmetric"
+def _set_profile_limit(
+    body: App.DocumentObject,
+    feature: App.DocumentObject,
+    extent: requests.Extent,
+    suffix: str = "",
+) -> None:
+    type_name = "Type" + suffix
+    up_to_face = "UpToFace" + suffix
+    up_to_shape = "UpToShape" + suffix
     if extent.support is not None:
-        body = _body_for(feature)
-        source, name = _plane_support(document, body, extent.support)
+        source, name = _plane_support(body.Document, body, extent.support)
         _earlier(body, feature, source)
-        feature.Type = "UpToFace"
-        feature.UpToFace = (source, [name])
+        native_extent = "UpToFace"
+        setattr(feature, up_to_face, (source, [name]))
+    elif extent.supports:
+        native_extent = "UpToShape"
+        sources = []
+        for reference in extent.supports:
+            source, name = _support(body.Document, reference)
+            _earlier(body, feature, source)
+            sources.append((source, [name]))
+        if up_to_shape in feature.PropertiesList:
+            setattr(feature, up_to_shape, sources)
     elif extent.length_mm is not None:
-        feature.Type = "Length"
-        feature.UpToFace = None
-        feature.Length = extent.length_mm
+        native_extent = "Length"
+        setattr(feature, "Length" + suffix, extent.length_mm)
     else:
         native_extent = {
             "up_to_first": "UpToFirst",
             "up_to_last": "UpToLast",
             "through_all": "ThroughAll",
         }[extent.kind]
-        if native_extent not in feature.getEnumerationsOfProperty("Type"):
+    if native_extent not in feature.getEnumerationsOfProperty(type_name):
+        raise CommandError(
+            "unsupported_extent", f"{feature.TypeId} does not support {extent.kind}."
+        )
+    setattr(feature, type_name, native_extent)
+    if native_extent != "UpToFace":
+        setattr(feature, up_to_face, None)
+    if native_extent != "UpToShape" and up_to_shape in feature.PropertiesList:
+        setattr(feature, up_to_shape, [])
+    if native_extent in ("UpToFace", "UpToShape"):
+        setattr(feature, "Offset" + suffix, extent.offset_mm)
+
+
+def set_profile_extent(
+    document: App.Document, request: requests.SetProfileExtent
+) -> App.DocumentObject:
+    feature = require_object(document, request.object_id)
+    if feature.TypeId not in ("PartDesign::Pad", "PartDesign::Pocket"):
+        raise CommandError("invalid_feature", "Select an existing Pad or Pocket.")
+    body = _body_for(feature)
+    extent = request.extent
+    if extent.kind in ("two_sided", "two_limits"):
+        if "SideType" not in feature.PropertiesList:
             raise CommandError(
                 "unsupported_extent",
-                f"{feature.TypeId} does not support {extent.kind}.",
+                "This FreeCAD build does not expose two-sided extents.",
             )
-        feature.Type = native_extent
-        feature.UpToFace = None
+        feature.SideType = "Two sides"
+        if extent.limits is not None:
+            forward, reverse = extent.limits
+        else:
+            forward, reverse = (
+                extent,
+                requests.Extent("length", extent.reverse_length_mm),
+            )
+        _set_profile_limit(body, feature, forward)
+        _set_profile_limit(body, feature, reverse, "2")
+    elif "SideType" in feature.PropertiesList:
+        feature.SideType = "Symmetric" if extent.kind == "symmetric" else "One side"
+        _set_profile_limit(body, feature, extent)
+    else:
+        feature.Midplane = extent.kind == "symmetric"
+        _set_profile_limit(body, feature, extent)
     _update(document, feature)
-    if feature.Shape.isNull() or len(feature.Shape.Solids) != 1:
+    if not part_design.has_body_solid(body, feature):
         raise CommandError(
-            "feature_failed", "The selected extent did not produce one solid."
+            "feature_failed",
+            "The selected extent did not produce a valid solid result.",
         )
     return feature
 

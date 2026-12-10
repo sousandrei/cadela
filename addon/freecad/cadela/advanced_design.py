@@ -17,6 +17,7 @@ from .part_design import (
     _origin_axis,
     _profile_base,
     _solid_tip,
+    has_body_solid,
     require_body,
 )
 from .protocol import CommandError
@@ -55,17 +56,15 @@ def _feature_state(
     }
 
 
-def _check_shape(feature: App.DocumentObject) -> None:
+def _check_shape(body: App.DocumentObject, feature: App.DocumentObject) -> None:
     if (
-        not feature.isValid()
-        or feature.Shape.isNull()
-        or len(feature.Shape.Solids) != 1
+        not has_body_solid(body, feature)
         or not feature.Shape.isValid()
         or feature.Shape.Volume <= 0
     ):
         raise CommandError(
             "feature_failed",
-            f"{feature.Name} did not recompute to one valid solid: {feature.getStatusString()}",
+            f"{feature.Name} did not recompute to a valid solid result: {feature.getStatusString()}",
         )
 
 
@@ -106,7 +105,7 @@ def _configure(
             document.recompute()
             if body.Tip != tip:
                 raise CommandError("feature_failed", "The edit changed the Body tip.")
-        _check_shape(feature)
+        _check_shape(body, feature)
         if (
             volume_direction
             and (feature.Shape.Volume - base_volume) * volume_direction <= 1e-9
@@ -178,7 +177,7 @@ def _profile_base_for(
 ) -> App.DocumentObject | None:
     base = _profile_base(body, first) if existing is None else existing.BaseFeature
     if base is not None:
-        _check_shape(base)
+        _check_shape(body, base)
     elif subtractive:
         raise CommandError(
             "no_base_solid", "Create a solid in the Body before cutting material."
@@ -263,7 +262,7 @@ def _dressup_base(
             raise CommandError(
                 "invalid_reference", "Choose the feature's original base."
             )
-        _check_shape(base)
+        _check_shape(body, base)
     for face in faces:
         require_subelement(base, face)
     return base
@@ -347,7 +346,7 @@ def multi_transform(request: requests.MultiTransform) -> FeatureState:
         feature.Transformations = transformations
         body.Tip = feature
         _finish_feature(document, body, source, feature)
-        _check_shape(feature)
+        _check_shape(body, feature)
         if abs(feature.Shape.Volume - source.Shape.Volume) < 1e-9:
             raise CommandError(
                 "empty_feature", "The pattern did not change the solid volume."

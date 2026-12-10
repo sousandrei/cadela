@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from .arguments import (
     CommandError,
+    boolean,
     dimension,
     element_name,
     label,
@@ -14,6 +15,7 @@ from .arguments import (
 class CreateBody:
     document_id: str
     label: str | None
+    allow_compound: bool = False
 
 
 @dataclass(frozen=True)
@@ -33,11 +35,12 @@ class PocketThroughAll:
 
 
 def parse_create_body(params: object) -> CreateBody:
-    args = parameters(params, "document_id", optional=("label",))
+    args = parameters(params, "document_id", optional=("label", "allow_compound"))
     body_label = args.get("label")
     return CreateBody(
         nonempty_string(args["document_id"], "document_id"),
         label(body_label) if body_label is not None else None,
+        boolean(args.get("allow_compound", False), "allow_compound"),
     )
 
 

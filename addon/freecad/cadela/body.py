@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import FreeCAD as App
 
+from .feature_options import placement, set_feature_option
 from .mechanical import _earlier, _plane_support, _support
 from .native import (
     ObjectIdentity,
@@ -118,15 +119,6 @@ def _set_tip(body: App.DocumentObject, feature: App.DocumentObject) -> None:
         feature.Visibility = True
 
 
-def _placement(
-    position: tuple[float, float, float] | None,
-    rotation: tuple[float, float, float] | None,
-) -> App.Placement:
-    return App.Placement(
-        App.Vector(*(position or (0, 0, 0))), App.Rotation(*(rotation or (0, 0, 0)))
-    )
-
-
 def _clone(document: App.Document, request: requests.CloneBody) -> BodyState:
     source = require_object(document, request.source_id)
     if not source.isDerivedFrom("Part::Feature") or not require_shape(source).Solids:
@@ -134,7 +126,11 @@ def _clone(document: App.Document, request: requests.CloneBody) -> BodyState:
             "invalid_source", "Choose a Part solid or a Body containing a solid."
         )
     with undoable_transaction(document, "Cadela: Clone Body"):
-        body = create_body(document, request.label)
+        body = create_body(
+            document,
+            request.label,
+            allow_compound=len(require_shape(source).Solids) > 1,
+        )
         clone = body.newObject("PartDesign::FeatureBase", "Clone")
         clone.BaseFeature = source
         clone.Placement = source.getGlobalPlacement()
@@ -180,54 +176,6 @@ def _move(
         old_tip.Visibility = False
     if body.Tip is not None and (target.Tip == feature or base is not None):
         body.Tip.Visibility = True
-
-
-def _set_feature_option(
-    body: App.DocumentObject,
-    feature: App.DocumentObject,
-    option: requests.FeatureOption,
-) -> None:
-    properties = feature.PropertiesList
-    if isinstance(option, requests.FeatureToggle):
-        if option.kind == "cosmetic_thread":
-            if "CosmeticThread" in properties and feature.Threaded:
-                feature.CosmeticThread = option.enabled
-                return
-        elif (
-            "Operation" in properties
-            and "Common" in feature.getEnumerationsOfProperty("Operation")
-        ):
-            feature.Operation = "Common" if option.enabled else "Subtraction"
-            return
-    elif "StartType" in properties:
-        if isinstance(option, requests.StartReference):
-            source, name = _plane_support(body.Document, body, option.support)
-            _earlier(body, feature, source)
-            feature.StartReference = (source, [name])
-            feature.StartType = "Reference"
-            return
-        if isinstance(option, requests.ProfilePlane):
-            feature.StartType = "Profile plane"
-            feature.StartReference = None
-            return
-        property_type = feature.getTypeIdOfProperty("StartOffset")
-        if (
-            isinstance(option, requests.StartOffsetMm)
-            and property_type == "App::PropertyLength"
-        ):
-            feature.StartType = "Offset"
-            feature.StartOffset = option.offset_mm
-            return
-        if (
-            isinstance(option, requests.StartOffsetDeg)
-            and property_type == "App::PropertyAngle"
-        ):
-            feature.StartType = "Offset"
-            feature.StartOffset = option.offset_deg
-            return
-    raise CommandError(
-        "unsupported_feature_option", f"{feature.Name} does not support {option.kind}."
-    )
 
 
 def _pattern(
@@ -325,7 +273,7 @@ def execute(request: requests.Request) -> BodyState | ObjectIdentity:
             feature = body.newObject(f"PartDesign::{name}", name)
             for property_name, value in request.primitive.properties.items():
                 setattr(feature, property_name, value)
-            feature.Placement = _placement(request.position_mm, request.rotation_deg)
+            feature.Placement = placement(request.position_mm, request.rotation_deg)
             if request.mode == "common":
                 feature.Operation = "Common"
             if request.label is not None:
@@ -367,9 +315,9 @@ def execute(request: requests.Request) -> BodyState | ObjectIdentity:
                 else "PartDesign::Point",
                 "DatumCoordinateSystem" if coordinate_system else "DatumPoint",
             )
-            placement = _placement(request.position_mm, request.rotation_deg)
+            datum_placement = placement(request.position_mm, request.rotation_deg)
             if request.support is None:
-                datum.Placement = placement
+                datum.Placement = datum_placement
             else:
                 if coordinate_system and request.support.subelement is not None:
                     source, name = _plane_support(document, body, request.support)
@@ -388,7 +336,7 @@ def execute(request: requests.Request) -> BodyState | ObjectIdentity:
                 _earlier(body, datum, source)
                 datum.AttachmentSupport = (source, [name])
                 datum.MapMode = mode
-                datum.AttachmentOffset = placement
+                datum.AttachmentOffset = datum_placement
             if request.label is not None:
                 datum.Label = request.label
             _check_features(document, [datum])
@@ -419,9 +367,12 @@ def execute(request: requests.Request) -> BodyState | ObjectIdentity:
             _check_features(document, dependents)
             return object_identity(document, feature)
         elif isinstance(request, requests.SetBodyFeatureOption):
-            _set_feature_option(body, feature, request.option)
+            set_feature_option(body, feature, request.option)
             _check_features(document, dependents)
-            if not require_shape(feature).Solids:
+            if (
+                not isinstance(request.option, requests.DatumAttachment)
+                and not require_shape(feature).Solids
+            ):
                 raise CommandError(
                     "feature_failed", f"{feature.Name} has no solid result."
                 )

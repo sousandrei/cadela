@@ -12,6 +12,7 @@ from .arguments import (
     index,
     label,
     nonempty_string,
+    number,
     parameters,
     request_parser,
     tagged_kind,
@@ -40,6 +41,9 @@ class Extent:
     length_mm: float | None = None
     support: Support | None = None
     reverse_length_mm: float | None = None
+    supports: tuple[Support, ...] = ()
+    offset_mm: float = 0
+    limits: tuple["Extent", "Extent"] | None = None
 
 
 @dataclass(frozen=True)
@@ -90,22 +94,36 @@ def _recess(value: object) -> Recess:
     return Recess(kind, dimension(args["diameter_mm"], "diameter_mm"), depth_or_angle)
 
 
-def _extent(value: object) -> Extent:
+def _extent(value: object, *, limit_only: bool = False) -> Extent:
+    limits = (
+        "length",
+        "up_to_face",
+        "up_to_shape",
+        "up_to_first",
+        "up_to_last",
+        "through_all",
+    )
     kind = tagged_kind(
         value,
-        (
-            "length",
-            "symmetric",
-            "up_to_face",
-            "up_to_first",
-            "up_to_last",
-            "through_all",
-            "two_sided",
-        ),
+        limits if limit_only else (*limits, "symmetric", "two_sided", "two_limits"),
     )
     if kind == "up_to_face":
-        args = parameters(value, "kind", "support")
-        return Extent(kind, support=_support(args["support"]))
+        args = parameters(value, "kind", "support", optional=("offset_mm",))
+        return Extent(
+            kind,
+            support=_support(args["support"]),
+            offset_mm=number(args.get("offset_mm", 0), "offset_mm"),
+        )
+    if kind == "up_to_shape":
+        args = parameters(value, "kind", "supports", optional=("offset_mm",))
+        supports = args["supports"]
+        if not isinstance(supports, list) or not 1 <= len(supports) <= 16:
+            raise CommandError("invalid_arguments", "Choose 1 to 16 limiting shapes.")
+        return Extent(
+            kind,
+            supports=tuple(_support(support) for support in supports),
+            offset_mm=number(args.get("offset_mm", 0), "offset_mm"),
+        )
     if kind in ("up_to_first", "up_to_last", "through_all"):
         parameters(value, "kind")
         return Extent(kind)
@@ -115,6 +133,15 @@ def _extent(value: object) -> Extent:
             kind,
             length_mm=dimension(args["length_mm"], "length_mm"),
             reverse_length_mm=dimension(args["reverse_length_mm"], "reverse_length_mm"),
+        )
+    if kind == "two_limits":
+        args = parameters(value, "kind", "forward", "reverse")
+        return Extent(
+            kind,
+            limits=(
+                _extent(args["forward"], limit_only=True),
+                _extent(args["reverse"], limit_only=True),
+            ),
         )
     args = parameters(value, "kind", "length_mm")
     return Extent(kind, length_mm=dimension(args["length_mm"], "length_mm"))
