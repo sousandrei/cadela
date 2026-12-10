@@ -10,9 +10,12 @@ from . import (
     assembly,
     assembly_workflows,
     cam,
+    cam_library,
+    cam_stock,
     components,
     document_files,
     fem,
+    fem_assembly,
     interchange,
     material,
     measurement,
@@ -51,6 +54,8 @@ class Capabilities(TypedDict):
     dependency_executables: dict[str, str | None]
     static_fem: bool
     cam_milling: bool
+    cam_setups: bool
+    fem_interfaces: bool
 
 
 def _capabilities() -> Capabilities:
@@ -78,6 +83,8 @@ def _capabilities() -> Capabilities:
         },
         "static_fem": fem.available(),
         "cam_milling": cam.available(),
+        "cam_setups": cam.available(),
+        "fem_interfaces": fem.available(),
     }
 
 
@@ -153,6 +160,9 @@ Result = (
     | cam.Operation
     | cam.PathPage
     | cam.Program
+    | cam_stock.StockResult
+    | cam_library.AssetPage
+    | cam_library.ToolFile
     | techdraw.DrawingPage
     | techdraw.DrawingView
     | techdraw.DrawingEdges
@@ -161,6 +171,16 @@ Result = (
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, cam_requests.ListCamToolAssets):
+        return cam_library.list_assets(request)
+    if isinstance(request, cam_requests.ExportCamToolBit):
+        return cam_library.export_tool(request)
+    if isinstance(request, cam_requests.ConfigureCamSetup):
+        return cam.configure_setup(request)
+    if isinstance(request, cam_requests.SimulateCamStock):
+        return cam_stock.simulate(request)
+    if isinstance(request, fem_requests.CreateMultipartFemAnalysis):
+        return fem_assembly.create_analysis(request)
     if isinstance(request, cam_requests.CreateCamJob):
         return cam.create_job(request)
     if isinstance(request, cam_requests.InspectCamJob):

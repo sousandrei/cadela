@@ -12,7 +12,7 @@ from typing import Any, TypedDict
 import FreeCAD as App
 
 from . import document_files
-from .interchange import _export_file
+from .interchange import _absolute_path, _export_file
 from .native import (
     require_document,
     require_object,
@@ -64,6 +64,8 @@ class Operation(TypedDict):
     final_z_mm: float
     safe_z_mm: float
     clearance_z_mm: float
+    active: bool
+    object_id: str | None
 
 
 class Job(TypedDict):
@@ -77,6 +79,12 @@ class Job(TypedDict):
     operations: list[Operation]
     tools: list[Tool]
     postprocessors: list[str]
+    object_ids: list[str]
+    work_offset: str
+    flip_z: bool
+    fixture_ids: list[str]
+    stock_object_id: str | None
+    max_spindle_rpm: int | None
 
 
 class Move(TypedDict):
@@ -140,9 +148,9 @@ def _bounds(bb: Any) -> Bounds:
 
 def _job(args: cam.JobTarget) -> App.DocumentObject:
     obj = require_object(require_document(args.document_id), args.job_id)
-    if not getattr(obj, "CadelaMillingJob", False) or len(obj.Model.Group) != 1:
+    if not getattr(obj, "CadelaMillingJob", False) or not obj.Model.Group:
         raise CommandError(
-            "invalid_cam_job", "Choose a Cadela milling job with one source model."
+            "invalid_cam_job", "Choose a Cadela milling job with a source model."
         )
     return obj
 
@@ -157,17 +165,26 @@ def _member(group: Any, object_id: str, label: str) -> App.DocumentObject:
 
 
 def _source_revision(job: App.DocumentObject) -> str:
-    model = shape_in_document(_source(job))
-    return sha256(model.exportBrepToString().encode()).hexdigest()
+    digest = sha256()
+    for model in _sources(job):
+        digest.update(model.Name.encode())
+        digest.update(shape_in_document(model).exportBrepToString().encode())
+    return digest.hexdigest()
 
 
-def _source(job: App.DocumentObject) -> App.DocumentObject:
-    return job.Proxy.baseObject(job, job.Model.Group[0])
+def _sources(job: App.DocumentObject) -> list[App.DocumentObject]:
+    return job.Proxy.baseObjects(job)
+
+
+def _model_bounds(job: App.DocumentObject) -> Any:
+    box = App.BoundBox()
+    for clone in job.Model.Group:
+        box.add(clone.Shape.BoundBox)
+    return box
 
 
 def _stock_target(job: App.DocumentObject) -> tuple[App.Vector, App.Vector]:
-    clone = job.Model.Group[0]
-    bb = clone.Shape.BoundBox
+    bb = _model_bounds(job)
     side = job.CadelaStockSide
     top = job.CadelaStockTop
     origin = App.Vector(bb.XMin - side, bb.YMin - side, bb.ZMin)
@@ -175,50 +192,177 @@ def _stock_target(job: App.DocumentObject) -> tuple[App.Vector, App.Vector]:
     return origin, extent
 
 
+def setup_frame(job: App.DocumentObject) -> App.Placement:
+    rotation = App.Rotation(App.Vector(0, 0, 1), getattr(job, "CadelaRotation", 0))
+    if getattr(job, "CadelaFlipZ", False):
+        rotation = rotation * App.Rotation(App.Vector(1, 0, 0), 180)
+    return App.Placement(getattr(job, "CadelaOrigin", App.Vector()), rotation)
+
+
+def _fixture_ids(job: App.DocumentObject) -> list[str]:
+    return getattr(job, "CadelaFixtureIds", [])
+
+
+def _stock_source(job: App.DocumentObject) -> App.DocumentObject | None:
+    name = getattr(job, "CadelaStockObjectId", "")
+    return require_object(job.Document, name) if name else None
+
+
+def _stock_is_current(
+    job: App.DocumentObject, seen: frozenset[str] = frozenset()
+) -> bool:
+    try:
+        stock = _stock_source(job)
+    except CommandError:
+        return False
+    source_id = getattr(stock, "CadelaSimulationJob", "")
+    if not source_id:
+        return True
+    if source_id == job.Name or source_id in seen:
+        return False
+    source = job.Document.getObject(source_id)
+    return (
+        source is not None
+        and getattr(stock, "CadelaSimulationRevision", None)
+        == source.CadelaGeneratedRevision
+        and not _stale(source, seen | {job.Name}, check_pending=False)
+    )
+
+
+def _local_shape(job: App.DocumentObject, obj: App.DocumentObject):
+    shape = shape_in_document(obj)
+    shape.Placement = setup_frame(job).inverse() * shape.Placement
+    return shape
+
+
+def _stock_checks(job: App.DocumentObject) -> None:
+    stock = job.Stock.Shape
+    if not stock.isValid() or not stock.Solids:
+        raise CommandError("invalid_cam_stock", "Use a valid solid blank.")
+    for model in job.Model.Group:
+        shape = model.Shape
+        if shape.cut(stock).Volume > max(TOLERANCE, shape.Volume * 1e-6):
+            raise CommandError(
+                "invalid_cam_stock", f"The blank does not contain {model.Label}."
+            )
+    for fixture_id in _fixture_ids(job):
+        fixture = _local_shape(job, require_object(job.Document, fixture_id))
+        if fixture.common(stock).Volume > TOLERANCE:
+            raise CommandError(
+                "cam_fixture_interference", f"{fixture_id} interferes with the blank."
+            )
+
+
 def _sync_stock(job: App.DocumentObject) -> None:
-    origin, extent = _stock_target(job)
-    stock = job.Stock
-    stock.Placement = App.Placement(origin, App.Rotation())
-    stock.Length, stock.Width, stock.Height = _xyz(extent)
+    from Path.Main import Stock
+
+    doc = job.Document
+    source = _stock_source(job)
+    existing = job.Stock
+    if source is not None and source == existing:
+        raise CommandError(
+            "invalid_cam_stock",
+            "Use an independent blank or the result of a preceding simulation.",
+        )
+    if source is not None:
+        if not _stock_is_current(job):
+            raise CommandError(
+                "stale_cam_stock",
+                "Regenerate and simulate the preceding setup, then select its current stock.",
+            )
+        if not getattr(existing, "CadelaCarriedStock", False):
+            job.Stock = doc.addObject("Part::FeaturePython", "SetupStock")
+            _property(job.Stock, "Bool", "CadelaCarriedStock", True)
+            Stock.SetupStockObject(job.Stock, Stock.StockType.Unknown)
+        job.Stock.Shape = _local_shape(job, source)
+    else:
+        origin, extent = _stock_target(job)
+        placement = App.Placement(origin, App.Rotation())
+        if (
+            existing is None
+            or existing.TypeId != "Part::FeaturePython"
+            or not hasattr(existing, "Length")
+        ):
+            job.Stock = Stock.CreateBox(job, extent, placement)
+        else:
+            existing.Placement = placement
+            existing.Length, existing.Width, existing.Height = _xyz(extent)
+    if existing is not None and existing != job.Stock:
+        doc.removeObject(existing.Name)
+    doc.recompute()
+    _stock_checks(job)
+
+
+def _configure(
+    job: App.DocumentObject, args: cam.CreateCamJob | cam.ConfigureCamSetup
+) -> None:
+    previous = setup_frame(job)
+    settings = (
+        ("Vector", "CadelaOrigin", App.Vector(*args.origin_mm)),
+        ("Float", "CadelaRotation", args.rotation_deg),
+        ("Bool", "CadelaFlipZ", args.flip_z),
+        ("Float", "CadelaStockSide", args.stock_side_mm),
+        ("Float", "CadelaStockTop", args.stock_top_mm),
+        ("Float", "CadelaSafeOffset", args.safe_above_stock_mm),
+        ("Float", "CadelaClearanceOffset", args.clearance_above_stock_mm),
+        ("StringList", "CadelaFixtureIds", list(args.fixture_ids)),
+        ("String", "CadelaStockObjectId", args.stock_object_id or ""),
+        ("Integer", "CadelaMaxSpindleRpm", args.max_spindle_rpm or 0),
+        ("String", "CadelaGeneratedRevision", ""),
+    )
+    for kind, name, value in settings:
+        if name in job.PropertiesList:
+            setattr(job, name, value)
+        else:
+            _property(job, kind, name, value)
+    job.Fixtures = [args.work_offset]
+    transform = setup_frame(job).inverse() * previous
+    for clone in job.Model.Group:
+        clone.Placement = transform * clone.Placement
     job.Document.recompute()
+    _sync_stock(job)
 
 
 def create_job(args: cam.CreateCamJob) -> Job:
     from Path.Main import Job as NativeJob
-    from Path.Main import Stock
+    from Path.Tool import Controller
 
     document = require_document(args.document_id)
-    source = require_object(document, args.object_id)
-    shape = shape_in_document(source)
-    if len(shape.Solids) != 1 or not shape.isValid():
-        raise CommandError("invalid_cam_geometry", "Choose one valid closed solid.")
+    sources = [
+        require_object(document, name)
+        for name in (args.object_id, *args.additional_model_ids)
+    ]
+    for source in sources:
+        shape = shape_in_document(source)
+        if len(shape.Solids) != 1 or not shape.isValid():
+            raise CommandError(
+                "invalid_cam_geometry",
+                f"{source.Name} must resolve to one valid closed solid.",
+            )
     document_files._ensure_idle(document)
     with _active(document), undoable_transaction(document, "Create milling job"):
-        job = NativeJob.Create("MillingJob", [source])
+        job = NativeJob.Create("MillingJob", sources)
         _property(job, "Bool", "CadelaMillingJob", True)
-        _property(job, "Vector", "CadelaOrigin", App.Vector(*args.origin_mm))
-        _property(job, "Float", "CadelaRotation", args.rotation_deg)
-        _property(job, "Float", "CadelaStockSide", args.stock_side_mm)
-        _property(job, "Float", "CadelaStockTop", args.stock_top_mm)
-        _property(job, "Float", "CadelaSafeOffset", args.safe_above_stock_mm)
-        _property(job, "Float", "CadelaClearanceOffset", args.clearance_above_stock_mm)
-        _property(job, "String", "CadelaGeneratedRevision", "")
-        frame = App.Placement(
-            job.CadelaOrigin, App.Rotation(App.Vector(0, 0, 1), args.rotation_deg)
-        )
-        clone = job.Model.Group[0]
-        clone.Placement = frame.inverse() * clone.Placement
-        document.recompute()
-        origin, extent = _stock_target(job)
-        stock = job.Stock
-        job.Stock = Stock.CreateBox(job, extent, App.Placement(origin, App.Rotation()))
-        document.removeObject(stock.Name)
+        _configure(job, args)
         for controller in list(job.Tools.Group):
             tool = controller.Tool
             document.removeObject(controller.Name)
             if tool is not None and not tool.InList:
                 document.removeObject(tool.Name)
-        job.Fixtures = ["G54"]
+        if args.template_job_id:
+            template = _job(cam.JobTarget(args.document_id, args.template_job_id))
+            defaults = template.SetupSheet.Proxy
+            job.SetupSheet.Proxy.setFromTemplate(
+                defaults.templateAttributes(
+                    includeOps=defaults.operationsWithSettings()
+                )
+            )
+            for original in template.Tools.Group:
+                if hasattr(original, "CadelaToolKind"):
+                    copied = Controller.copyTC(original, job)
+                    _property(
+                        copied, "String", "CadelaToolKind", original.CadelaToolKind
+                    )
         job.OrderOutputBy = "Operation"
         job.SplitOutput = False
         if App.GuiUp and job.ViewObject is not None:
@@ -226,6 +370,17 @@ def create_job(args: cam.CreateCamJob) -> Job:
 
             job.ViewObject.Proxy = ViewProvider(job.ViewObject)
         document.recompute()
+    return _job_info(job)
+
+
+def configure_setup(args: cam.ConfigureCamSetup) -> Job:
+    job = _job(args)
+    document_files._ensure_idle(job.Document)
+    with (
+        _active(job.Document),
+        undoable_transaction(job.Document, "Configure milling setup"),
+    ):
+        _configure(job, args)
     return _job_info(job)
 
 
@@ -251,6 +406,7 @@ def add_tool(args: cam.AddCamTool) -> Tool:
     from Path.Tool.toolbit import ToolBit
 
     job = _job(args)
+    _check_spindle(job, args.spindle_rpm)
     document = job.Document
     document_files._ensure_idle(document)
     if len(job.Tools.Group) >= 32 or any(
@@ -262,7 +418,29 @@ def add_tool(args: cam.AddCamTool) -> Tool:
         )
     with _active(document), undoable_transaction(document, "Add milling tool"):
         name = "drill" if args.kind == "drill" else "endmill"
-        bit = ToolBit.from_shape_id(f"{name}.fcstd").attach_to_doc(doc=document)
+        if args.tool_asset_id is not None:
+            from Path.Tool.assets import AssetUri
+            from Path.Tool.camassets import cam_assets
+
+            asset = cam_assets.get_or_none(
+                AssetUri.build(asset_type="toolbit", asset_id=args.tool_asset_id),
+                depth=1,
+            )
+            if asset is None:
+                raise CommandError(
+                    "cam_tool_asset_not_found",
+                    "Select an installed tool bit from list_cam_tool_assets.",
+                )
+        elif args.tool_bit_path is None:
+            asset = ToolBit.from_shape_id(f"{name}.fcstd")
+        else:
+            asset = ToolBit.from_file(_absolute_path(args.tool_bit_path, (".fctb",)))
+        bit = asset.attach_to_doc(doc=document)
+        if bit.ShapeType.casefold() != name:
+            raise CommandError(
+                "unsupported_cam_tool",
+                "Choose a tool bit with the requested drill or end-mill shape.",
+            )
         bit.Diameter = f"{args.diameter_mm} mm"
         bit.Length = f"{args.length_mm} mm"
         if hasattr(bit, "CuttingEdgeHeight"):
@@ -288,7 +466,26 @@ def add_tool(args: cam.AddCamTool) -> Tool:
     return result
 
 
-def _faces(job: App.DocumentObject, kind: str, names: list[str]) -> None:
+def _check_spindle(job: App.DocumentObject, rpm: float) -> None:
+    limit = getattr(job, "CadelaMaxSpindleRpm", 0)
+    if limit and rpm > limit:
+        raise CommandError(
+            "cam_spindle_limit", f"Tool speed exceeds this setup's {limit} RPM limit."
+        )
+
+
+def _operation_clone(
+    job: App.DocumentObject, object_id: str | None
+) -> App.DocumentObject:
+    for clone in job.Model.Group:
+        if object_id is None or job.Proxy.baseObject(job, clone).Name == object_id:
+            return clone
+    raise CommandError(
+        "cam_member_not_found", f"No source model {object_id!r} belongs to this job."
+    )
+
+
+def _faces(clone: App.DocumentObject, kind: str, names: list[str]) -> None:
     import Part
 
     if kind == "face":
@@ -297,7 +494,6 @@ def _faces(job: App.DocumentObject, kind: str, names: list[str]) -> None:
         return
     if not names or (kind == "profile" and len(names) != 1):
         raise CommandError("invalid_cam_face", "Select the required machining faces.")
-    clone = job.Model.Group[0]
     for name in names:
         face = require_subelement(clone, name)
         surface = face.Surface
@@ -319,18 +515,18 @@ def _faces(job: App.DocumentObject, kind: str, names: list[str]) -> None:
 
 def _depths(
     job: App.DocumentObject,
+    clone: App.DocumentObject,
     kind: str,
     names: list[str],
     start: float,
     final: float,
     tool: App.DocumentObject,
 ) -> None:
-    clone = job.Model.Group[0]
-    bb = clone.Shape.BoundBox
-    stock_top = bb.ZMax + job.CadelaStockTop
+    blank = job.Stock.Shape.BoundBox
+    stock_top = blank.ZMax
     edge = _tool_info(tool)["cut_length_mm"]
     if (
-        not bb.ZMin - TOLERANCE <= final < start <= stock_top + TOLERANCE
+        not blank.ZMin - TOLERANCE <= final < start <= stock_top + TOLERANCE
         or start - final > edge + TOLERANCE
     ):
         raise CommandError(
@@ -339,7 +535,7 @@ def _depths(
         )
     if kind == "face" and (
         not isclose(start, stock_top, abs_tol=TOLERANCE)
-        or not isclose(final, bb.ZMax, abs_tol=TOLERANCE)
+        or not isclose(final, _model_bounds(job).ZMax, abs_tol=TOLERANCE)
     ):
         raise CommandError(
             "invalid_cam_depth",
@@ -387,15 +583,23 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             "cam_operation_limit", "The job supports up to 64 operations."
         )
     with _active(document), undoable_transaction(document, "Set milling operation"):
-        _faces(job, args.kind, args.faces)
-        _depths(job, args.kind, args.faces, args.start_z_mm, args.final_z_mm, tool)
+        clone = _operation_clone(job, args.object_id)
+        _faces(clone, args.kind, args.faces)
+        _depths(
+            job, clone, args.kind, args.faces, args.start_z_mm, args.final_z_mm, tool
+        )
         if op is None:
             op = _create_operation(job, args.kind)
             _property(op, "String", "CadelaOperationKind", args.kind)
             _property(op, "String", "CadelaReviewedGeometry", "")
         op.ToolController = tool
         if args.faces:
-            op.Base = [(job.Model.Group[0], args.faces)]
+            op.Base = [(clone, args.faces)]
+        op.Active = args.active
+        if hasattr(op, "UseStartPoint"):
+            op.UseStartPoint = args.start_xy_mm is not None
+            if args.start_xy_mm is not None:
+                op.StartPoint = App.Vector(*args.start_xy_mm, args.start_z_mm)
         if args.kind == "drill":
             op.Strategy = "Drilling"
             op.PeckEnabled = False
@@ -435,7 +639,7 @@ def _create_operation(job: App.DocumentObject, kind: str) -> App.DocumentObject:
 
 
 def _heights(job: App.DocumentObject, op: App.DocumentObject) -> None:
-    top = job.Model.Group[0].Shape.BoundBox.ZMax + job.CadelaStockTop
+    top = job.Stock.Shape.BoundBox.ZMax
     for name, value in (
         ("SafeHeight", top + job.CadelaSafeOffset),
         ("ClearanceHeight", top + job.CadelaClearanceOffset),
@@ -453,17 +657,24 @@ def _heights(job: App.DocumentObject, op: App.DocumentObject) -> None:
 
 
 def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
+    base = getattr(op, "Base", [])
+    clone = base[0][0] if isinstance(base, list) and base else None
+    models = getattr(clone, "Objects", [])
     return {
         "operation_id": op.Name,
         "kind": getattr(op, "CadelaOperationKind", "external"),
         "tool_id": getattr(getattr(op, "ToolController", None), "Name", ""),
-        "faces": [face for _, faces in getattr(op, "Base", []) for face in faces],
+        "faces": [face for _, faces in base for face in faces]
+        if isinstance(base, list)
+        else [],
         "command_count": len(op.Path.Commands) if hasattr(op, "Path") else 0,
         "stale": stale,
         "start_z_mm": _value(getattr(op, "StartDepth", 0)),
         "final_z_mm": _value(getattr(op, "FinalDepth", 0)),
         "safe_z_mm": _value(getattr(op, "SafeHeight", 0)),
         "clearance_z_mm": _value(getattr(op, "ClearanceHeight", 0)),
+        "active": getattr(op, "Active", False),
+        "object_id": models[0].Name if models else None,
     }
 
 
@@ -475,11 +686,18 @@ def _revision(job: App.DocumentObject, source: str) -> str:
                 job.Fixtures,
                 job.OrderOutputBy,
                 job.SplitOutput,
-                job.Model.Group[0].Placement,
+                [clone.Placement for clone in job.Model.Group],
+                getattr(job, "CadelaMaxSpindleRpm", 0),
             )
         ).encode()
     )
     digest.update(job.Stock.Shape.exportBrepToString().encode())
+    for object_id in (*_fixture_ids(job), getattr(job, "CadelaStockObjectId", "")):
+        if object_id:
+            obj = job.Document.getObject(object_id)
+            digest.update(object_id.encode())
+            if obj is not None:
+                digest.update(shape_in_document(obj).exportBrepToString().encode())
     for tc in job.Tools.Group:
         digest.update(
             repr(_tool_info(tc) if hasattr(tc, "CadelaToolKind") else tc.Name).encode()
@@ -500,11 +718,17 @@ def _revision(job: App.DocumentObject, source: str) -> str:
     return digest.hexdigest()
 
 
-def _stale(job: App.DocumentObject) -> bool:
+def _stale(
+    job: App.DocumentObject,
+    seen: frozenset[str] = frozenset(),
+    *,
+    check_pending: bool = True,
+) -> bool:
     generated = job.CadelaGeneratedRevision
     return (
         not generated
-        or job.Document.HasPendingTransaction
+        or (check_pending and job.Document.HasPendingTransaction)
+        or not _stock_is_current(job, seen)
         or generated != _revision(job, _source_revision(job))
     )
 
@@ -514,7 +738,8 @@ def _job_info(job: App.DocumentObject) -> Job:
     return {
         "document_id": job.Document.Name,
         "job_id": job.Name,
-        "object_id": _source(job).Name,
+        "object_id": _sources(job)[0].Name,
+        "object_ids": [obj.Name for obj in _sources(job)],
         "origin_mm": _xyz(job.CadelaOrigin),
         "rotation_deg": job.CadelaRotation,
         "stock_bounds_mm": _bounds(job.Stock.Shape.BoundBox),
@@ -524,6 +749,11 @@ def _job_info(job: App.DocumentObject) -> Job:
             _tool_info(tc) for tc in job.Tools.Group if hasattr(tc, "CadelaToolKind")
         ],
         "postprocessors": list(POSTS),
+        "work_offset": next(iter(job.Fixtures), ""),
+        "flip_z": getattr(job, "CadelaFlipZ", False),
+        "fixture_ids": _fixture_ids(job),
+        "stock_object_id": getattr(job, "CadelaStockObjectId", "") or None,
+        "max_spindle_rpm": getattr(job, "CadelaMaxSpindleRpm", 0) or None,
     }
 
 
@@ -619,7 +849,7 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
     job = _job(args)
     document = job.Document
     document_files._ensure_idle(document)
-    operations = job.Operations.Group
+    operations = [op for op in job.Operations.Group if getattr(op, "Active", False)]
     if not operations:
         raise CommandError(
             "empty_cam_job", "Add machining operations before generating paths."
@@ -630,7 +860,7 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
         _sync_stock(job)
         for op in operations:
             kind = getattr(op, "CadelaOperationKind", None)
-            if kind is None or not op.Active or op.Workplane or op.BlockDelete:
+            if kind is None or op.Workplane or op.BlockDelete:
                 raise CommandError(
                     "invalid_cam_operation",
                     f"{op.Name} is outside the supported three-axis setup.",
@@ -640,10 +870,14 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
                     "stale_cam_geometry",
                     f"Review and reselect the faces for {op.Name} using set_cam_operation.",
                 )
-            faces = _operation(op, stale=True)["faces"]
-            _faces(job, kind, faces)
+            operation = _operation(op, stale=True)
+            faces = operation["faces"]
+            clone = _operation_clone(job, operation["object_id"])
+            _faces(clone, kind, faces)
+            _check_spindle(job, _value(op.ToolController.SpindleSpeed))
             _depths(
                 job,
+                clone,
                 kind,
                 faces,
                 _value(op.StartDepth),
@@ -726,13 +960,20 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
         raise CommandError(
             "stale_cam_path", "Generate current paths before postprocessing."
         )
-    for op in job.Operations.Group:
+    active = [op for op in job.Operations.Group if getattr(op, "Active", False)]
+    selected = set(args.operation_ids)
+    if not active or not selected <= {op.Name for op in active}:
+        raise CommandError(
+            "invalid_cam_selection", "Select active operations from this setup."
+        )
+    operations = [op for op in active if not selected or op.Name in selected]
+    for op in operations:
         _audit(op)
     with (
         _active(job.Document),
         _export_file(args.path, (".ngc", ".nc")) as (staged, path),
     ):
-        post = Linuxcnc(job)
+        post = Linuxcnc({"job": job, "operations": operations})
         post._machine = Machine.create_3axis_config()
         post._machine.output.units = (
             OutputUnits.METRIC if args.units == "mm" else OutputUnits.IMPERIAL
@@ -757,5 +998,5 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
         "size_bytes": path.stat().st_size,
         "postprocessor": args.postprocessor,
         "units": args.units,
-        "operation_count": len(job.Operations.Group),
+        "operation_count": len(operations),
     }

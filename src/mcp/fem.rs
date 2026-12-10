@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use super::{CadelaServer, tool_result};
 use crate::rpc::{
     Command,
-    fem::{CreateFemAnalysis, ExportFemResults, FemRunTarget, ReadFemResults, StartFemAnalysis},
+    fem::{
+        CreateFemAnalysis, CreateMultipartFemAnalysis, ExportFemResults, FemRunTarget,
+        ReadFemResults, StartFemAnalysis,
+    },
 };
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -100,6 +103,21 @@ struct ResultsFile {
 
 #[tool_router(router = fem_tools, vis = "pub(super)")]
 impl CadelaServer {
+    #[tool(
+        description = "Create a native static FEM analysis across multiple solids. Supply an elastic material for each solid, component-scoped restraints and loads, bonded or contact interfaces, and optional face mesh sizing. Use list_subelements on individual solids.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn create_multipart_fem_analysis(
+        &self,
+        Parameters(args): Parameters<CreateMultipartFemAnalysis>,
+    ) -> Result<Json<Analysis>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::CreateMultipartFemAnalysis(args))
+                .await,
+        )
+    }
+
     #[tool(
         description = "Create an editable native FreeCAD FEM analysis for one solid using Gmsh and CalculiX. Supply a linear elastic material, a maximum tetrahedron size, and face restraints and loads. Discover face IDs with list_subelements first.",
         annotations(destructive_hint = false, open_world_hint = false)

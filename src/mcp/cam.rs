@@ -12,8 +12,9 @@ use super::{CadelaServer, tool_result};
 use crate::rpc::{
     Command,
     cam::{
-        AddCamTool, CamJobTarget, CreateCamJob, InspectCamPath, OrderCamOperations,
-        PostprocessCamJob, SetCamOperation,
+        AddCamTool, CamJobTarget, ConfigureCamSetup, CreateCamJob, ExportCamToolBit,
+        InspectCamPath, ListCamToolAssets, OrderCamOperations, PostprocessCamJob, SetCamOperation,
+        SimulateCamStock,
     },
 };
 
@@ -49,6 +50,17 @@ struct Operation {
     final_z_mm: f64,
     safe_z_mm: f64,
     clearance_z_mm: f64,
+    #[serde(default = "active_default")]
+    active: bool,
+    object_id: Option<String>,
+}
+
+fn active_default() -> bool {
+    true
+}
+
+fn work_offset_default() -> String {
+    "G54".into()
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -63,6 +75,39 @@ struct Job {
     operations: Vec<Operation>,
     tools: Vec<Tool>,
     postprocessors: Vec<String>,
+    #[serde(default)]
+    object_ids: Vec<String>,
+    #[serde(default = "work_offset_default")]
+    work_offset: String,
+    #[serde(default)]
+    flip_z: bool,
+    #[serde(default)]
+    fixture_ids: Vec<String>,
+    stock_object_id: Option<String>,
+    max_spindle_rpm: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct StockResult {
+    document_id: String,
+    job_id: String,
+    stock_object_id: String,
+    input_volume_mm3: f64,
+    remaining_volume_mm3: f64,
+    removed_volume_mm3: f64,
+    chord_error_mm: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct AssetPage {
+    asset_ids: Vec<String>,
+    next_offset: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ToolFile {
+    path: String,
+    size_bytes: u64,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -92,6 +137,50 @@ struct Program {
 
 #[tool_router(router = cam_tools, vis = "pub(super)")]
 impl CadelaServer {
+    #[tool(
+        description = "List native tool bits, tool shapes, or libraries from the local or bundled FreeCAD CAM asset store. Tool bit IDs can be used in add_cam_tool.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_cam_tool_assets(
+        &self,
+        Parameters(args): Parameters<ListCamToolAssets>,
+    ) -> Result<Json<AssetPage>, CallToolResult> {
+        tool_result(self.options.model(Command::ListCamToolAssets(args)).await)
+    }
+
+    #[tool(
+        description = "Save a setup's tool bit geometry and presets to a new FreeCAD .fctb file for reuse.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn export_cam_tool_bit(
+        &self,
+        Parameters(args): Parameters<ExportCamToolBit>,
+    ) -> Result<Json<ToolFile>, CallToolResult> {
+        tool_result(self.options.model(Command::ExportCamToolBit(args)).await)
+    }
+
+    #[tool(
+        description = "Update an existing milling setup's work offset, orientation, stock allowances or supplied stock solid, fixtures and spindle limit. Generate paths again after changing the setup.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn configure_cam_setup(
+        &self,
+        Parameters(args): Parameters<ConfigureCamSetup>,
+    ) -> Result<Json<Job>, CallToolResult> {
+        tool_result(self.options.model(Command::ConfigureCamSetup(args)).await)
+    }
+
+    #[tool(
+        description = "Simulate material removal for current 2.5D milling paths using cylindrical cutter envelopes and planar arc approximation. Save the remaining solid in document coordinates for the next setup.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn simulate_cam_stock(
+        &self,
+        Parameters(args): Parameters<SimulateCamStock>,
+    ) -> Result<Json<StockResult>, CallToolResult> {
+        tool_result(self.options.model(Command::SimulateCamStock(args)).await)
+    }
+
     #[tool(
         description = "Create a native three-axis milling job with one solid, an explicit G54 origin and XY orientation, rectangular stock, and safe and clearance planes.",
         annotations(destructive_hint = false, open_world_hint = false)

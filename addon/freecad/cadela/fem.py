@@ -195,38 +195,58 @@ def create_analysis(args: fem.CreateFemAnalysis) -> Analysis:
     document_files._ensure_idle(document)
     _validate_solid(source)
     with undoable_transaction(document, "Create static FEM analysis"):
-        analysis = ObjectsFem.makeAnalysis(document, "StaticAnalysis")
-        analysis.addProperty("App::PropertyString", "CadelaFemId", "Cadela")
-        analysis.CadelaFemId = str(uuid4())
-        analysis.setEditorMode("CadelaFemId", 1)
-        solver = ObjectsFem.makeSolverCalculiXCcxTools(document)
-        solver.AnalysisType = "static"
-        solver.GeometricalNonlinearity = False
-        solver.MaterialNonlinearity = False
-        solver.SplitInputWriter = False
-        mesh = ObjectsFem.makeMeshGmsh(document)
-        mesh.Shape = source
-        mesh.ElementDimension = "3D"
-        mesh.ElementOrder = "2nd"
-        mesh.SecondOrderLinear = False
-        mesh.CharacteristicLengthMax = f"{args.max_element_size_mm} mm"
+        setup = create_setup(document, source, args.max_element_size_mm)
         material = ObjectsFem.makeMaterialSolid(document)
-        material.Material = {
-            "Name": args.material.name,
-            "Density": f"{args.material.density_kg_m3} kg/m^3",
-            "YoungsModulus": f"{args.material.youngs_modulus_mpa} MPa",
-            "PoissonRatio": str(args.material.poisson_ratio),
-        }
-        for member in (solver, mesh, material):
-            analysis.addObject(member)
+        material.Material = elastic_values(args.material)
+        setup.analysis.addObject(material)
         for boundary in args.boundaries:
-            analysis.addObject(_boundary_member(document, source, boundary, ObjectsFem))
+            setup.analysis.addObject(
+                _boundary_member(document, source, boundary, ObjectsFem)
+            )
         document.recompute()
+    return analysis_identity(setup)
+
+
+def create_setup(
+    document: App.Document, source: App.DocumentObject, size_mm: float
+) -> Setup:
+    import ObjectsFem
+
+    analysis = ObjectsFem.makeAnalysis(document, "StaticAnalysis")
+    analysis.addProperty("App::PropertyString", "CadelaFemId", "Cadela")
+    analysis.CadelaFemId = str(uuid4())
+    analysis.setEditorMode("CadelaFemId", 1)
+    solver = ObjectsFem.makeSolverCalculiXCcxTools(document)
+    solver.AnalysisType = "static"
+    solver.GeometricalNonlinearity = False
+    solver.MaterialNonlinearity = False
+    solver.SplitInputWriter = False
+    mesh = ObjectsFem.makeMeshGmsh(document)
+    mesh.Shape = source
+    mesh.ElementDimension = "3D"
+    mesh.ElementOrder = "2nd"
+    mesh.SecondOrderLinear = False
+    mesh.CharacteristicLengthMax = f"{size_mm} mm"
+    analysis.addObject(solver)
+    analysis.addObject(mesh)
+    return Setup(analysis, mesh, solver, source)
+
+
+def elastic_values(material: fem.ElasticMaterial) -> dict[str, str]:
     return {
-        "document_id": document.Name,
-        "analysis_id": analysis.Name,
-        "mesh_id": mesh.Name,
-        "solver_id": solver.Name,
+        "Name": material.name,
+        "Density": f"{material.density_kg_m3} kg/m^3",
+        "YoungsModulus": f"{material.youngs_modulus_mpa} MPa",
+        "PoissonRatio": str(material.poisson_ratio),
+    }
+
+
+def analysis_identity(setup: Setup) -> Analysis:
+    return {
+        "document_id": setup.analysis.Document.Name,
+        "analysis_id": setup.analysis.Name,
+        "mesh_id": setup.mesh.Name,
+        "solver_id": setup.solver.Name,
     }
 
 
@@ -365,7 +385,13 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
     document = require_document(args.document_id)
     document_files._ensure_idle(document)
     setup = _setup(require_object(document, args.analysis_id))
-    _validate_solid(setup.source)
+    shape = require_shape(setup.source)
+    component_count = getattr(setup.analysis, "CadelaFemComponentCount", 1)
+    if len(shape.Solids) != component_count or not shape.isValid():
+        raise CommandError(
+            "invalid_fem_geometry",
+            "The analysis no longer has the expected valid solids.",
+        )
     if any(job.state == "running" for job in _jobs.values()):
         raise CommandError(
             "fem_busy", "Wait for the current FEM run or cancel it first."
@@ -476,18 +502,94 @@ def _start_solver(job: Job) -> None:
     job.mesh = _mesh_summary(driver.obj.FemMesh)
     analysis = snapshot.getObject(job.analysis_id)
     setup = _setup(analysis)
+    multipart = getattr(analysis, "CadelaFemComponentCount", 1) > 1
+    material_elements = _prepare_material_groups(setup) if multipart else {}
     solver = FemToolsCcx(analysis, setup.solver)
     solver.setup_working_dir(job.directory.name)
     solver.update_objects()
     if diagnostic := solver.check_prerequisites():
         raise RuntimeError(diagnostic)
-    solver.write_inp_file()
-    deck = Path(solver.inp_file_name)
+    if multipart:
+        deck = _write_multipart_deck(solver, material_elements)
+    else:
+        solver.write_inp_file()
+        deck = Path(solver.inp_file_name)
     if not deck.is_file() or deck.stat().st_size == 0:
         raise RuntimeError("FreeCAD did not produce a CalculiX input deck.")
     job.deck = deck
     job.phase = "solving"
     _launch(job, job.ccx, ["-i", deck.stem])
+
+
+def _prepare_material_groups(setup: Setup) -> dict[str, list[int]]:
+    mesh = setup.mesh.FemMesh
+    volume_groups = {
+        mesh.getGroupName(group): mesh.getGroupElements(group)
+        for group in mesh.Groups
+        if mesh.getGroupElementType(group) == "Volume"
+    }
+    assigned: set[int] = set()
+    material_elements = {}
+    for member in setup.analysis.Group:
+        if not member.isDerivedFrom("App::MaterialObjectPython"):
+            continue
+        elements = {
+            index
+            for ref, names in member.References
+            if ref == setup.source
+            for name in names
+            for index in volume_groups.get(name, ())
+        }
+        if not elements or not assigned.isdisjoint(elements):
+            raise RuntimeError(
+                f"Gmsh did not produce a unique volume group for {member.Label}."
+            )
+        # The CalculiX writer looks up volume groups by the material object's name.
+        group = mesh.addGroup(f"{member.Name}_Cadela", "Volume")
+        ordered = sorted(elements)
+        mesh.addGroupElements(group, ordered)
+        material_elements[member.Name] = ordered
+        assigned.update(elements)
+    if assigned != set(mesh.Volumes):
+        raise RuntimeError(
+            "The material volume groups do not cover the generated mesh."
+        )
+    setup.mesh.FemMesh = mesh
+    return material_elements
+
+
+def _write_multipart_deck(solver: Any, material_elements: dict[str, list[int]]) -> Path:
+    from femmesh.meshsetsgetter import MeshSetsGetter
+    from femsolver.calculix.writer import FemInputWriterCcx
+    from femtools.ccxtools import define_masks
+    from femtools.membertools import AnalysisMember
+
+    class GroupedMaterials(MeshSetsGetter):
+        def get_materials_elements(self) -> None:
+            # Use mesher-owned volume IDs instead of repeating native solid classification.
+            for entry in self.member.mats_linear:
+                obj = entry["Object"]
+                entry["MaterialElements"] = [
+                    (obj.References[0], material_elements[obj.Name], False)
+                ]
+
+    getter = GroupedMaterials(
+        solver.analysis, solver.solver, solver.mesh, AnalysisMember(solver.analysis)
+    )
+    for kind, value in define_masks(solver.solver).items():
+        name = f"mask_{kind}"
+        if hasattr(type(getter), name):
+            setattr(getter, name, value)
+    getter.get_mesh_sets()
+    writer = FemInputWriterCcx(
+        solver.analysis,
+        solver.solver,
+        solver.mesh,
+        getter.member,
+        solver.working_dir,
+        getter.mat_geo_sets,
+    )
+    return Path(writer.write_solver_input())
 
 
 def _vector(value: Any) -> Vector:

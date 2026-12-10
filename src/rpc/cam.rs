@@ -14,7 +14,9 @@ use super::{
 pub(crate) struct CreateCamJob {
     document_id: String,
     object_id: String,
-    #[schemars(description = "G54 origin in document coordinates, in millimeters, as [X, Y, Z].")]
+    #[schemars(
+        description = "Work offset origin in document coordinates, in millimeters, as [X, Y, Z]."
+    )]
     origin_mm: [f64; 3],
     #[serde(default)]
     #[schemars(range(min = -180, max = 180), description = "Counterclockwise angle of the setup X axis around document +Z.")]
@@ -25,6 +27,80 @@ pub(crate) struct CreateCamJob {
     stock_top_mm: f64,
     safe_above_stock_mm: f64,
     clearance_above_stock_mm: f64,
+    #[serde(default, skip_serializing_if = "WorkOffset::is_default")]
+    work_offset: WorkOffset,
+    #[serde(default, skip_serializing_if = "is_false")]
+    flip_z: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    additional_model_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fixture_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stock_object_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template_job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_spindle_rpm: Option<u32>,
+}
+
+#[derive(Default, Deserialize, Serialize, JsonSchema)]
+enum WorkOffset {
+    #[default]
+    G54,
+    G55,
+    G56,
+    G57,
+    G58,
+    G59,
+}
+
+impl WorkOffset {
+    fn is_default(&self) -> bool {
+        matches!(self, Self::G54)
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConfigureCamSetup {
+    document_id: String,
+    job_id: String,
+    origin_mm: [f64; 3],
+    #[serde(default)]
+    rotation_deg: f64,
+    #[serde(default)]
+    flip_z: bool,
+    work_offset: WorkOffset,
+    stock_side_mm: f64,
+    stock_top_mm: f64,
+    safe_above_stock_mm: f64,
+    clearance_above_stock_mm: f64,
+    #[serde(default)]
+    fixture_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stock_object_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_spindle_rpm: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SimulateCamStock {
+    document_id: String,
+    job_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        range(min = 0.01, max = 2.0),
+        description = "Maximum chord error in millimeters for planar arcs."
+    )]
+    chord_error_mm: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -56,6 +132,51 @@ pub(crate) struct AddCamTool {
     plunge_mm_min: f64,
     rapid_mm_min: f64,
     spindle_rpm: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Optional absolute .fctb file from the FreeCAD tool library. The request supplies the dimensions and feeds for this setup."
+    )]
+    tool_bit_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Tool bit asset ID from list_cam_tool_assets.")]
+    tool_asset_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum AssetKind {
+    Toolbit,
+    Shape,
+    Library,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum AssetStore {
+    Local,
+    Builtin,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListCamToolAssets {
+    kind: AssetKind,
+    store: AssetStore,
+    #[serde(default)]
+    offset: u32,
+    #[serde(default = "limit_default")]
+    #[schemars(range(min = 1, max = 100))]
+    limit: u32,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExportCamToolBit {
+    document_id: String,
+    job_id: String,
+    tool_id: String,
+    #[schemars(description = "Absolute path for a new native FreeCAD .fctb tool bit.")]
+    path: String,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -75,6 +196,16 @@ pub(crate) struct SetCamOperation {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(description = "Supply an existing operation ID to replace its settings.")]
     operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Source solid for face selections in a multi-model job.")]
+    object_id: Option<String>,
+    #[serde(default = "enabled", skip_serializing_if = "is_true")]
+    active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Optional start point [X, Y] in setup coordinates, in millimeters, for pocket or profile."
+    )]
+    start_xy_mm: Option<[f64; 2]>,
     tool_id: String,
     kind: OperationKind,
     #[serde(default)]
@@ -92,6 +223,10 @@ pub(crate) struct SetCamOperation {
     )]
     #[serde(skip_serializing_if = "Option::is_none")]
     step_down_mm: Option<f64>,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -145,6 +280,12 @@ pub(crate) struct PostprocessCamJob {
     units: Units,
     #[schemars(description = "Absolute path for a new .ngc or .nc file.")]
     path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        length(max = 64),
+        description = "Optional selection of active operations. The job order is preserved."
+    )]
+    operation_ids: Vec<String>,
 }
 
 fn positive(v: f64) -> bool {
@@ -164,8 +305,12 @@ pub(crate) fn applies(command: &Command) -> bool {
     matches!(
         command,
         Command::CreateCamJob(_)
+            | Command::ConfigureCamSetup(_)
+            | Command::SimulateCamStock(_)
             | Command::InspectCamJob(_)
             | Command::AddCamTool(_)
+            | Command::ListCamToolAssets(_)
+            | Command::ExportCamToolBit(_)
             | Command::SetCamOperation(_)
             | Command::OrderCamOperations(_)
             | Command::GenerateCamPaths(_)
@@ -177,23 +322,70 @@ pub(crate) fn applies(command: &Command) -> bool {
 pub(crate) fn validate(command: &Command) -> Result<()> {
     let (doc, target) = match command {
         Command::CreateCamJob(args) => {
+            validate_setup(
+                args.origin_mm,
+                args.rotation_deg,
+                [args.stock_side_mm, args.stock_top_mm],
+                [args.safe_above_stock_mm, args.clearance_above_stock_mm],
+            )?;
+            validate_setup_links(
+                &args.fixture_ids,
+                args.stock_object_id.as_deref(),
+                args.max_spindle_rpm,
+            )?;
+            let mut ids = HashSet::from([args.object_id.as_str()]);
             ensure!(
-                args.origin_mm.iter().all(|v| v.is_finite())
-                    && (-180.0..=180.0).contains(&args.rotation_deg)
-                    && [args.stock_side_mm, args.stock_top_mm]
+                args.additional_model_ids.len() <= 15
+                    && args
+                        .additional_model_ids
                         .iter()
-                        .all(|v| v.is_finite() && *v >= 0.0),
-                "use finite setup coordinates and nonnegative stock allowances"
+                        .all(|id| valid_id(id) && ids.insert(id)),
+                "use up to 16 distinct source models"
             );
             ensure!(
-                positive(args.safe_above_stock_mm)
-                    && args.clearance_above_stock_mm.is_finite()
-                    && args.clearance_above_stock_mm > args.safe_above_stock_mm,
-                "place clearance above the safe plane and the safe plane above the stock"
+                args.template_job_id.as_deref().is_none_or(valid_id),
+                "use a valid template job ID"
             );
             (&args.document_id, &args.object_id)
         }
+        Command::ConfigureCamSetup(args) => {
+            validate_setup(
+                args.origin_mm,
+                args.rotation_deg,
+                [args.stock_side_mm, args.stock_top_mm],
+                [args.safe_above_stock_mm, args.clearance_above_stock_mm],
+            )?;
+            validate_setup_links(
+                &args.fixture_ids,
+                args.stock_object_id.as_deref(),
+                args.max_spindle_rpm,
+            )?;
+            (&args.document_id, &args.job_id)
+        }
+        Command::SimulateCamStock(args) => {
+            ensure!(
+                args.chord_error_mm
+                    .is_none_or(|value| (0.01..=2.0).contains(&value)),
+                "use a chord error of 0.01 to 2 mm"
+            );
+            (&args.document_id, &args.job_id)
+        }
         Command::AddCamTool(args) => {
+            ensure!(
+                args.tool_bit_path
+                    .as_deref()
+                    .is_none_or(|path| absolute_file(path, &["fctb"])),
+                "use an absolute .fctb path"
+            );
+            ensure!(
+                args.tool_asset_id.as_deref().is_none_or(|id| valid_id(id)
+                    && id.len() <= 128
+                    && id.bytes().all(
+                        |c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'.' | b'-' | b'_')
+                    ))
+                    && !(args.tool_asset_id.is_some() && args.tool_bit_path.is_some()),
+                "use one local tool bit asset ID or file path"
+            );
             ensure!(
                 (1..=999).contains(&args.tool_number)
                     && args.spindle_rpm > 0
@@ -212,10 +404,35 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             );
             (&args.document_id, &args.job_id)
         }
+        Command::ListCamToolAssets(args) => {
+            ensure!(
+                (1..=100).contains(&args.limit) && args.offset < i32::MAX as u32,
+                "use a valid asset page"
+            );
+            return Ok(());
+        }
+        Command::ExportCamToolBit(args) => {
+            ensure!(
+                valid_id(&args.tool_id) && absolute_file(&args.path, &["fctb"]),
+                "use a valid tool ID and absolute .fctb path"
+            );
+            (&args.document_id, &args.job_id)
+        }
         Command::SetCamOperation(args) => {
             ensure!(
                 valid_id(&args.tool_id) && args.operation_id.as_deref().is_none_or(valid_id),
                 "use valid tool and operation IDs"
+            );
+            ensure!(
+                args.object_id.as_deref().is_none_or(valid_id),
+                "use a valid CAM source object ID"
+            );
+            ensure!(
+                args.start_xy_mm.is_none_or(|point| {
+                    matches!(args.kind, OperationKind::Pocket | OperationKind::Profile)
+                        && point.iter().all(|value| value.is_finite())
+                }),
+                "use finite start coordinates for a pocket or profile"
             );
             ensure!(
                 args.start_z_mm.is_finite()
@@ -277,6 +494,15 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 absolute_file(&args.path, &["ngc", "nc"]),
                 "use an absolute .ngc or .nc path"
             );
+            let mut ids = HashSet::new();
+            ensure!(
+                args.operation_ids.len() <= 64
+                    && args
+                        .operation_ids
+                        .iter()
+                        .all(|id| valid_id(id) && ids.insert(id)),
+                "select distinct operation IDs"
+            );
             (&args.document_id, &args.job_id)
         }
         Command::InspectCamJob(args) | Command::GenerateCamPaths(args) => {
@@ -289,4 +515,67 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
         "use nonempty document and target IDs"
     );
     Ok(())
+}
+
+fn validate_setup(
+    origin: [f64; 3],
+    rotation_deg: f64,
+    allowances: [f64; 2],
+    heights: [f64; 2],
+) -> Result<()> {
+    ensure!(
+        origin.iter().all(|value| value.is_finite())
+            && (-180.0..=180.0).contains(&rotation_deg)
+            && allowances
+                .iter()
+                .all(|value| value.is_finite() && *value >= 0.0),
+        "use finite setup coordinates and nonnegative stock allowances"
+    );
+    ensure!(
+        positive(heights[0]) && heights[1].is_finite() && heights[1] > heights[0],
+        "place clearance above the safe plane and the safe plane above the stock"
+    );
+    Ok(())
+}
+
+fn validate_setup_links(fixtures: &[String], stock: Option<&str>, rpm: Option<u32>) -> Result<()> {
+    let mut ids = HashSet::new();
+    ensure!(
+        fixtures.len() <= 16 && fixtures.iter().all(|id| valid_id(id) && ids.insert(id)),
+        "use up to 16 distinct fixture object IDs"
+    );
+    ensure!(
+        stock.is_none_or(valid_id) && rpm.is_none_or(|value| value > 0),
+        "use a valid stock object ID and positive spindle limit"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{from_value, json, to_value};
+
+    use super::{Command, CreateCamJob, validate};
+
+    #[test]
+    fn legacy_cam_job_serializes_without_new_setup_defaults() {
+        let parameters = json!({
+            "document_id": "Doc", "object_id": "Box", "origin_mm": [0, 0, 10],
+            "stock_side_mm": 1, "stock_top_mm": 1, "safe_above_stock_mm": 3,
+            "clearance_above_stock_mm": 6
+        });
+        let args: CreateCamJob = from_value(parameters).unwrap();
+        let command = Command::CreateCamJob(args);
+        assert!(validate(&command).is_ok());
+        let wire = to_value(command).unwrap();
+        for field in [
+            "work_offset",
+            "flip_z",
+            "fixture_ids",
+            "additional_model_ids",
+            "stock_object_id",
+        ] {
+            assert!(wire["params"].get(field).is_none());
+        }
+    }
 }

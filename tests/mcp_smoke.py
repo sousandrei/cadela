@@ -1270,7 +1270,12 @@ def rotational_workflow(client: Client, directory: Path) -> None:
 
 
 def clamp_jaw_workflow(
-    client: Client, directory: Path, *, analyze: bool = False, machine: bool = False
+    client: Client,
+    directory: Path,
+    *,
+    analyze: bool = False,
+    machine: bool = False,
+    analyze_assembly: bool = False,
 ) -> None:
     document = client.call("create_document", label="Guided Clamp Jaw")["document_id"]
     doc = {"document_id": document}
@@ -1418,7 +1423,10 @@ def clamp_jaw_workflow(
         )
         fem_run = start_fem_run(client, doc, setup["analysis_id"])
     cam_job = clamp_cam_workflow(client, directory, doc, mirror) if machine else None
+    assembly_run = clamp_fem_assembly(client, doc, body) if analyze_assembly else None
     client.call("set_named_parameter", **doc, alias="JawWidth", value=46, unit="mm")
+    if assembly_run is not None:
+        assert client.call("inspect_fem_run", **doc, run_id=assembly_run)["stale"]
     if cam_job is not None:
         assert client.call("inspect_cam_job", **cam_job)["stale"]
         response = client.request(
@@ -1454,7 +1462,10 @@ def clamp_jaw_workflow(
     close_document(client, document)
     reopened = client.call("open_document", path=path)["document_id"]
     assert client.call("recompute_document", document_id=reopened)["failure_count"] == 0
-    close_document(client, reopened)
+    if analyze_assembly:
+        client.call("discard_document", document_id=reopened)
+    else:
+        close_document(client, reopened)
 
 
 def clamp_cam_workflow(
@@ -1628,6 +1639,270 @@ def clamp_cam_workflow(
     return target
 
 
+def clamp_fem_assembly(client: Client, doc: dict[str, str], jaw: str) -> str:
+    faces = client.call("list_subelements", **doc, object_id=jaw, kind="face")[
+        "subelements"
+    ]
+    ends = [
+        face for face in faces if face["normal"] and abs(face["normal"]["x"]) > 0.99
+    ]
+    joint = min(ends, key=lambda face: face["center_mm"]["x"])
+    load = max(ends, key=lambda face: face["center_mm"]["x"])
+    frame = client.call("create_box", **doc, length_mm=12, width_mm=24, height_mm=12)[
+        "object_id"
+    ]
+    client.call(
+        "set_object_placement",
+        **doc,
+        object_id=frame,
+        translation_mm={
+            "x": joint["center_mm"]["x"] - 12.001,
+            "y": joint["center_mm"]["y"] - 12,
+            "z": joint["center_mm"]["z"] - 6,
+        },
+    )
+    steel = {"kind": "values", "properties": FEM_STEEL}
+    cards = client.call("list_materials", query="Steel")["materials"]
+    card = next(
+        (
+            item
+            for item in cards
+            if item["density_kg_m3"]
+            and item["youngs_modulus_mpa"]
+            and item["poisson_ratio"] is not None
+        ),
+        None,
+    )
+    frame_material = (
+        {"kind": "card", "material_uuid": card["material_uuid"]} if card else steel
+    )
+    dependent = {"object_id": jaw, "face": joint["name"]}
+    setup = client.call(
+        "create_multipart_fem_analysis",
+        **doc,
+        max_element_size_mm=5,
+        regions=[
+            {"object_id": frame, "material": frame_material},
+            {"object_id": jaw, "material": steel},
+        ],
+        boundaries=[
+            {"object_id": frame, "boundary": {"kind": "fixed", "face": "Face1"}},
+            {
+                "object_id": jaw,
+                "boundary": {
+                    "kind": "force",
+                    "face": load["name"],
+                    "direction_element": load["name"],
+                    "force_n": 100,
+                    "reversed": True,
+                },
+            },
+        ],
+        interfaces=[
+            {
+                "kind": "tie",
+                "dependent": dependent,
+                "independent": {"object_id": frame, "face": "Face2"},
+                "tolerance_mm": 0.05,
+            },
+        ],
+        mesh_regions=[{"target": dependent, "element_size_mm": 3}],
+    )
+    run = start_fem_run(client, doc, setup["analysis_id"])
+    support = next(
+        item
+        for item in run["result"]["reactions"]
+        if item["node_set"].startswith("FIXED")
+    )
+    assert math.isclose(support["force_n"][0], -100, rel_tol=1e-4), support
+    print("FEM clamp jaw and frame transferred the 100 N load.")
+    return run["run_id"]
+
+
+def cam_setup_workflow(client: Client, directory: Path) -> None:
+    doc = {
+        "document_id": client.call("create_document", label="Two CAM Setups")[
+            "document_id"
+        ]
+    }
+    source = client.call("create_box", **doc, length_mm=40, width_mm=20, height_mm=10)[
+        "object_id"
+    ]
+    for x in (10, 30):
+        cylinder = client.call(
+            "create_part_primitive",
+            **doc,
+            primitive={"kind": "cylinder", "radius_mm": 2, "height_mm": 10},
+        )["object_id"]
+        client.call(
+            "set_object_placement",
+            **doc,
+            object_id=cylinder,
+            translation_mm={"x": x, "y": 10, "z": 0},
+        )
+        source = client.call(
+            "boolean_shapes", **doc, base_id=source, tool_id=cylinder, operation="cut"
+        )["object_id"]
+    faces = client.call("list_subelements", **doc, object_id=source, kind="face")[
+        "subelements"
+    ]
+    holes = sorted(
+        (
+            face
+            for face in faces
+            if not face["planar"] and face["axis"] and abs(face["axis"]["z"]) > 0.99
+        ),
+        key=lambda face: face["center_mm"]["x"],
+    )
+    assert len(holes) == 2, faces
+    settings = {
+        "stock_side_mm": 0,
+        "stock_top_mm": 1,
+        "safe_above_stock_mm": 3,
+        "clearance_above_stock_mm": 5,
+        "max_spindle_rpm": 6000,
+    }
+    job = client.call(
+        "create_cam_job", **doc, object_id=source, origin_mm=[0, 0, 10], **settings
+    )
+    first = {**doc, "job_id": job["job_id"]}
+    library = client.call("list_cam_tool_assets", kind="toolbit", store="builtin")
+    drill_asset = next(
+        asset for asset in library["asset_ids"] if asset.casefold() == "5mm_drill"
+    )
+    tool = client.call(
+        "add_cam_tool",
+        **first,
+        kind="drill",
+        tool_number=2,
+        diameter_mm=4,
+        cut_length_mm=15,
+        length_mm=40,
+        feed_mm_min=150,
+        plunge_mm_min=75,
+        rapid_mm_min=1000,
+        spindle_rpm=4000,
+        tool_asset_id=drill_asset,
+    )
+    bit_file = directory / "Reusable Drill.fctb"
+    exported_bit = client.call(
+        "export_cam_tool_bit", **first, tool_id=tool["tool_id"], path=str(bit_file)
+    )
+    assert exported_bit["size_bytes"] == bit_file.stat().st_size
+    assert json.loads(bit_file.read_text(encoding="utf-8"))["shape-type"] == "Drill"
+
+    def drill(
+        target: dict[str, str], tool_id: str, face: str, start: int, final: int
+    ) -> str:
+        return client.call(
+            "set_cam_operation",
+            **target,
+            kind="drill",
+            faces=[face],
+            tool_id=tool_id,
+            start_z_mm=start,
+            final_z_mm=final,
+        )["operation_id"]
+
+    op = drill(first, tool["tool_id"], holes[0]["name"], 1, -10)
+    client.call("generate_cam_paths", **first)
+    prior = client.call("simulate_cam_stock", **first)
+    assert math.isclose(prior["removed_volume_mm3"], math.pi * 4 * 11, rel_tol=1e-5), (
+        prior
+    )
+    fixture = client.call("create_box", **doc, length_mm=2, width_mm=3, height_mm=2)[
+        "object_id"
+    ]
+    client.call(
+        "set_object_placement",
+        **doc,
+        object_id=fixture,
+        translation_mm={"x": -5, "y": 0, "z": 0},
+    )
+    setup = client.call(
+        "create_cam_job",
+        **doc,
+        object_id=source,
+        origin_mm=[0, 20, 0],
+        work_offset="G55",
+        flip_z=True,
+        stock_object_id=prior["stock_object_id"],
+        template_job_id=first["job_id"],
+        fixture_ids=[fixture],
+        **settings,
+    )
+    second = {**doc, "job_id": setup["job_id"]}
+    assert setup["work_offset"] == "G55" and setup["flip_z"], setup
+    assert setup["stock_object_id"] == prior["stock_object_id"] and setup[
+        "fixture_ids"
+    ] == [fixture]
+    (copied_tool,) = setup["tools"]
+    assert (
+        copied_tool["tool_id"] != tool["tool_id"] and copied_tool["tool_number"] == 2
+    ), setup
+    other_op = drill(second, copied_tool["tool_id"], holes[1]["name"], 0, -10)
+    client.call("generate_cam_paths", **second)
+    final = client.call("simulate_cam_stock", **second)
+    assert math.isclose(
+        final["input_volume_mm3"], prior["remaining_volume_mm3"], rel_tol=1e-8
+    ), final
+    assert math.isclose(final["removed_volume_mm3"], math.pi * 4 * 10, rel_tol=1e-5), (
+        final
+    )
+    for target, operation, offset in ((first, op, "G54"), (second, other_op, "G55")):
+        path = directory / f"Setup {offset}.ngc"
+        result = client.call(
+            "postprocess_cam_job",
+            **target,
+            path=str(path),
+            units="mm",
+            postprocessor="linuxcnc",
+            operation_ids=[operation],
+        )
+        program = path.read_text(encoding="utf-8").splitlines()
+        assert offset in program and result["operation_count"] == 1, program
+        assert any("M6 T2" in line for line in program), program
+    client.call(
+        "set_object_placement",
+        **doc,
+        object_id=fixture,
+        translation_mm={"x": 1, "y": 1, "z": 1},
+    )
+    result = client.request(
+        "tools/call", {"name": "generate_cam_paths", "arguments": second}
+    )
+    assert (
+        result["isError"] and "cam_fixture_interference" in result["content"][0]["text"]
+    ), result
+    client.call(
+        "set_object_placement",
+        **doc,
+        object_id=fixture,
+        translation_mm={"x": -5, "y": 0, "z": 0},
+    )
+    client.call(
+        "configure_cam_setup",
+        **first,
+        origin_mm=[0, 0, 10],
+        work_offset="G54",
+        **{**settings, "stock_top_mm": 2},
+    )
+    assert client.call("inspect_cam_job", **second)["stale"]
+    rejected = client.request(
+        "tools/call", {"name": "generate_cam_paths", "arguments": second}
+    )
+    assert (
+        rejected["isError"] and "preceding setup" in rejected["content"][0]["text"]
+    ), rejected
+    new_stock = client.call("inspect_cam_job", **first)["stock_bounds_mm"]
+    assert math.isclose(new_stock["maximum"][2], 2), new_stock
+    client.call("save_document_as", **doc, path=str(directory / "Two CAM Setups.FCStd"))
+    close_document(client, doc["document_id"])
+    print(
+        "CAM verified G54 and flipped G55, reusable tooling, simulated stock carryover, and stale stock rejection."
+    )
+
+
 FEM_STEEL = {
     "name": "Steel",
     "density_kg_m3": 7850,
@@ -1651,6 +1926,142 @@ def start_fem_run(
         run = client.call("inspect_fem_run", **doc, run_id=run["run_id"])
     assert run["state"] == "completed" and not run["stale"], run
     return run
+
+
+def multipart_fem_workflow(client: Client, directory: Path) -> None:
+    doc = {
+        "document_id": client.call("create_document", label="FEM Interfaces")[
+            "document_id"
+        ]
+    }
+    left = client.call("create_box", **doc, length_mm=20, width_mm=10, height_mm=10)[
+        "object_id"
+    ]
+    source = client.call("create_box", **doc, length_mm=20, width_mm=10, height_mm=10)[
+        "object_id"
+    ]
+    right = client.call(
+        "create_linked_component",
+        **doc,
+        source_document_id=doc["document_id"],
+        source_object_id=source,
+    )["object_id"]
+    target = {**doc, "object_id": right}
+    client.call(
+        "set_object_placement", **target, translation_mm={"x": 20.001, "y": 0, "z": 0}
+    )
+
+    def values(name: str, density: int, modulus: int) -> dict[str, Any]:
+        return {
+            "kind": "values",
+            "properties": {
+                "name": name,
+                "density_kg_m3": density,
+                "youngs_modulus_mpa": modulus,
+                "poisson_ratio": 0.3,
+            },
+        }
+
+    dependent, independent = (
+        {"object_id": right, "face": "Face1"},
+        {"object_id": left, "face": "Face2"},
+    )
+    expected_mm = 1000 * 20 / 100 * (1 / 200_000 + 1 / 70_000)
+    for kind in ("tie", "contact"):
+        contact = kind == "contact"
+        interface = (
+            {
+                "kind": "contact",
+                "normal_stiffness_mpa_per_mm": 10_000,
+                "adjust_mm": 0.01,
+            }
+            if contact
+            else {"kind": "tie", "tolerance_mm": 0.05}
+        )
+        boundaries: list[dict[str, Any]] = [
+            {"object_id": left, "boundary": {"kind": "fixed", "face": "Face1"}},
+            {
+                "object_id": right,
+                "boundary": {
+                    "kind": "force",
+                    "face": "Face2",
+                    "force_n": 1000,
+                    "direction_element": "Face2",
+                    "reversed": contact,
+                },
+            },
+        ]
+        if contact:
+            boundaries.extend(
+                [
+                    {
+                        "object_id": right,
+                        "boundary": {
+                            "kind": "displacement",
+                            "face": "Face3",
+                            "y_mm": 0,
+                        },
+                    },
+                    {
+                        "object_id": right,
+                        "boundary": {
+                            "kind": "displacement",
+                            "face": "Face5",
+                            "z_mm": 0,
+                        },
+                    },
+                ]
+            )
+        setup = client.call(
+            "create_multipart_fem_analysis",
+            **doc,
+            regions=[
+                {"object_id": left, "material": values("Steel", 7850, 200_000)},
+                {"object_id": right, "material": values("Aluminum", 2700, 70_000)},
+            ],
+            max_element_size_mm=4,
+            boundaries=boundaries,
+            interfaces=[
+                {**interface, "dependent": dependent, "independent": independent}
+            ],
+            mesh_regions=[{"target": dependent, "element_size_mm": 3}],
+        )
+        run = start_fem_run(client, doc, setup["analysis_id"])
+        expected = expected_mm + (1000 / (100 * 10_000) if contact else 0)
+        assert math.isclose(
+            run["result"]["max_displacement_mm"], expected, rel_tol=0.06
+        ), run
+        support = next(
+            item
+            for item in run["result"]["reactions"]
+            if item["node_set"].startswith("FIXED")
+        )
+        assert math.isclose(
+            support["force_n"][0], 1000 if contact else -1000, rel_tol=1e-4
+        ), support
+        client.call(
+            "set_object_placement",
+            **target,
+            translation_mm={"x": 20.002, "y": 0, "z": 0},
+        )
+        assert client.call("inspect_fem_run", **doc, run_id=run["run_id"])["stale"]
+        client.call(
+            "set_object_placement",
+            **target,
+            translation_mm={"x": 20.001, "y": 0, "z": 0},
+        )
+        print(
+            f"FEM {kind}: displacement {run['result']['max_displacement_mm']:.6f} mm, support reaction 1000 N."
+        )
+    path = str(directory / "FEM Interfaces.FCStd")
+    client.call("save_document_as", **doc, path=path)
+    close_document(client, doc["document_id"])
+    reopened = client.call("open_document", path=path)["document_id"]
+    rerun = start_fem_run(client, {"document_id": reopened}, setup["analysis_id"])
+    assert math.isclose(
+        rerun["result"]["max_displacement_mm"], expected, rel_tol=0.06
+    ), rerun
+    client.call("discard_document", document_id=reopened)
 
 
 def fem_workflow(client: Client, directory: Path) -> None:
@@ -3014,9 +3425,16 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         )
         if run_fem:
             fem_workflow(client, directory)
+            multipart_fem_workflow(client, directory)
         clamp_jaw_workflow(
-            client, directory, analyze=run_fem, machine=capabilities["cam_milling"]
+            client,
+            directory,
+            analyze=run_fem,
+            machine=capabilities["cam_milling"],
+            analyze_assembly=run_fem,
         )
+        if capabilities["cam_milling"]:
+            cam_setup_workflow(client, directory)
         standalone_part_workflow(client, directory)
         native_assembly_workflow(client, directory)
         advanced_design_workflow(client, directory)

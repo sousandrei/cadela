@@ -1,7 +1,14 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from .arguments import CommandError, element_name, number, request_parser
+from .arguments import (
+    CommandError,
+    element_name,
+    number,
+    request_parser,
+)
+
+WorkOffset = Literal["G54", "G55", "G56", "G57", "G58", "G59"]
 
 
 def _origin(value: object) -> tuple[float, float, float]:
@@ -33,6 +40,13 @@ class CreateCamJob:
     safe_above_stock_mm: float
     clearance_above_stock_mm: float
     rotation_deg: float = 0
+    work_offset: WorkOffset = "G54"
+    flip_z: bool = False
+    additional_model_ids: tuple[str, ...] = ()
+    fixture_ids: tuple[str, ...] = ()
+    stock_object_id: str | None = None
+    template_job_id: str | None = None
+    max_spindle_rpm: int | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +64,26 @@ class GenerateCamPaths(JobTarget):
 
 
 @dataclass(frozen=True)
+class ConfigureCamSetup(JobTarget):
+    origin_mm: tuple[float, float, float]
+    stock_side_mm: float
+    stock_top_mm: float
+    safe_above_stock_mm: float
+    clearance_above_stock_mm: float
+    work_offset: WorkOffset
+    rotation_deg: float = 0
+    flip_z: bool = False
+    fixture_ids: tuple[str, ...] = ()
+    stock_object_id: str | None = None
+    max_spindle_rpm: int | None = None
+
+
+@dataclass(frozen=True)
+class SimulateCamStock(JobTarget):
+    chord_error_mm: float = 0.1
+
+
+@dataclass(frozen=True)
 class AddCamTool(JobTarget):
     kind: Literal["end_mill", "drill"]
     tool_number: int
@@ -60,6 +94,22 @@ class AddCamTool(JobTarget):
     plunge_mm_min: float
     rapid_mm_min: float
     spindle_rpm: int
+    tool_bit_path: str | None = None
+    tool_asset_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ListCamToolAssets:
+    kind: Literal["toolbit", "shape", "library"]
+    store: Literal["local", "builtin"]
+    offset: int = 0
+    limit: int = 40
+
+
+@dataclass(frozen=True)
+class ExportCamToolBit(JobTarget):
+    tool_id: str
+    path: str
 
 
 @dataclass(frozen=True)
@@ -71,6 +121,9 @@ class SetCamOperation(JobTarget):
     final_z_mm: float
     step_down_mm: float | None = None
     operation_id: str | None = None
+    object_id: str | None = None
+    active: bool = True
+    start_xy_mm: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -90,13 +143,30 @@ class PostprocessCamJob(JobTarget):
     postprocessor: Literal["linuxcnc"]
     units: Literal["mm", "inch"]
     path: str
+    operation_ids: tuple[str, ...] = ()
+
+
+def _ids(value: object) -> tuple[str, ...]:
+    return tuple(_names(value))
+
+
+def _start_xy(value: object) -> tuple[float, float]:
+    if not isinstance(value, list) or len(value) != 2:
+        raise CommandError(
+            "invalid_arguments", "Use a start point with two coordinates."
+        )
+    return number(value[0], "X"), number(value[1], "Y")
 
 
 Request = (
     CreateCamJob
+    | ConfigureCamSetup
+    | SimulateCamStock
     | InspectCamJob
     | GenerateCamPaths
     | AddCamTool
+    | ListCamToolAssets
+    | ExportCamToolBit
     | SetCamOperation
     | OrderCamOperations
     | InspectCamPath
@@ -104,14 +174,24 @@ Request = (
 )
 
 PARSERS = {
-    "create_cam_job": request_parser(CreateCamJob, origin_mm=_origin),
+    "create_cam_job": request_parser(
+        CreateCamJob, origin_mm=_origin, additional_model_ids=_ids, fixture_ids=_ids
+    ),
+    "configure_cam_setup": request_parser(
+        ConfigureCamSetup, origin_mm=_origin, fixture_ids=_ids
+    ),
+    "simulate_cam_stock": request_parser(SimulateCamStock),
     "inspect_cam_job": request_parser(InspectCamJob),
     "generate_cam_paths": request_parser(GenerateCamPaths),
     "add_cam_tool": request_parser(AddCamTool),
+    "list_cam_tool_assets": request_parser(ListCamToolAssets),
+    "export_cam_tool_bit": request_parser(ExportCamToolBit),
     "set_cam_operation": request_parser(
-        SetCamOperation, faces=lambda value: _names(value, faces=True)
+        SetCamOperation,
+        faces=lambda value: _names(value, faces=True),
+        start_xy_mm=_start_xy,
     ),
     "order_cam_operations": request_parser(OrderCamOperations, operation_ids=_names),
     "inspect_cam_path": request_parser(InspectCamPath),
-    "postprocess_cam_job": request_parser(PostprocessCamJob),
+    "postprocess_cam_job": request_parser(PostprocessCamJob, operation_ids=_ids),
 }

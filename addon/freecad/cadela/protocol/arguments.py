@@ -130,7 +130,7 @@ def _named_parser(annotation: object, name: str) -> _FieldParser:
 
 
 def request_parser(
-    target: type[_Request], **overrides: _FieldParser
+    target: type[_Request], /, **overrides: _FieldParser
 ) -> Callable[[object], _Request]:
     if not is_dataclass(target):
         raise TypeError("Bridge requests must be dataclasses.")

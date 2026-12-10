@@ -1,4 +1,6 @@
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TypeVar
 from uuid import UUID
 
 from .arguments import (
@@ -55,6 +57,72 @@ class CreateFemAnalysis:
 
 
 @dataclass(frozen=True)
+class MaterialValues:
+    kind: str
+    properties: ElasticMaterial
+
+
+@dataclass(frozen=True)
+class MaterialCard:
+    kind: str
+    material_uuid: str
+
+
+@dataclass(frozen=True)
+class SolidRegion:
+    object_id: str
+    material: MaterialValues | MaterialCard
+
+
+@dataclass(frozen=True)
+class ScopedBoundary:
+    object_id: str
+    boundary: Boundary
+
+
+@dataclass(frozen=True)
+class ComponentFace:
+    object_id: str
+    face: str
+
+
+@dataclass(frozen=True)
+class Interface:
+    kind: str
+    dependent: ComponentFace
+    independent: ComponentFace
+
+
+@dataclass(frozen=True)
+class Tie(Interface):
+    tolerance_mm: float
+
+
+@dataclass(frozen=True)
+class Contact(Interface):
+    normal_stiffness_mpa_per_mm: float
+    adjust_mm: float = 0
+    friction_coefficient: float | None = None
+    tangential_stiffness_mpa_per_mm: float | None = None
+
+
+@dataclass(frozen=True)
+class MeshRegion:
+    target: ComponentFace
+    element_size_mm: float
+
+
+@dataclass(frozen=True)
+class CreateMultipartFemAnalysis:
+    document_id: str
+    regions: tuple[SolidRegion, ...]
+    max_element_size_mm: float
+    boundaries: tuple[ScopedBoundary, ...]
+    interfaces: tuple[Tie | Contact, ...]
+    mesh_regions: tuple[MeshRegion, ...] = ()
+
+
+@dataclass(frozen=True)
 class StartFemAnalysis:
     document_id: str
     analysis_id: str
@@ -101,10 +169,14 @@ def _face(value: object) -> str:
     return face
 
 
+def _boundary(value: object) -> Boundary:
+    return _BOUNDARIES[tagged_kind(value, tuple(_BOUNDARIES))](value)
+
+
 def _boundaries(value: object) -> list[Boundary]:
     if not isinstance(value, list) or not 2 <= len(value) <= 32:
         raise CommandError("invalid_arguments", "Supply 2 to 32 FEM boundaries.")
-    return [_BOUNDARIES[tagged_kind(item, tuple(_BOUNDARIES))](item) for item in value]
+    return [_boundary(item) for item in value]
 
 
 def _run_id(value: object) -> str:
@@ -133,8 +205,53 @@ _BOUNDARIES = {
     ),
 }
 
+_FACE = request_parser(ComponentFace, face=_face)
+_MATERIALS = {
+    "values": request_parser(
+        MaterialValues, properties=request_parser(ElasticMaterial)
+    ),
+    "card": request_parser(MaterialCard),
+}
+_INTERFACES = {
+    "tie": request_parser(
+        Tie, dependent=_FACE, independent=_FACE, tolerance_mm=_positive("tolerance_mm")
+    ),
+    "contact": request_parser(
+        Contact,
+        dependent=_FACE,
+        independent=_FACE,
+        normal_stiffness_mpa_per_mm=_positive("normal_stiffness_mpa_per_mm"),
+    ),
+}
+
+
+def _material(value: object) -> MaterialValues | MaterialCard:
+    return _MATERIALS[tagged_kind(value, tuple(_MATERIALS))](value)
+
+
+def _interface(value: object) -> Tie | Contact:
+    return _INTERFACES[tagged_kind(value, tuple(_INTERFACES))](value)
+
+
+_Item = TypeVar("_Item")
+
+
+def _items(
+    parser: Callable[[object], _Item], minimum: int, maximum: int
+) -> Callable[[object], tuple[_Item, ...]]:
+    def parse(value: object) -> tuple[_Item, ...]:
+        if not isinstance(value, list) or not minimum <= len(value) <= maximum:
+            raise CommandError(
+                "invalid_arguments", f"Supply a list of {minimum} to {maximum} entries."
+            )
+        return tuple(parser(item) for item in value)
+
+    return parse
+
+
 Request = (
     CreateFemAnalysis
+    | CreateMultipartFemAnalysis
     | StartFemAnalysis
     | InspectFemRun
     | CancelFemRun
@@ -143,6 +260,20 @@ Request = (
 )
 
 PARSERS = {
+    "create_multipart_fem_analysis": request_parser(
+        CreateMultipartFemAnalysis,
+        max_element_size_mm=_positive("max_element_size_mm"),
+        regions=_items(request_parser(SolidRegion, material=_material), 2, 12),
+        boundaries=_items(request_parser(ScopedBoundary, boundary=_boundary), 2, 32),
+        interfaces=_items(_interface, 1, 32),
+        mesh_regions=_items(
+            request_parser(
+                MeshRegion, target=_FACE, element_size_mm=_positive("element_size_mm")
+            ),
+            0,
+            32,
+        ),
+    ),
     "create_fem_analysis": request_parser(
         CreateFemAnalysis,
         material=request_parser(ElasticMaterial),

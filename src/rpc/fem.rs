@@ -73,6 +73,89 @@ pub(crate) struct CreateFemAnalysis {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum RegionMaterial {
+    Values { properties: ElasticMaterial },
+    Card { material_uuid: String },
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SolidRegion {
+    object_id: String,
+    material: RegionMaterial,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ScopedBoundary {
+    object_id: String,
+    boundary: Boundary,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ComponentFace {
+    object_id: String,
+    face: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Interface {
+    Tie {
+        dependent: ComponentFace,
+        independent: ComponentFace,
+        #[schemars(extend("exclusiveMinimum" = 0))]
+        tolerance_mm: f64,
+    },
+    Contact {
+        dependent: ComponentFace,
+        independent: ComponentFace,
+        #[schemars(extend("exclusiveMinimum" = 0))]
+        normal_stiffness_mpa_per_mm: f64,
+        #[serde(default)]
+        #[schemars(
+            range(min = 0),
+            description = "Initial surface adjustment tolerance in mm."
+        )]
+        adjust_mm: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        friction_coefficient: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tangential_stiffness_mpa_per_mm: Option<f64>,
+    },
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MeshRegion {
+    target: ComponentFace,
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    element_size_mm: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateMultipartFemAnalysis {
+    document_id: String,
+    #[schemars(
+        length(min = 2, max = 12),
+        description = "Distinct solid objects or placed component links in the document."
+    )]
+    regions: Vec<SolidRegion>,
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    max_element_size_mm: f64,
+    #[schemars(length(min = 2, max = 32))]
+    boundaries: Vec<ScopedBoundary>,
+    #[schemars(length(min = 1, max = 32))]
+    interfaces: Vec<Interface>,
+    #[serde(default)]
+    #[schemars(length(max = 32))]
+    mesh_regions: Vec<MeshRegion>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StartFemAnalysis {
     document_id: String,
@@ -134,6 +217,7 @@ pub(crate) fn is_fem(command: &Command) -> bool {
     matches!(
         command,
         Command::CreateFemAnalysis(_)
+            | Command::CreateMultipartFemAnalysis(_)
             | Command::StartFemAnalysis(_)
             | Command::InspectFemRun(_)
             | Command::CancelFemRun(_)
@@ -146,25 +230,16 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
     let document_id = match command {
         Command::CreateFemAnalysis(args) => {
             ensure!(valid_id(&args.object_id), "use a valid solid object ID");
-            let material = &args.material;
-            ensure!(
-                valid_id(&material.name)
-                    && material.name.chars().count() <= 80
-                    && material
-                        .name
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
-                    && positive(material.density_kg_m3)
-                    && positive(material.youngs_modulus_mpa)
-                    && material.poisson_ratio > -1.0
-                    && material.poisson_ratio < 0.5,
-                "use valid elastic material properties and a solver-safe material name"
-            );
+            validate_material(&args.material)?;
             ensure!(
                 positive(args.max_element_size_mm),
                 "use a positive mesh element size"
             );
-            validate_boundaries(&args.boundaries)?;
+            validate_boundaries(args.boundaries.iter().map(|boundary| ("", boundary)))?;
+            &args.document_id
+        }
+        Command::CreateMultipartFemAnalysis(args) => {
+            validate_multipart(args)?;
             &args.document_id
         }
         Command::StartFemAnalysis(args) => {
@@ -214,17 +289,161 @@ fn validate_run_id(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_boundaries(boundaries: &[Boundary]) -> Result<()> {
+fn validate_material(material: &ElasticMaterial) -> Result<()> {
+    ensure!(
+        valid_id(&material.name)
+            && material.name.len() <= 80
+            && material
+                .name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'-' | b'_' | b'.'))
+            && positive(material.density_kg_m3)
+            && positive(material.youngs_modulus_mpa)
+            && material.poisson_ratio > -1.0
+            && material.poisson_ratio < 0.5,
+        "use valid elastic properties and a solver-safe material name"
+    );
+    Ok(())
+}
+
+fn validate_multipart(args: &CreateMultipartFemAnalysis) -> Result<()> {
+    ensure!(
+        (2..=12).contains(&args.regions.len()),
+        "use 2 to 12 solid regions"
+    );
+    ensure!(
+        positive(args.max_element_size_mm),
+        "use a positive mesh element size"
+    );
+    let mut ids = HashSet::new();
+    for region in &args.regions {
+        ensure!(
+            valid_id(&region.object_id) && ids.insert(region.object_id.as_str()),
+            "use distinct solid object IDs"
+        );
+        match &region.material {
+            RegionMaterial::Values { properties } => validate_material(properties)?,
+            RegionMaterial::Card { material_uuid } => ensure!(
+                Uuid::parse_str(material_uuid).is_ok_and(|id| id
+                    .hyphenated()
+                    .to_string()
+                    .eq_ignore_ascii_case(material_uuid)),
+                "use a hyphenated material UUID"
+            ),
+        }
+    }
+    ensure!(
+        args.boundaries
+            .iter()
+            .all(|item| ids.contains(item.object_id.as_str())),
+        "use boundaries on the listed solid regions"
+    );
+    validate_boundaries(
+        args.boundaries
+            .iter()
+            .map(|item| (item.object_id.as_str(), &item.boundary)),
+    )?;
+    ensure!(
+        (1..=32).contains(&args.interfaces.len()) && args.mesh_regions.len() <= 32,
+        "use 1 to 32 interfaces and up to 32 mesh regions"
+    );
+    let is_face = |target: &ComponentFace| {
+        ids.contains(target.object_id.as_str()) && element(&target.face, "Face")
+    };
+    let mut connections = Vec::new();
+    let mut pairs = HashSet::new();
+    for interface in &args.interfaces {
+        let (dependent, independent) = match interface {
+            Interface::Tie {
+                dependent,
+                independent,
+                tolerance_mm,
+            } => {
+                ensure!(positive(*tolerance_mm), "use a positive tie tolerance");
+                (dependent, independent)
+            }
+            Interface::Contact {
+                dependent,
+                independent,
+                normal_stiffness_mpa_per_mm,
+                adjust_mm,
+                friction_coefficient,
+                tangential_stiffness_mpa_per_mm,
+            } => {
+                ensure!(
+                    positive(*normal_stiffness_mpa_per_mm),
+                    "use positive contact normal stiffness"
+                );
+                ensure!(
+                    adjust_mm.is_finite() && *adjust_mm >= 0.0,
+                    "use a nonnegative initial contact adjustment"
+                );
+                ensure!(
+                    friction_coefficient.is_some() == tangential_stiffness_mpa_per_mm.is_some()
+                        && friction_coefficient.is_none_or(positive)
+                        && tangential_stiffness_mpa_per_mm.is_none_or(positive),
+                    "supply both positive friction and tangential stiffness or omit both for frictionless contact"
+                );
+                (dependent, independent)
+            }
+        };
+        ensure!(
+            is_face(dependent)
+                && is_face(independent)
+                && dependent.object_id != independent.object_id,
+            "use interface faces on different listed solids"
+        );
+        let mut pair = [
+            (&dependent.object_id, &dependent.face),
+            (&independent.object_id, &independent.face),
+        ];
+        pair.sort_unstable();
+        ensure!(pairs.insert(pair), "use each interface face pair once");
+        connections.push((dependent.object_id.as_str(), independent.object_id.as_str()));
+    }
+    let mut connected = HashSet::from([args.regions[0].object_id.as_str()]);
+    loop {
+        let count = connected.len();
+        for &(a, b) in &connections {
+            if connected.contains(a) || connected.contains(b) {
+                connected.extend([a, b]);
+            }
+        }
+        if connected.len() == count {
+            break;
+        }
+    }
+    ensure!(
+        connected.len() == ids.len(),
+        "connect all listed regions through interface pairs"
+    );
+    ensure!(
+        args.mesh_regions
+            .iter()
+            .all(|region| is_face(&region.target)
+                && positive(region.element_size_mm)
+                && region.element_size_mm <= args.max_element_size_mm),
+        "use positive local mesh sizes no larger than the global size on listed faces"
+    );
+    Ok(())
+}
+
+fn validate_boundaries<'a>(
+    boundaries: impl ExactSizeIterator<Item = (&'a str, &'a Boundary)>,
+) -> Result<()> {
     ensure!(
         (2..=32).contains(&boundaries.len()),
         "use 2 to 32 FEM boundaries"
     );
     let mut restraints = HashSet::new();
     let mut has_excitation = false;
-    for boundary in boundaries {
+    for (object, boundary) in boundaries {
         let face = match boundary {
             Boundary::Fixed { face } => {
-                ensure!(restraints.insert(face), "use one restraint per face");
+                ensure!(
+                    restraints.insert((object, face)),
+                    "use one restraint per face"
+                );
                 face
             }
             Boundary::Displacement {
@@ -238,7 +457,10 @@ fn validate_boundaries(boundaries: &[Boundary]) -> Result<()> {
                     axes.iter().any(Option::is_some),
                     "prescribe at least one displacement axis"
                 );
-                ensure!(restraints.insert(face), "use one restraint per face");
+                ensure!(
+                    restraints.insert((object, face)),
+                    "use one restraint per face"
+                );
                 has_excitation |= axes.into_iter().flatten().any(|value| value != 0.0);
                 face
             }

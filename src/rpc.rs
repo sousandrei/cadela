@@ -36,14 +36,19 @@ const MAX_CAPTURE_REPLY: u64 = 1536 * 1024;
 #[serde(tag = "command", content = "params", rename_all = "snake_case")]
 pub(crate) enum Command {
     CreateCamJob(cam::CreateCamJob),
+    ConfigureCamSetup(cam::ConfigureCamSetup),
+    SimulateCamStock(cam::SimulateCamStock),
     InspectCamJob(cam::CamJobTarget),
     AddCamTool(cam::AddCamTool),
+    ListCamToolAssets(cam::ListCamToolAssets),
+    ExportCamToolBit(cam::ExportCamToolBit),
     SetCamOperation(cam::SetCamOperation),
     OrderCamOperations(cam::OrderCamOperations),
     GenerateCamPaths(cam::CamJobTarget),
     InspectCamPath(cam::InspectCamPath),
     PostprocessCamJob(cam::PostprocessCamJob),
     CreateFemAnalysis(fem::CreateFemAnalysis),
+    CreateMultipartFemAnalysis(fem::CreateMultipartFemAnalysis),
     StartFemAnalysis(fem::StartFemAnalysis),
     InspectFemRun(fem::FemRunTarget),
     CancelFemRun(fem::FemRunTarget),
@@ -1215,7 +1220,10 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::MaterializeAssemblyExplodedView(_)
         | Command::ExportAssemblyBom(_)
         | Command::CreateFemAnalysis(_)
+        | Command::CreateMultipartFemAnalysis(_)
         | Command::CreateCamJob(_)
+        | Command::ConfigureCamSetup(_)
+        | Command::SimulateCamStock(_)
         | Command::AddCamTool(_)
         | Command::SetCamOperation(_)
         | Command::OrderCamOperations(_)

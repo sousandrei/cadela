@@ -43,6 +43,10 @@ pub(super) struct Capabilities {
     static_fem: bool,
     #[serde(default)]
     cam_milling: bool,
+    #[serde(default)]
+    cam_setups: bool,
+    #[serde(default)]
+    fem_interfaces: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
