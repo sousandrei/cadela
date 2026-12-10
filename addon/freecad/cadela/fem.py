@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import FreeCAD as App
 
-from . import document_files
+from . import document_files, fem_studies
 from .interchange import _export_file
 from .native import (
     private_documents,
@@ -69,6 +69,7 @@ class MeshSettings(TypedDict):
 
 
 class AnalysisInspection(Analysis):
+    analysis_type: str
     source_id: str
     region_object_ids: list[str]
     references: list[AnalysisReference]
@@ -128,15 +129,23 @@ class Run(TypedDict):
     calculix_version: str | None
     mesh: MeshSummary | None
     result: Summary | None
+    analysis_type: str | None
+    eigen_solution: fem_studies.EigenSolution | None
+    thermal_solution: fem_studies.ThermalSolution | None
+    increment_progress: fem_studies.IncrementProgress | None
     diagnostic: str | None
     log_tail: str
 
 
-class Node(TypedDict):
-    node_id: int
-    position_mm: Vector
+class NodeFields(TypedDict, total=False):
     displacement_mm: Vector
     von_mises_mpa: float
+    temperature_k: float
+
+
+class Node(NodeFields):
+    node_id: int
+    position_mm: Vector
 
 
 class Results(TypedDict):
@@ -191,6 +200,12 @@ class Job:
     mesh_snapshot: Any = None
     mesh: MeshSummary | None = None
     summary: Summary | None = None
+    analysis_type: str | None = None
+    eigen_solution: fem_studies.EigenSolution | None = None
+    thermal_solution: fem_studies.ThermalSolution | None = None
+    pure_heat: bool = False
+    track_increments: bool = False
+    increment_progress: fem_studies.IncrementProgress | None = None
     diagnostic: str | None = None
     log_tail: str = ""
     nodes: list[Node] = field(default_factory=list)
@@ -271,13 +286,15 @@ def create_analysis(args: fem.CreateFemAnalysis) -> Analysis:
     document_files._ensure_idle(document)
     if args.geometry is None:
         _validate_solid(source)
-    with undoable_transaction(document, "Create static FEM analysis"):
+    with undoable_transaction(document, "Create FEM analysis"):
         setup = create_setup(document, source, args.max_element_size_mm)
         if args.geometry is not None:
             configure(setup, args.geometry)
         material = ObjectsFem.makeMaterialSolid(document)
         material.Material = elastic_values(args.material)
         setup.analysis.addObject(material)
+        if args.study is not None:
+            fem_studies.configure(setup, material, args.study)
         for boundary in args.boundaries:
             setup.analysis.addObject(
                 _boundary_member(document, source, boundary, ObjectsFem)
@@ -355,13 +372,9 @@ def _setup(analysis: App.DocumentObject) -> Setup:
             "invalid_fem_analysis", "Keep one native Gmsh mesh and one CalculiX solver."
         )
     mesh, solver = meshes[0], solvers[0]
-    if (
-        solver.AnalysisType != "static"
-        or solver.GeometricalNonlinearity
-        or solver.MaterialNonlinearity
-    ):
+    if solver.AnalysisType not in {"static", "frequency", "buckling", "thermomech"}:
         raise CommandError(
-            "invalid_fem_analysis", "Use linear static settings for this analysis."
+            "invalid_fem_analysis", "Use a supported CalculiX analysis type."
         )
     return Setup(analysis, mesh, solver, mesh.Shape)
 
@@ -397,6 +410,11 @@ def _analysis_references(setup: Setup) -> list[AnalysisReference]:
             "Fem::ConstraintSelfWeight",
             "Fem::ConstraintCentrif",
         }:
+            properties.clear()
+        if (
+            member.TypeId == "Fem::ConstraintInitialTemperature"
+            and not member.References
+        ):
             properties.clear()
         if proxy_type == "Fem::ConstraintCentrif":
             properties.append(("RotationAxis", member.RotationAxis))
@@ -437,6 +455,7 @@ def inspect_analysis(args: fem.InspectFemAnalysis) -> AnalysisInspection:
         ),
         "truncated": len(references) > 256,
         "mesh_settings": _mesh_settings(setup),
+        "analysis_type": setup.solver.AnalysisType,
         "saved_result_ids": [
             item.Name
             for item in setup.analysis.InList
@@ -564,6 +583,16 @@ def _revision(setup: Setup) -> str:
         )
     for obj in sorted(setup.analysis.Group, key=lambda member: member.Name):
         signature.update(repr((obj.Name, obj.TypeId)).encode())
+        if (plasticity := getattr(obj, "Nonlinear", None)) is not None:
+            signature.update(
+                repr(
+                    (
+                        plasticity.MaterialModelNonlinearity,
+                        plasticity.Suppressed,
+                        plasticity.YieldPoints,
+                    )
+                ).encode()
+            )
         for name in sorted(obj.PropertiesList):
             if name in {
                 "FemMesh",
@@ -690,6 +719,14 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
     document = require_document(args.document_id)
     document_files._ensure_idle(document)
     setup = _setup(require_object(document, args.analysis_id))
+    if any(
+        getattr(getattr(member, "Proxy", None), "Type", "") == "Fem::MaterialReinforced"
+        for member in setup.analysis.Group
+    ):
+        raise CommandError(
+            "fem_reinforcement_unavailable",
+            "The native CalculiX writer does not emit a reinforcement model. Choose a verified material model.",
+        )
     shape = require_shape(setup.source)
     settings = _mesh_settings(setup)
     validate_element_order(setup, settings["element_order"])
@@ -773,6 +810,14 @@ def start_analysis(args: fem.StartFemAnalysis) -> Run:
             element_order=settings["element_order"],
             hex_divisions=divisions,
             expected_hex_count=expected_hex_count,
+            analysis_type=setup.solver.AnalysisType,
+            pure_heat=setup.solver.AnalysisType == "thermomech"
+            and setup.solver.ThermoMechType == "pure heat transfer",
+            track_increments=(
+                setup.solver.GeometricalNonlinearity
+                or setup.solver.MaterialNonlinearity
+                or setup.solver.AnalysisType == "thermomech"
+            ),
         )
         _launch(job, gmsh, ["-v", "3", "-", driver.model_file])
     except Exception:
@@ -1027,20 +1072,45 @@ def _read_solution(job: Job) -> None:
     from femresult.resulttools import calculate_von_mises
 
     deck = job.deck
-    if (
-        deck is None
-        or not deck.with_suffix(".frd").is_file()
-        or "Job finished" not in job.log_tail
-        or "*ERROR" in job.log_tail
-    ):
+    if deck is None or "Job finished" not in job.log_tail or "*ERROR" in job.log_tail:
         raise RuntimeError(
             "CalculiX did not complete successfully. See the solver log."
         )
+    if job.analysis_type in {"frequency", "buckling"}:
+        job.eigen_solution = fem_studies.read_eigen_solution(
+            deck.with_suffix(".dat"), job.analysis_type
+        )
+        return
+    if not deck.with_suffix(".frd").is_file():
+        raise RuntimeError("CalculiX did not produce an FRD result.")
     parsed = read_frd_result(str(deck.with_suffix(".frd")))
     positions = parsed["Nodes"]
     if not parsed["Results"] or not 0 < len(positions) <= MAX_NODES:
         raise RuntimeError("CalculiX did not produce a usable nodal result.")
     result = parsed["Results"][-1]
+    temperatures = result.get("temp", {})
+    if job.analysis_type == "thermomech":
+        if positions.keys() != temperatures.keys() or not all(
+            isfinite(value) for value in temperatures.values()
+        ):
+            raise RuntimeError(
+                "CalculiX returned incomplete or invalid nodal temperatures."
+            )
+        job.thermal_solution = {
+            "time_s": result["time"],
+            "min_temperature_k": min(temperatures.values()),
+            "max_temperature_k": max(temperatures.values()),
+        }
+    if job.pure_heat:
+        job.nodes = [
+            {
+                "node_id": node,
+                "position_mm": _vector(positions[node]),
+                "temperature_k": temperatures[node],
+            }
+            for node in sorted(positions)
+        ]
+        return
     displacements = result.get("disp", {})
     stresses = result.get("stress", {})
     if positions.keys() != displacements.keys() or positions.keys() != stresses.keys():
@@ -1066,6 +1136,9 @@ def _read_solution(job: Job) -> None:
         raise RuntimeError(
             "CalculiX did not produce finite displacement and stress results."
         )
+    if temperatures:
+        for node in job.nodes:
+            node["temperature_k"] = temperatures[node["node_id"]]
     job.summary = {
         "max_displacement_mm": max(
             hypot(*node["displacement_mm"]) for node in job.nodes
@@ -1097,6 +1170,10 @@ def _finish(job: Job, state: State) -> None:
         job.process.kill()
         job.process.wait(timeout=5)
     job.log_tail = _tail(job.log_path)
+    if job.track_increments and job.deck is not None:
+        job.increment_progress = fem_studies.read_increment(
+            job.deck.with_suffix(".sta")
+        )
     job.state = state
     job.mesh_driver = None
     try:
@@ -1139,6 +1216,7 @@ def advance_runs() -> None:
             job.diagnostic = str(error)[:2048]
             job.nodes.clear()
             job.summary = None
+            job.thermal_solution = None
             _finish(job, "failed")
 
 
@@ -1173,6 +1251,13 @@ def _stale(job: Job) -> bool:
 
 
 def _report(job: Job) -> Run:
+    if (
+        job.track_increments
+        and job.state == "running"
+        and job.deck is not None
+        and (progress := fem_studies.read_increment(job.deck.with_suffix(".sta")))
+    ):
+        job.increment_progress = progress
     return {
         "document_id": job.document_id,
         "analysis_id": job.analysis_id,
@@ -1191,6 +1276,10 @@ def _report(job: Job) -> Run:
         "calculix_version": job.calculix_version,
         "mesh": job.mesh,
         "result": job.summary,
+        "analysis_type": job.analysis_type,
+        "eigen_solution": job.eigen_solution,
+        "thermal_solution": job.thermal_solution,
+        "increment_progress": job.increment_progress,
         "diagnostic": job.diagnostic,
         "log_tail": _tail(job.log_path) if job.state == "running" else job.log_tail,
     }
@@ -1220,13 +1309,14 @@ def _completed(args: fem.RunTarget) -> Job:
     job = _job(args)
     if job.state != "completed" or job.summary is None:
         raise CommandError(
-            "fem_results_unavailable", "Choose a completed FEM solver run."
+            "fem_results_unavailable",
+            "Choose a completed FEM run with mechanical results.",
         )
     return job
 
 
 def read_results(args: fem.ReadFemResults) -> Results:
-    job = _completed(args)
+    job = _completed_fields(args)
     end = args.offset + min(100, max(1, args.limit))
     return {
         "stale": _stale(job),
@@ -1237,31 +1327,32 @@ def read_results(args: fem.ReadFemResults) -> Results:
 
 
 def export_results(args: fem.ExportFemResults) -> ResultsFile:
-    job = _completed(args)
+    job = _completed_fields(args)
+    columns = ["node_id", "x_mm", "y_mm", "z_mm"]
+    if not job.pure_heat:
+        columns.extend(("ux_mm", "uy_mm", "uz_mm", "von_mises_mpa"))
+    if job.thermal_solution:
+        columns.append("temperature_k")
     with (
         _export_file(args.path, (".csv",)) as (staged, path),
         staged.open("w", encoding="utf-8", newline="") as stream,
     ):
         writer = csv.writer(stream)
-        writer.writerow(
-            (
-                "node_id",
-                "x_mm",
-                "y_mm",
-                "z_mm",
-                "ux_mm",
-                "uy_mm",
-                "uz_mm",
-                "von_mises_mpa",
-            )
-        )
+        writer.writerow(columns)
         for node in job.nodes:
-            writer.writerow(
-                (
-                    node["node_id"],
-                    *node["position_mm"],
-                    *node["displacement_mm"],
-                    node["von_mises_mpa"],
-                )
-            )
+            row = [node["node_id"], *node["position_mm"]]
+            if not job.pure_heat:
+                row.extend((*node["displacement_mm"], node["von_mises_mpa"]))
+            if job.thermal_solution:
+                row.append(node["temperature_k"])
+            writer.writerow(row)
     return {"path": str(path), "size_bytes": path.stat().st_size, "stale": _stale(job)}
+
+
+def _completed_fields(args: fem.RunTarget) -> Job:
+    job = _job(args)
+    if job.state != "completed" or not job.nodes:
+        raise CommandError(
+            "fem_results_unavailable", "Choose a completed FEM run with nodal fields."
+        )
+    return job

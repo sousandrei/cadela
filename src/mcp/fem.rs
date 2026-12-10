@@ -40,6 +40,8 @@ struct AnalysisInspection {
     #[serde(flatten)]
     analysis: Analysis,
     source_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    analysis_type: Option<String>,
     region_object_ids: Vec<String>,
     references: Vec<AnalysisReference>,
     missing_reference_count: u32,
@@ -130,6 +132,44 @@ struct Summary {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+struct ModalFrequency {
+    mode: u32,
+    frequency_hz: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct BucklingFactor {
+    mode: u32,
+    load_factor: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct EigenSolution {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    frequencies: Vec<ModalFrequency>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    buckling_factors: Vec<BucklingFactor>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ThermalSolution {
+    time_s: f64,
+    min_temperature_k: f64,
+    max_temperature_k: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct IncrementProgress {
+    step: u32,
+    increment: u32,
+    attempt: u32,
+    iterations: u32,
+    total_time_s: f64,
+    increment_size_s: f64,
+    accepted: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(super) struct Run {
     document_id: String,
     analysis_id: Option<String>,
@@ -151,6 +191,14 @@ pub(super) struct Run {
     calculix_version: Option<String>,
     mesh: Option<MeshSummary>,
     result: Option<Summary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    analysis_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    eigen_solution: Option<EigenSolution>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thermal_solution: Option<ThermalSolution>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    increment_progress: Option<IncrementProgress>,
     diagnostic: Option<String>,
     log_tail: String,
 }
@@ -159,8 +207,12 @@ pub(super) struct Run {
 struct NodeResult {
     node_id: u32,
     position_mm: [f64; 3],
-    displacement_mm: [f64; 3],
-    von_mises_mpa: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    displacement_mm: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    von_mises_mpa: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature_k: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -441,7 +493,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Create an editable linear static FreeCAD analysis for a solid, beam, truss, shell, or 2D surface. Supply an elastic material, mesh size, and restraints and loads. Discover vertex, edge, or face IDs with list_subelements.",
+        description = "Create an editable FreeCAD static, modal, buckling, thermal, thermoelastic, or nonlinear study. Supply a material, mesh size, and boundary conditions. Discover vertex, edge, or face IDs with list_subelements.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn create_fem_analysis(
@@ -452,7 +504,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Start a linear static FEM run on a snapshot of a native analysis. Optionally override the maximum mesh size for a convergence check. Poll inspect_fem_run with the returned run ID.",
+        description = "Start a FEM run on a snapshot of a native analysis. Optionally override the maximum mesh size for a convergence check. Poll inspect_fem_run with the returned run ID.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn start_fem_analysis(

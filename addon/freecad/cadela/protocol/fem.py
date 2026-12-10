@@ -190,6 +190,100 @@ MechanicalCondition = (
 
 
 @dataclass(frozen=True)
+class EigenStudy:
+    kind: Literal["modal", "buckling"]
+    modes: int
+
+
+@dataclass(frozen=True)
+class Increments:
+    duration_s: float
+    initial_increment_s: float
+    min_increment_s: float
+    max_increment_s: float
+    max_increments: int
+
+
+@dataclass(frozen=True)
+class ThermalMaterial:
+    conductivity_w_m_k: float
+    specific_heat_j_kg_k: float
+    expansion_per_k: float
+
+
+@dataclass(frozen=True)
+class Temperature:
+    kind: Literal["temperature"]
+    face: str
+    temperature_k: float
+
+
+@dataclass(frozen=True)
+class Flux:
+    kind: Literal["flux"]
+    face: str
+    inward_w_m2: float
+
+
+@dataclass(frozen=True)
+class Convection:
+    kind: Literal["convection"]
+    face: str
+    ambient_temperature_k: float
+    coefficient_w_m2_k: float
+
+
+@dataclass(frozen=True)
+class Radiation:
+    kind: Literal["radiation"]
+    face: str
+    ambient_temperature_k: float
+    emissivity: float
+
+
+@dataclass(frozen=True)
+class BodyHeat:
+    kind: Literal["body_heat"]
+    total_power_w: float
+
+
+ThermalCondition = Temperature | Flux | Convection | Radiation | BodyHeat
+
+
+@dataclass(frozen=True)
+class ThermalStudy:
+    kind: Literal["thermal"]
+    material: ThermalMaterial
+    initial_temperature_k: float
+    conditions: tuple[ThermalCondition, ...]
+    coupling: Literal["heat_transfer", "coupled", "uncoupled"] = "heat_transfer"
+    transient: Increments | None = None
+
+
+@dataclass(frozen=True)
+class YieldPoint:
+    stress_mpa: float
+    plastic_strain: float
+
+
+@dataclass(frozen=True)
+class Plasticity:
+    hardening: Literal["isotropic", "kinematic"]
+    points: tuple[YieldPoint, ...]
+
+
+@dataclass(frozen=True)
+class NonlinearStudy:
+    kind: Literal["nonlinear"]
+    increments: Increments
+    geometric_nonlinearity: bool = False
+    plasticity: Plasticity | None = None
+
+
+Study = EigenStudy | ThermalStudy | NonlinearStudy
+
+
+@dataclass(frozen=True)
 class CreateFemAnalysis:
     document_id: str
     object_id: str
@@ -198,6 +292,7 @@ class CreateFemAnalysis:
     boundaries: list[Boundary]
     geometry: StructuralGeometry | None = None
     mechanical_conditions: tuple[MechanicalCondition, ...] = ()
+    study: Study | None = None
 
 
 @dataclass(frozen=True)
@@ -379,8 +474,8 @@ def _boundary(value: object) -> Boundary:
 
 
 def _boundaries(value: object) -> list[Boundary]:
-    if not isinstance(value, list) or not 1 <= len(value) <= 32:
-        raise CommandError("invalid_arguments", "Supply 1 to 32 FEM boundaries.")
+    if not isinstance(value, list) or len(value) > 32:
+        raise CommandError("invalid_arguments", "Supply up to 32 FEM boundaries.")
     return [_boundary(item) for item in value]
 
 
@@ -518,6 +613,44 @@ def _items(
     return parse
 
 
+_THERMAL_CONDITIONS = {
+    "temperature": request_parser(Temperature, face=_face),
+    "flux": request_parser(Flux, face=_face),
+    "convection": request_parser(Convection, face=_face),
+    "radiation": request_parser(Radiation, face=_face),
+    "body_heat": request_parser(BodyHeat),
+}
+
+
+def _thermal_condition(value: object) -> ThermalCondition:
+    return _THERMAL_CONDITIONS[tagged_kind(value, tuple(_THERMAL_CONDITIONS))](value)
+
+
+_INCREMENTS = request_parser(Increments)
+_EIGEN_STUDY = request_parser(EigenStudy)
+_STUDIES = {
+    "modal": _EIGEN_STUDY,
+    "buckling": _EIGEN_STUDY,
+    "thermal": request_parser(
+        ThermalStudy,
+        material=request_parser(ThermalMaterial),
+        conditions=_items(_thermal_condition, 1, 32),
+        transient=_INCREMENTS,
+    ),
+    "nonlinear": request_parser(
+        NonlinearStudy,
+        increments=_INCREMENTS,
+        plasticity=request_parser(
+            Plasticity, points=_items(request_parser(YieldPoint), 2, 64)
+        ),
+    ),
+}
+
+
+def _study(value: object) -> Study:
+    return _STUDIES[tagged_kind(value, tuple(_STUDIES))](value)
+
+
 Request = (
     CreateFemAnalysis
     | CreateMultipartFemAnalysis
@@ -557,6 +690,7 @@ PARSERS = {
         boundaries=_boundaries,
         geometry=_geometry,
         mechanical_conditions=_items(_mechanical, 0, 32),
+        study=_study,
     ),
     "start_fem_analysis": request_parser(
         StartFemAnalysis, max_element_size_mm=_positive("max_element_size_mm")

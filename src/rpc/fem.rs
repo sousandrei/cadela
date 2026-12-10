@@ -1,4 +1,5 @@
 mod structural;
+mod studies;
 
 use std::collections::HashSet;
 
@@ -11,6 +12,7 @@ use self::structural::{
     MechanicalCondition, StructuralGeometry, SurfaceModel, validate_mechanical_conditions,
     validate_structural_geometry,
 };
+use self::studies::{Coupling, Study};
 
 use super::{
     Command,
@@ -94,13 +96,15 @@ pub(crate) struct CreateFemAnalysis {
         description = "Object ID of a solid, beam or truss centerline, or shell or 2D face."
     )]
     object_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    study: Option<Study>,
     #[schemars(description = "Element section or surface model. Omit for a solid analysis.")]
     #[serde(skip_serializing_if = "Option::is_none")]
     geometry: Option<StructuralGeometry>,
     material: ElasticMaterial,
     #[schemars(extend("exclusiveMinimum" = 0))]
     max_element_size_mm: f64,
-    #[schemars(length(min = 1, max = 32))]
+    #[schemars(length(max = 32))]
     boundaries: Vec<Boundary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 32))]
@@ -373,12 +377,44 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 &args.mechanical_conditions,
                 args.geometry.as_ref(),
             )?;
-            validate_boundaries(
-                args.boundaries.iter().map(|boundary| ("", boundary)),
-                args.geometry.as_ref(),
-                false,
-                has_load,
-            )?;
+            if let Some(study) = &args.study {
+                study.validate()?;
+            }
+            let modal = matches!(args.study, Some(Study::Modal { .. }));
+            if modal {
+                ensure!(
+                    args.mechanical_conditions.is_empty(),
+                    "use only zero restraints for an unloaded modal study"
+                );
+            }
+            let thermal = matches!(args.study, Some(Study::Thermal { .. }));
+            let pure_heat = matches!(
+                args.study,
+                Some(Study::Thermal {
+                    coupling: Coupling::HeatTransfer,
+                    ..
+                })
+            );
+            if thermal {
+                ensure!(
+                    args.geometry.is_none(),
+                    "choose a solid for thermal studies"
+                );
+            }
+            if pure_heat {
+                ensure!(
+                    args.boundaries.is_empty() && args.mechanical_conditions.is_empty(),
+                    "use only thermal conditions for pure heat transfer"
+                );
+            } else {
+                validate_boundaries(
+                    args.boundaries.iter().map(|boundary| ("", boundary)),
+                    args.geometry.as_ref(),
+                    false,
+                    has_load || thermal,
+                    modal,
+                )?;
+            }
             &args.document_id
         }
         Command::CreateMultipartFemAnalysis(args) => {
@@ -549,6 +585,7 @@ fn validate_multipart(args: &CreateMultipartFemAnalysis) -> Result<()> {
         None,
         true,
         false,
+        false,
     )?;
     ensure!(
         (1..=32).contains(&args.interfaces.len()) && args.mesh_regions.len() <= 32,
@@ -640,6 +677,7 @@ fn validate_boundaries<'a>(
     geometry: Option<&StructuralGeometry>,
     multipart: bool,
     has_external_load: bool,
+    modal: bool,
 ) -> Result<()> {
     ensure!(
         (1..=32).contains(&boundaries.len()),
@@ -769,8 +807,12 @@ fn validate_boundaries<'a>(
         );
     }
     ensure!(
-        !restraints.is_empty() && has_excitation,
+        !restraints.is_empty() && (has_excitation || modal),
         "use at least one restraint and a load or nonzero prescribed displacement"
+    );
+    ensure!(
+        !modal || !has_excitation,
+        "use only zero restraints for an unloaded modal study"
     );
     Ok(())
 }
