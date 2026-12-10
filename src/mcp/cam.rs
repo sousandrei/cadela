@@ -121,6 +121,15 @@ struct Dressups {
     plunge_step_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     probe_map_size: Option<[u8; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drag_knife: Option<DragKnife>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct DragKnife {
+    blade_offset_mm: f64,
+    pivot_lift_mm: f64,
+    corner_angle_deg: f64,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -363,7 +372,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Create or update a native FreeCAD CAM operation. Use list_subelements on the original solid to pick faces or edges, and use setup coordinates for machining depths and slot endpoints.",
+        description = "Create or update a FreeCAD CAM operation. Use list_subelements to pick geometry. Use setup coordinates for depths, slot endpoints, and custom G0/G1 motion. Knife profiles require a drag-knife tool and dress-up before generation.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn set_cam_operation(
@@ -374,7 +383,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Set native CAM dogbones, tangent leads, holding tabs, ramps, plunge milling, mirrors, arrays, solid boundaries, or probe-map Z correction. Omitted dress-ups are removed. Generate the job before posting.",
+        description = "Set CAM dogbones, tangent leads, holding tabs, ramps, plunge milling, mirrors, arrays, solid boundaries, drag-knife swivel compensation, or probe-map Z correction. Omitted dress-ups are removed. Generate the job before posting.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn set_cam_dressups(

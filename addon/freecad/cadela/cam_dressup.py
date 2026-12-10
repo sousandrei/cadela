@@ -40,6 +40,7 @@ class ExtraDressups(TypedDict, total=False):
     boundary_object_id: str
     plunge_step_mm: float
     probe_map_size: tuple[int, int]
+    drag_knife: dict[str, float]
 
 
 class Dressups(ExtraDressups):
@@ -117,6 +118,12 @@ def settings(layers: list[App.DocumentObject]) -> Dressups:
             result["plunge_step_mm"] = layer.StepOver.Value
         elif kind == "probe_map":
             result["probe_map_size"] = (len(layer.GridX), len(layer.GridY))
+        elif kind == "drag_knife":
+            result["drag_knife"] = {
+                "blade_offset_mm": layer.offset,
+                "pivot_lift_mm": layer.CadelaPivotLift,
+                "corner_angle_deg": layer.filterAngle.Value,
+            }
     return result
 
 
@@ -124,6 +131,19 @@ def _new(
     job: App.DocumentObject, base: App.DocumentObject, kind: str
 ) -> App.DocumentObject:
     from . import cam
+
+    if kind == "drag_knife":
+        from . import cam_drag_knife
+
+        path = job.Document.addObject("Path::FeaturePython", "DressupDragKnife")
+        cam_drag_knife.DragKnife(path)
+        path.Base = base
+        cam._property(path, "String", "CadelaDressupKind", kind)
+        cam._property(path, "Link", "ToolController", chain(base)[0].ToolController)
+        job.Proxy.addOperation(path, base, True)
+        cam_drag_knife.native.ViewProviderDressup(path.ViewObject)
+        base.ViewObject.Visibility = False
+        return path
 
     if kind == "probe_map":
         from . import cam_probe_map
@@ -216,6 +236,22 @@ def _remove(
 def prepare(job: App.DocumentObject, layer: App.DocumentObject) -> None:
     from . import cam
 
+    if layer.CadelaDressupKind == "drag_knife":
+        if not (
+            0.01 <= layer.CadelaPivotLift < job.CadelaSafeOffset
+            and 0.01 <= layer.offset <= 10
+            and 1 <= layer.filterAngle.Value <= 179
+        ):
+            raise CommandError(
+                "invalid_cam_drag_knife",
+                "Use a blade offset from 0.01 to 10 mm, a corner angle from 1 to 179 degrees, and a positive pivot lift below the safe plane.",
+            )
+        pivot = job.Stock.Shape.BoundBox.ZMax + layer.CadelaPivotLift
+        if layer.pivotheight != pivot:
+            layer.pivotheight = pivot
+        if layer.ToolController != layer.Base.ToolController:
+            layer.ToolController = layer.Base.ToolController
+        return
     if layer.CadelaDressupKind == "probe_map":
         tool = chain(layer.Base)[0].ToolController
         if not hasattr(layer, "ToolController"):
@@ -280,6 +316,26 @@ def configure(args: requests.SetCamDressups) -> cam.Operation:
     top = operation_member(job, args.operation_id)
     base, layers = chain(top)
     kind = getattr(base, "CadelaOperationKind", "")
+    if args.drag_knife is not None and kind != "knife_profile":
+        raise CommandError("invalid_cam_dressup", "Choose a knife profile operation.")
+    if kind in ("knife_profile", "custom_motion") and any(
+        option is not None
+        for option in (
+            args.ramp_angle_deg,
+            args.lead,
+            args.tabs,
+            args.dogbone,
+            args.array,
+            args.mirror,
+            args.boundary_object_id,
+            args.plunge_step_mm,
+            args.probe_map,
+        )
+    ):
+        raise CommandError(
+            "invalid_cam_dressup",
+            "Use the dedicated drag-knife dress-up for knife profiles and keep custom motion unmodified.",
+        )
     contour = any(
         item is not None
         for item in (
@@ -321,6 +377,14 @@ def configure(args: requests.SetCamDressups) -> cam.Operation:
     with cam._active(document), undoable_transaction(document, "Set CAM dress-ups"):
         if layers:
             _remove(job, top, base, layers)
+        if args.drag_knife is not None:
+            current = _new(job, current, "drag_knife")
+            current.offset = args.drag_knife.blade_offset_mm
+            current.filterAngle = args.drag_knife.corner_angle_deg
+            cam._property(
+                current, "Float", "CadelaPivotLift", args.drag_knife.pivot_lift_mm
+            )
+            prepare(job, current)
         if args.dogbone is not None:
             current = _new(job, current, "dogbone")
             current.Style = BONE_STYLES[args.dogbone.style]
@@ -404,5 +468,6 @@ def configure(args: requests.SetCamDressups) -> cam.Operation:
         if base.Active:
             for layer in chain(current)[1]:
                 verify(layer)
-            cam._audit(current)
+            if kind != "knife_profile" or args.drag_knife is not None:
+                cam._audit(current)
     return cam._operation(current, stale=True)

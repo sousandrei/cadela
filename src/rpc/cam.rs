@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Command,
+    cam_motion::MotionBlock,
     validation::{absolute_file, valid_id},
 };
 
@@ -122,6 +123,7 @@ enum ToolKind {
     VBit,
     Chamfer,
     Probe,
+    DragKnife,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -208,6 +210,8 @@ enum OperationKind {
     Flute,
     PlanarSurface,
     Probe,
+    KnifeProfile,
+    CustomMotion,
     FromShape,
 }
 
@@ -270,6 +274,13 @@ pub(crate) struct SetCamOperation {
     start_xy_mm: Option<[f64; 2]>,
     tool_id: String,
     kind: OperationKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        with = "Option<String>",
+        length(max = 8192),
+        description = "Required for custom_motion. Up to 128 absolute G0/G1 lines in setup millimeters, with space-separated XYZ words and explicit F in mm/min on every G1. Begin and end with vertical G0 at clearance. Set X and Y using G0 before feeding."
+    )]
+    motion_nc: Option<MotionBlock>,
     #[serde(default)]
     #[schemars(
         length(max = 64),
@@ -567,7 +578,8 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             );
             ensure!(
                 (1..=999).contains(&args.tool_number)
-                    && (args.spindle_rpm == 0) == matches!(args.kind, ToolKind::Probe)
+                    && (args.spindle_rpm == 0)
+                        == matches!(args.kind, ToolKind::Probe | ToolKind::DragKnife)
                     && [
                         args.diameter_mm,
                         args.cut_length_mm,
@@ -649,7 +661,15 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             );
             let outline = !args.edges.is_empty();
             let count = args.faces.len();
+            ensure!(
+                args.motion_nc.is_some() == (args.kind == OperationKind::CustomMotion),
+                "supply motion_nc only for a custom motion operation"
+            );
             match args.kind {
+                OperationKind::CustomMotion => ensure!(
+                    count == 0 && !outline && !args.whole_model && args.object_id.is_none(),
+                    "custom motion uses setup coordinates without a geometry selection"
+                ),
                 OperationKind::Face | OperationKind::Probe => ensure!(
                     count == 0 && !outline && !args.whole_model,
                     "facing and probing use the stock geometry without selected faces"
@@ -660,7 +680,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 OperationKind::ThreadMill => {
                     ensure!(count == 1, "select one internal cylindrical pilot wall")
                 }
-                OperationKind::Profile => {
+                OperationKind::Profile | OperationKind::KnifeProfile => {
                     ensure!(
                         count == 1 || outline || args.whole_model,
                         "select one outline face, outline edges, or the whole model"
@@ -740,13 +760,14 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                         | OperationKind::ThreadMill
                         | OperationKind::Deburr
                         | OperationKind::Probe
+                        | OperationKind::CustomMotion
                 ) {
                     args.step_down_mm.is_none()
                 } else {
                     args.step_down_mm
                         .is_some_and(|step| positive(step) && depth / step <= MAX_DEPTH_PASSES)
                 },
-                "use a positive step down with at most {MAX_DEPTH_PASSES} depth passes, or omit it for drilling, tapping, thread milling, and deburring"
+                "use a positive step down with at most {MAX_DEPTH_PASSES} depth passes when supported by the operation"
             );
             ensure!(
                 args.peck_depth_mm.is_none_or(|peck| {

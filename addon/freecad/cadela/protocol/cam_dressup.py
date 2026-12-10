@@ -52,6 +52,13 @@ class ProbeMap:
 
 
 @dataclass(frozen=True)
+class DragKnife:
+    blade_offset_mm: float
+    pivot_lift_mm: float
+    corner_angle_deg: float
+
+
+@dataclass(frozen=True)
 class SetCamDressups(JobTarget):
     operation_id: str
     ramp_angle_deg: float | None = None
@@ -63,6 +70,7 @@ class SetCamDressups(JobTarget):
     boundary_object_id: str | None = None
     plunge_step_mm: float | None = None
     probe_map: ProbeMap | None = None
+    drag_knife: DragKnife | None = None
 
 
 def _point(value: object) -> tuple[float, float]:
@@ -82,6 +90,7 @@ parse = request_parser(
     dogbone=request_parser(Dogbone),
     array=request_parser(Array, step_xy_mm=_point),
     mirror=request_parser(Mirror),
+    drag_knife=request_parser(DragKnife),
     probe_map=request_parser(
         ProbeMap,
         x_mm=_items(_coordinate, 2, 32),

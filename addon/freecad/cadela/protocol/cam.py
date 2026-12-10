@@ -7,6 +7,7 @@ from .arguments import (
     number,
     request_parser,
 )
+from .fem import _items
 
 WorkOffset = Literal["G54", "G55", "G56", "G57", "G58", "G59"]
 
@@ -86,7 +87,14 @@ class SimulateCamStock(JobTarget):
 @dataclass(frozen=True)
 class AddCamTool(JobTarget):
     kind: Literal[
-        "end_mill", "drill", "tap", "thread_mill", "v_bit", "chamfer", "probe"
+        "end_mill",
+        "drill",
+        "tap",
+        "thread_mill",
+        "v_bit",
+        "chamfer",
+        "probe",
+        "drag_knife",
     ]
     tool_number: int
     diameter_mm: float
@@ -129,6 +137,15 @@ class ProbeGrid:
 
 
 @dataclass(frozen=True)
+class Motion:
+    code: Literal["G0", "G1"]
+    x: float | None = None
+    y: float | None = None
+    z: float | None = None
+    feed_mm_min: float | None = None
+
+
+@dataclass(frozen=True)
 class SetCamOperation(JobTarget):
     tool_id: str
     kind: Literal[
@@ -148,6 +165,8 @@ class SetCamOperation(JobTarget):
         "flute",
         "planar_surface",
         "probe",
+        "knife_profile",
+        "custom_motion",
         "from_shape",
     ]
     faces: list[str]
@@ -181,6 +200,7 @@ class SetCamOperation(JobTarget):
     ) = None
     step_over_percent: int | None = None
     profile_side: Literal["inside", "outside"] | None = None
+    motion_nc: tuple[Motion, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -273,6 +293,7 @@ PARSERS = {
         slot_points_mm=_slot_points,
         thread=request_parser(ThreadSettings),
         probe_grid=request_parser(ProbeGrid),
+        motion_nc=_items(request_parser(Motion), 3, 128),
     ),
     "order_cam_operations": request_parser(OrderCamOperations, operation_ids=_names),
     "copy_cam_operation": request_parser(CopyCamOperation),

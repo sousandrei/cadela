@@ -207,7 +207,7 @@ def _inspect_paths(
     sweep_count = 0
     position = UNKNOWN_POSITION
     for effective in cam._active_operations(job):
-        base, _ = cam_dressup.chain(effective)
+        base, layers = cam_dressup.chain(effective)
         if (problem := cam._path_problem(effective)) is not None:
             findings.append(
                 _finding("invalid_cam_path", problem[1], base.Name, problem[0])
@@ -216,6 +216,8 @@ def _inspect_paths(
             position = UNKNOWN_POSITION
             continue
         radius = cam._value(base.ToolController.Tool.Diameter) / 2
+        if base.CadelaOperationKind == "knife_profile":
+            radius = max(radius, layers[0].offset)
         try:
             for move in _moves(effective, position):
                 position = move.final_position

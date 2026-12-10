@@ -3,6 +3,7 @@ pub(crate) mod assembly;
 pub(crate) mod assembly_workflows;
 pub(crate) mod cam;
 pub(crate) mod cam_dressup;
+mod cam_motion;
 pub(crate) mod cam_review;
 pub(crate) mod components;
 pub(crate) mod fem;

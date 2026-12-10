@@ -36,6 +36,7 @@ FACTORIES = {
     "pocket": "Pocket",
     "pocket_shape": "PocketShape",
     "profile": "Profile",
+    "knife_profile": "Profile",
     "adaptive": "Adaptive",
     "slot": "Slot",
     "engrave": "Engrave",
@@ -53,6 +54,8 @@ TOOL_SHAPES = {
     "v_bit": ("v-bit", "vbit"),
     "chamfer": ("chamfer", "chamfer"),
     "probe": ("probe", "probe"),
+    # FreeCAD's non-rotating probe shape supplies the holder envelope, not the blade.
+    "drag_knife": ("probe", "probe"),
 }
 OPERATION_TOOLS = {
     "drill": "drill",
@@ -61,6 +64,7 @@ OPERATION_TOOLS = {
     "v_carve": "v_bit",
     "deburr": "chamfer",
     "probe": "probe",
+    "knife_profile": "drag_knife",
 }
 EDGE_FINISHING = {"engrave", "deburr", "flute"}
 FACING_PATTERNS = {
@@ -510,7 +514,11 @@ def add_tool(args: cam.AddCamTool) -> Tool:
         if args.kind in ("end_mill", "drill") and hasattr(bit, "ShankDiameter"):
             bit.ShankDiameter = f"{args.diameter_mm} mm"
         controller = Controller.Create(
-            f"{name.title()} T{args.tool_number}", bit, args.tool_number
+            f"{args.kind.replace('_', ' ').title()} T{args.tool_number}"
+            if args.kind == "drag_knife"
+            else f"{name.title()} T{args.tool_number}",
+            bit,
+            args.tool_number,
         )
         job.Proxy.addToolController(controller)
         _property(controller, "String", "CadelaToolKind", args.kind)
@@ -554,9 +562,14 @@ def _check_operation_tool(
             "invalid_cam_tool",
             f"Use a {names} tool from this job for {kind.replace('_', ' ')}.",
         )
-    if kind == "probe" and tool is not None and _value(tool.SpindleSpeed) != 0:
+    if (
+        kind in ("probe", "knife_profile")
+        and tool is not None
+        and _value(tool.SpindleSpeed) != 0
+    ):
         raise CommandError(
-            "invalid_cam_tool", "Set the probe tool controller to zero spindle speed."
+            "invalid_cam_tool",
+            "Set the non-rotating tool controller to zero spindle speed.",
         )
 
 
@@ -574,11 +587,13 @@ def _operation_clone(
 def _faces(clone: App.DocumentObject, kind: str, names: list[str]) -> None:
     import Part
 
-    if kind in ("face", "probe"):
+    if kind in ("face", "probe", "custom_motion"):
         if names:
             raise CommandError("invalid_cam_face", "Use the full stock for facing.")
         return
-    if not names or (kind in ("profile", "helical_bore") and len(names) != 1):
+    if not names or (
+        kind in ("profile", "knife_profile", "helical_bore") and len(names) != 1
+    ):
         raise CommandError("invalid_cam_face", "Select the required machining faces.")
     for name in names:
         face = require_subelement(clone, name)
@@ -778,7 +793,7 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
         op.ToolController = tool
         if hasattr(op, "Base"):
             names = args.faces or args.edges
-            if args.whole_model and args.kind == "profile":
+            if args.whole_model and args.kind in ("profile", "knife_profile"):
                 names = [""]
             if args.whole_model and args.kind == "pocket":
                 names = _pocket_floors(clone, _value(final))
@@ -826,11 +841,13 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             op.RetractFromWall = False
             op.setExpression("HelixMaxPitch", None)
             op.HelixMaxPitch = args.helix_pitch_mm
-        elif args.kind == "profile":
+        elif args.kind in ("profile", "knife_profile"):
             op.processPerimeter = True
             op.processHoles = False
             op.processCircles = False
             op.Side = (args.profile_side or "outside").title()
+            if args.kind == "knife_profile":
+                op.UseComp = False
         elif args.kind in ("pocket", "pocket_shape"):
             op.UseRestMachining = False
         elif args.kind == "adaptive":
@@ -886,6 +903,9 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             op.setExpression(depth_prop, None)
             setattr(op, depth_prop, args.step_down_mm)
         _heights(job, op)
+        if args.kind == "custom_motion":
+            _set_custom_motion(op, args.motion_nc)
+            _audit(op)
         op.CadelaReviewedGeometry = _source_revision(job)
         job.CadelaGeneratedRevision = ""
         document.recompute()
@@ -894,6 +914,20 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
 
 def _create_operation(job: App.DocumentObject, kind: str) -> App.DocumentObject:
     from PathScripts import PathUtils
+
+    if kind == "custom_motion":
+        op = job.Document.addObject("Path::Feature", "CustomMotion")
+        for prop, name in (
+            ("Link", "ToolController"),
+            ("Bool", "Active"),
+            ("Distance", "StartDepth"),
+            ("Distance", "FinalDepth"),
+            ("Distance", "ClearanceHeight"),
+            ("Distance", "SafeHeight"),
+        ):
+            op.addProperty(f"App::Property{prop}", name, "Cadela")
+        job.Proxy.addOperation(op)
+        return op
 
     if kind == "from_shape":
         try:
@@ -937,6 +971,25 @@ def _create_operation(job: App.DocumentObject, kind: str) -> App.DocumentObject:
         )
     finally:
         PathUtils.UserInput = user_input
+
+
+def _set_custom_motion(
+    op: App.DocumentObject, moves: tuple[cam.Motion, ...] | None
+) -> None:
+    path = import_module("Path")
+    if moves is None:
+        raise CommandError("invalid_arguments", "Supply the custom motion moves.")
+    commands = []
+    for move in moves:
+        parameters = {
+            axis: value
+            for axis, value in zip("XYZ", (move.x, move.y, move.z), strict=True)
+            if value is not None
+        }
+        if move.feed_mm_min is not None:
+            parameters["F"] = move.feed_mm_min / 60
+        commands.append(path.Command(move.code, parameters))
+    op.Path = path.Path(commands)
 
 
 def _heights(job: App.DocumentObject, op: App.DocumentObject) -> None:
@@ -1251,9 +1304,20 @@ def _is_comment(command: Any) -> bool:
 
 
 def _path_problem(op: App.DocumentObject) -> tuple[int | None, str] | None:
-    base, _ = cam_dressup.chain(op)
+    base, layers = cam_dressup.chain(op)
+    kind = getattr(base, "CadelaOperationKind", "")
+    custom = kind == "custom_motion"
+    if kind == "knife_profile" and [layer.CadelaDressupKind for layer in layers] != [
+        "drag_knife"
+    ]:
+        return None, f"Configure the drag-knife dress-up for {base.Name}."
     commands = op.Path.Commands
     moves = _motion(op)
+    if custom and (
+        len(commands) > 128
+        or any(cmd.Name not in {"G0", "G1"} or cmd.Annotations for cmd in commands)
+    ):
+        return None, f"{op.Name} contains unsupported custom commands or annotations."
     unsupported = {cmd.Name for cmd in commands if not _is_comment(cmd)} - MOTION_CODES
     if unsupported or not moves or len(commands) > MAX_COMMANDS:
         return (
@@ -1266,6 +1330,7 @@ def _path_problem(op: App.DocumentObject) -> tuple[int | None, str] | None:
         if not (
             move.Name == "G0"
             and move.Parameters.get("Z", float("-inf")) >= clearance - TOLERANCE
+            and (not custom or set(move.Parameters) == {"Z"})
         ):
             return (
                 index,
@@ -1279,6 +1344,22 @@ def _path_problem(op: App.DocumentObject) -> tuple[int | None, str] | None:
         params = move.Parameters
         if not all(isfinite(value) for value in params.values()):
             return index, f"{op.Name} contains nonfinite motion."
+        if custom and (
+            not params.keys() & {"X", "Y", "Z"}
+            or not params.keys()
+            <= ({"X", "Y", "Z", "F"} if move.Name == "G1" else {"X", "Y", "Z"})
+            or params.get("Z", z) < _value(base.FinalDepth) - TOLERANCE
+            or (
+                move.Name == "G1"
+                and (position.keys() != {"X", "Y"} or params.get("F", 0) <= 0)
+            )
+            or (
+                move.Name == "G0"
+                and params.get("Z", z) < safe - TOLERANCE
+                and params.get("Z", z) < z - TOLERANCE
+            )
+        ):
+            return index, f"{op.Name} contains an invalid custom move at line {index}."
         lateral = any(
             axis in params
             and (axis not in position or abs(params[axis] - position[axis]) > TOLERANCE)
@@ -1420,6 +1501,8 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
             op.CadelaReviewedGeometry = source
             op.touch()
             for layer in layers:
+                if layer.CadelaDressupKind == "drag_knife":
+                    cam_dressup.prepare(job, layer)
                 layer.touch()
         document.recompute()
         for effective in operations:
@@ -1520,6 +1603,11 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
         post._machine.output.units = (
             OutputUnits.METRIC if args.units == "mm" else OutputUnits.IMPERIAL
         )
+        if any(
+            cam_dressup.chain(op)[0].CadelaOperationKind == "knife_profile"
+            for op in operations
+        ):
+            post._machine.postprocessor_properties["pre_tool_change"] = "M5"
         post.apply_configuration_bundle()
         sections = post.export2()
         if not sections or len(sections) != 1:

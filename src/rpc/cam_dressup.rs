@@ -103,6 +103,17 @@ struct ProbeMap {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct DragKnife {
+    #[schemars(range(min = 0.01, max = 10))]
+    blade_offset_mm: f64,
+    #[schemars(range(min = 0.01, max = 10))]
+    pivot_lift_mm: f64,
+    #[schemars(range(min = 1, max = 179))]
+    corner_angle_deg: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SetCamDressups {
     pub(super) document_id: String,
     pub(super) job_id: String,
@@ -131,11 +142,33 @@ pub(crate) struct SetCamDressups {
     plunge_step_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     probe_map: Option<ProbeMap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drag_knife: Option<DragKnife>,
 }
 
 impl SetCamDressups {
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(valid_id(&self.operation_id), "use a valid CAM operation ID");
+        if let Some(knife) = &self.drag_knife {
+            ensure!(
+                (0.01..=10.0).contains(&knife.blade_offset_mm)
+                    && (0.01..=10.0).contains(&knife.pivot_lift_mm)
+                    && (1.0..=179.0).contains(&knife.corner_angle_deg),
+                "use blade offset and pivot lift from 0.01 to 10 mm and a corner angle from 1 to 179 degrees"
+            );
+            ensure!(
+                self.ramp_angle_deg.is_none()
+                    && self.lead.is_none()
+                    && self.tabs.is_none()
+                    && self.dogbone.is_none()
+                    && self.array.is_none()
+                    && self.mirror.is_none()
+                    && self.boundary_object_id.is_none()
+                    && self.plunge_step_mm.is_none()
+                    && self.probe_map.is_none(),
+                "configure the drag knife without other dress-ups"
+            );
+        }
         ensure!(
             self.ramp_angle_deg
                 .is_none_or(|angle| (0.1..=89.9).contains(&angle)),
