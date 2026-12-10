@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from .arguments import (
@@ -115,7 +115,16 @@ class ExportCamToolBit(JobTarget):
 @dataclass(frozen=True)
 class SetCamOperation(JobTarget):
     tool_id: str
-    kind: Literal["face", "drill", "helical_bore", "pocket", "profile"]
+    kind: Literal[
+        "face",
+        "drill",
+        "helical_bore",
+        "pocket",
+        "pocket_shape",
+        "profile",
+        "adaptive",
+        "slot",
+    ]
     faces: list[str]
     start_z_mm: float
     final_z_mm: float
@@ -126,6 +135,20 @@ class SetCamOperation(JobTarget):
     object_id: str | None = None
     active: bool = True
     start_xy_mm: tuple[float, float] | None = None
+    edges: list[str] = field(default_factory=list)
+    whole_model: bool = False
+    slot_points_mm: tuple[tuple[float, float], tuple[float, float]] | None = None
+    facing_pattern: (
+        Literal[
+            "zigzag",
+            "bidirectional",
+            "directional",
+            "spiral_circular",
+            "spiral_rectangular",
+        ]
+        | None
+    ) = None
+    step_over_percent: int | None = None
 
 
 @dataclass(frozen=True)
@@ -160,6 +183,19 @@ def _start_xy(value: object) -> tuple[float, float]:
     return number(value[0], "X"), number(value[1], "Y")
 
 
+def _slot_points(value: object) -> tuple[tuple[float, float], tuple[float, float]]:
+    if not isinstance(value, list) or len(value) != 2:
+        raise CommandError("invalid_arguments", "Supply two XY slot endpoints.")
+    return _start_xy(value[0]), _start_xy(value[1])
+
+
+def _edges(value: object) -> list[str]:
+    names = [element_name(item) for item in _names(value)]
+    if any(not name.startswith("Edge") for name in names):
+        raise CommandError("invalid_arguments", "Select numbered edges.")
+    return names
+
+
 Request = (
     CreateCamJob
     | ConfigureCamSetup
@@ -192,6 +228,8 @@ PARSERS = {
         SetCamOperation,
         faces=lambda value: _names(value, faces=True),
         start_xy_mm=_start_xy,
+        edges=_edges,
+        slot_points_mm=_slot_points,
     ),
     "order_cam_operations": request_parser(OrderCamOperations, operation_ids=_names),
     "inspect_cam_path": request_parser(InspectCamPath),

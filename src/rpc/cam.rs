@@ -186,7 +186,20 @@ enum OperationKind {
     Drill,
     HelicalBore,
     Pocket,
+    PocketShape,
     Profile,
+    Adaptive,
+    Slot,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum FacingPattern {
+    Zigzag,
+    Bidirectional,
+    Directional,
+    SpiralCircular,
+    SpiralRectangular,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -215,6 +228,31 @@ pub(crate) struct SetCamOperation {
         description = "Source face names from list_subelements. Use cylindrical hole faces for drilling, one cylindrical bore wall for helical boring, planar floors for pockets, one planar face for profiling, and omit for stock facing."
     )]
     faces: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(
+        length(max = 64),
+        description = "Numbered horizontal edges forming a closed outline for a profile, pocket_shape, or adaptive operation."
+    )]
+    edges: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[schemars(
+        description = "Profile a model's full outline, or pocket the selected model's upward planar floors at the requested final Z."
+    )]
+    whole_model: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Two distinct [X,Y] points defining a slot centerline in setup coordinates, in millimeters."
+    )]
+    slot_points_mm: Option<[[f64; 2]; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(description = "Native clearing pattern for stock facing.")]
+    facing_pattern: Option<FacingPattern>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        range(min = 1, max = 100),
+        description = "Cutter stepover percentage for facing, pocketing, or adaptive clearing."
+    )]
+    step_over_percent: Option<u8>,
     #[schemars(description = "Start Z in the job coordinate system, in millimeters.")]
     start_z_mm: f64,
     #[schemars(description = "Final Z in the job coordinate system, below the start Z.")]
@@ -301,8 +339,8 @@ fn positive(v: f64) -> bool {
     v.is_finite() && v > 0.0
 }
 
-fn face_name(v: &str) -> bool {
-    v.strip_prefix("Face").is_some_and(|number| {
+fn element_name(v: &str, prefix: &str) -> bool {
+    v.strip_prefix(prefix).is_some_and(|number| {
         !number.starts_with('0')
             && !number.is_empty()
             && number.len() <= 9
@@ -440,8 +478,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             );
             ensure!(
                 args.start_xy_mm.is_none_or(|point| {
-                    matches!(args.kind, OperationKind::Pocket | OperationKind::Profile)
-                        && point.iter().all(|value| value.is_finite())
+                    matches!(
+                        args.kind,
+                        OperationKind::Pocket | OperationKind::PocketShape | OperationKind::Profile
+                    ) && point.iter().all(|value| value.is_finite())
                 }),
                 "use finite start coordinates for a pocket or profile"
             );
@@ -453,25 +493,87 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             );
             let mut seen = HashSet::new();
             ensure!(
-                args.faces.len() <= 64 && args.faces.iter().all(|f| face_name(f) && seen.insert(f)),
+                args.faces.len() <= 64
+                    && args
+                        .faces
+                        .iter()
+                        .all(|f| element_name(f, "Face") && seen.insert(f)),
                 "use up to 64 distinct numbered faces"
             );
+            ensure!(
+                args.edges.len() <= 64
+                    && args
+                        .edges
+                        .iter()
+                        .all(|edge| element_name(edge, "Edge") && seen.insert(edge))
+                    && i32::from(!args.faces.is_empty())
+                        + i32::from(!args.edges.is_empty())
+                        + i32::from(args.whole_model)
+                        <= 1,
+                "choose one geometry source using distinct faces or edges, or the whole model"
+            );
+            let outline = !args.edges.is_empty();
             let count = args.faces.len();
             match args.kind {
                 OperationKind::Face => ensure!(
-                    count == 0,
+                    count == 0 && !outline && !args.whole_model,
                     "facing uses the rectangular stock and takes no faces"
                 ),
-                OperationKind::Drill | OperationKind::Pocket => {
-                    ensure!(count > 0, "select at least one source face")
+                OperationKind::Drill => {
+                    ensure!(count > 0, "select at least one cylindrical hole face")
                 }
                 OperationKind::Profile => {
-                    ensure!(count == 1, "select a single planar outline face")
+                    ensure!(
+                        count == 1 || outline || args.whole_model,
+                        "select one outline face, outline edges, or the whole model"
+                    )
                 }
                 OperationKind::HelicalBore => {
                     ensure!(count == 1, "select a single cylindrical bore wall")
                 }
+                OperationKind::Pocket => ensure!(
+                    count > 0 || args.whole_model,
+                    "select a pocket floor or the whole model, or use pocket_shape for edges"
+                ),
+                OperationKind::PocketShape => {
+                    ensure!(count > 0 || outline, "select pocket faces or outline edges")
+                }
+                OperationKind::Adaptive => ensure!(
+                    count > 0 || outline,
+                    "select pocket floors or outline edges for adaptive clearing"
+                ),
+                OperationKind::Slot => ensure!(
+                    count == 0 && !outline && !args.whole_model,
+                    "use two slot centerline points"
+                ),
             }
+            ensure!(
+                if args.kind == OperationKind::Slot {
+                    args.slot_points_mm.is_some_and(|[a, b]| {
+                        a.into_iter().chain(b).all(f64::is_finite)
+                            && (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-5
+                    })
+                } else {
+                    args.slot_points_mm.is_none()
+                },
+                "only slotting takes two distinct finite centerline points"
+            );
+            ensure!(
+                args.facing_pattern.is_none() || args.kind == OperationKind::Face,
+                "only facing takes a facing pattern"
+            );
+            ensure!(
+                args.step_over_percent
+                    .is_none_or(|value| (1..=100).contains(&value)
+                        && matches!(
+                            args.kind,
+                            OperationKind::Face
+                                | OperationKind::Pocket
+                                | OperationKind::PocketShape
+                                | OperationKind::Adaptive
+                        )),
+                "use 1 to 100 percent stepover for facing, pocketing, or adaptive clearing"
+            );
             ensure!(
                 if args.kind == OperationKind::Drill {
                     args.step_down_mm.is_none()

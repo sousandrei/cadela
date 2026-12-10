@@ -46,6 +46,16 @@ struct Operation {
     kind: String,
     tool_id: String,
     faces: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edges: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    whole_model: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slot_points_mm: Option<[[f64; 2]; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    facing_pattern: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step_over_percent: Option<f64>,
     command_count: usize,
     stale: bool,
     start_z_mm: f64,
@@ -278,7 +288,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Create or update stock facing, drilling, helical boring, pocketing, or profiling. Use list_subelements on the original solid to select any required faces. For a helical bore, select the internal cylindrical wall and use a smaller end mill.",
+        description = "Create or update a native FreeCAD CAM operation. Use list_subelements on the original solid to pick faces or edges, and use setup coordinates for machining depths and slot endpoints.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn set_cam_operation(

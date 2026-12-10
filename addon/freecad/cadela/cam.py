@@ -30,7 +30,17 @@ FACTORIES = {
     "drill": "Drilling",
     "helical_bore": "Helix",
     "pocket": "Pocket",
+    "pocket_shape": "PocketShape",
     "profile": "Profile",
+    "adaptive": "Adaptive",
+    "slot": "Slot",
+}
+FACING_PATTERNS = {
+    "zigzag": "ZigZag",
+    "bidirectional": "Bidirectional",
+    "directional": "Directional",
+    "spiral_circular": "Spiral Circular",
+    "spiral_rectangular": "Spiral Rectangular",
 }
 POSTS = ("linuxcnc",)
 MAX_COMMANDS = 100_000
@@ -59,6 +69,11 @@ class OperationOptions(TypedDict, total=False):
     peck_depth_mm: float
     helix_pitch_mm: float
     dressups: cam_dressup.Dressups
+    edges: list[str]
+    whole_model: bool
+    slot_points_mm: tuple[tuple[float, float], tuple[float, float]]
+    facing_pattern: str
+    step_over_percent: float
 
 
 class Operation(OperationOptions):
@@ -534,6 +549,54 @@ def _faces(clone: App.DocumentObject, kind: str, names: list[str]) -> None:
                 )
 
 
+def _selection(
+    clone: App.DocumentObject,
+    kind: str,
+    faces: list[str],
+    edges: list[str],
+    whole_model: bool,
+) -> None:
+    import Part
+
+    if kind == "slot":
+        return
+    if whole_model:
+        if kind == "pocket" and faces:
+            _faces(clone, kind, faces)
+        return
+    if edges:
+        selected = [require_subelement(clone, name) for name in edges]
+        for chain in Part.sortEdges(selected):
+            wire = Part.Wire(chain)
+            box = wire.BoundBox
+            if not wire.isClosed() or box.ZLength > TOLERANCE:
+                raise CommandError(
+                    "invalid_cam_edge", "Use closed horizontal edge outlines."
+                )
+        return
+    _faces(clone, kind, faces)
+
+
+def _pocket_floors(clone: App.DocumentObject, final: float) -> list[str]:
+    import Part
+
+    shape = clone.Shape
+    floors = [
+        f"Face{index}"
+        for index, face in enumerate(shape.Faces, 1)
+        if isinstance(face.Surface, Part.Plane)
+        and face.normalAt(0, 0).z > 1 - TOLERANCE
+        and isclose(face.CenterOfMass.z, final, abs_tol=TOLERANCE)
+        and final < shape.BoundBox.ZMax - TOLERANCE
+    ]
+    if not floors:
+        raise CommandError(
+            "invalid_cam_face",
+            "Final Z must match an upward pocket floor on the selected model.",
+        )
+    return floors
+
+
 def _depths(
     job: App.DocumentObject,
     clone: App.DocumentObject,
@@ -562,7 +625,7 @@ def _depths(
             "invalid_cam_depth",
             "Start facing at the stock top and finish at the model top.",
         )
-    if kind == "pocket":
+    if kind in ("pocket", "pocket_shape", "adaptive"):
         for name in names:
             floor = require_subelement(clone, name).CenterOfMass.z
             if final < floor - TOLERANCE:
@@ -622,7 +685,7 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
         )
     with _active(document), undoable_transaction(document, "Set milling operation"):
         clone = _operation_clone(job, args.object_id)
-        _faces(clone, args.kind, args.faces)
+        _selection(clone, args.kind, args.faces, args.edges, args.whole_model)
         _depths(
             job, clone, args.kind, args.faces, args.start_z_mm, args.final_z_mm, tool
         )
@@ -631,8 +694,15 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             _property(op, "String", "CadelaOperationKind", args.kind)
             _property(op, "String", "CadelaReviewedGeometry", "")
         op.ToolController = tool
-        if args.faces:
-            op.Base = [(clone, args.faces)]
+        if hasattr(op, "Base"):
+            names = args.faces or args.edges
+            if args.whole_model and args.kind == "profile":
+                names = [""]
+            if args.whole_model and args.kind == "pocket":
+                names = _pocket_floors(clone, args.final_z_mm)
+            if args.whole_model or hasattr(op, "CadelaWholeModel"):
+                _property(op, "Bool", "CadelaWholeModel", args.whole_model)
+            op.Base = [(clone, names)] if names else []
         op.Active = args.active
         if hasattr(op, "UseStartPoint"):
             op.UseStartPoint = args.start_xy_mm is not None
@@ -661,8 +731,23 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             op.processHoles = False
             op.processCircles = False
             op.Side = "Outside"
-        elif args.kind == "pocket":
+        elif args.kind in ("pocket", "pocket_shape"):
             op.UseRestMachining = False
+        elif args.kind == "adaptive":
+            op.Side = "Inside"
+            op.OperationType = "Clearing"
+        elif args.kind == "slot":
+            if args.slot_points_mm is None:
+                raise CommandError("invalid_arguments", "Supply slot endpoints.")
+            start, end = args.slot_points_mm
+            op.CustomPoint1 = App.Vector(*start, args.start_z_mm)
+            op.CustomPoint2 = App.Vector(*end, args.start_z_mm)
+        if args.facing_pattern is not None:
+            op.ClearingPattern = FACING_PATTERNS[args.facing_pattern]
+        if args.step_over_percent is not None:
+            name = "StepOverPercent" if args.kind == "adaptive" else "StepOver"
+            setattr(op, name, args.step_over_percent)
+            _property(op, "Bool", "CadelaExplicitStepOver", True)
         op.setExpression("StartDepth", None)
         op.setExpression("FinalDepth", None)
         op.StartDepth = args.start_z_mm
@@ -708,6 +793,9 @@ def _heights(job: App.DocumentObject, op: App.DocumentObject) -> None:
     if op.CadelaOperationKind == "drill":
         op.setExpression("PeckRetract", None)
         op.PeckRetract = top + job.CadelaSafeOffset
+    if op.CadelaOperationKind == "adaptive":
+        # Native clear links use a constant lift measured from each cutting depth.
+        op.LiftDistance = top + job.CadelaSafeOffset - _value(op.FinalDepth)
 
 
 def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
@@ -715,14 +803,15 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
     op, layers = cam_dressup.chain(effective)
     base = getattr(op, "Base", [])
     clone = base[0][0] if isinstance(base, list) and base else None
+    names = (
+        [name for _, names in base for name in names] if isinstance(base, list) else []
+    )
     models = getattr(clone, "Objects", [])
     result: Operation = {
         "operation_id": op.Name,
         "kind": getattr(op, "CadelaOperationKind", "external"),
         "tool_id": getattr(getattr(op, "ToolController", None), "Name", ""),
-        "faces": [face for _, faces in base for face in faces]
-        if isinstance(base, list)
-        else [],
+        "faces": [name for name in names if name.startswith("Face")],
         "command_count": len(effective.Path.Commands)
         if hasattr(effective, "Path")
         else 0,
@@ -738,6 +827,23 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
         result["peck_depth_mm"] = _value(op.PeckDepth)
     if result["kind"] == "helical_bore":
         result["helix_pitch_mm"] = _value(op.HelixMaxPitch)
+    if edges := [name for name in names if name.startswith("Edge")]:
+        result["edges"] = edges
+    if "" in names or getattr(op, "CadelaWholeModel", False):
+        result["whole_model"] = True
+    if result["kind"] == "slot":
+        result["slot_points_mm"] = (
+            _xyz(op.CustomPoint1)[:2],
+            _xyz(op.CustomPoint2)[:2],
+        )
+    if result["kind"] == "face" and op.ClearingPattern != "ZigZag":
+        result["facing_pattern"] = next(
+            key for key, value in FACING_PATTERNS.items() if value == op.ClearingPattern
+        )
+    if result["kind"] == "adaptive":
+        result["step_over_percent"] = _value(op.StepOverPercent)
+    elif getattr(op, "CadelaExplicitStepOver", False):
+        result["step_over_percent"] = _value(op.StepOver)
     if layers:
         result["dressups"] = cam_dressup.settings(layers)
     return result
@@ -895,13 +1001,18 @@ def _motion(op: App.DocumentObject) -> list[Any]:
     return [command for command in op.Path.Commands if command.Name in MOTION_CODES]
 
 
+def _is_comment(command: Any) -> bool:
+    return command.Name.startswith("(") or (
+        not command.Parameters
+        and re.fullmatch(r"N\s*\([^\r\n]*\)", command.Name) is not None
+    )
+
+
 def _path_problem(op: App.DocumentObject) -> tuple[int | None, str] | None:
     base, _ = cam_dressup.chain(op)
     commands = op.Path.Commands
     moves = _motion(op)
-    unsupported = {
-        cmd.Name for cmd in commands if not cmd.Name.startswith("(")
-    } - MOTION_CODES
+    unsupported = {cmd.Name for cmd in commands if not _is_comment(cmd)} - MOTION_CODES
     if unsupported or not moves or len(commands) > MAX_COMMANDS:
         return (
             None,
@@ -1007,7 +1118,13 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
             operation = _operation(op, stale=True)
             faces = operation["faces"]
             clone = _operation_clone(job, operation["object_id"])
-            _faces(clone, kind, faces)
+            _selection(
+                clone,
+                kind,
+                faces,
+                operation.get("edges", []),
+                operation.get("whole_model", False),
+            )
             _check_spindle(job, _value(op.ToolController.SpindleSpeed))
             _depths(
                 job,
