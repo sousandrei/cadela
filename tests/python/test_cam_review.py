@@ -16,6 +16,17 @@ def command(code: str, **parameters: float) -> SimpleNamespace:
 
 
 class CamReviewTests(BridgeTestCase):
+    def test_operation_rejects_replaced_native_tool_geometry(self) -> None:
+        cam = self.bridge_module.model.cam_review.cam
+        tool = SimpleNamespace(
+            CadelaToolKind="drill", Tool=SimpleNamespace(ShapeType="Drill")
+        )
+        job = SimpleNamespace(Tools=SimpleNamespace(Group=[tool]))
+        cam._check_operation_tool(job, "drill", tool)
+        tool.Tool.ShapeType = "Endmill"
+        with self.assertRaisesRegex(cam.CommandError, "Use a drill tool from this job"):
+            cam._check_operation_tool(job, "drill", tool)
+
     def test_findings_stay_bounded_when_fixture_review_stops_early(self) -> None:
         review = self.bridge_module.model.cam_review
         job = SimpleNamespace(

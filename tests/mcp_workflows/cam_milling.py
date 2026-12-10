@@ -67,6 +67,22 @@ def cam_core_milling_workflow(client: Client, directory: Path) -> None:
         if edge["center_mm"]["z"] == 4 and edge["length_mm"] in (16, 22)
     ]
     assert len(edges) == 4, edges
+    invalid = client.request(
+        "tools/call",
+        {
+            "name": "set_cam_operation",
+            "arguments": {
+                **setup,
+                "kind": "adaptive",
+                "tool_id": tool,
+                "faces": [floor],
+                "start_z_mm": 0,
+                "final_z_mm": -4,
+                "step_down_mm": 1e-8,
+            },
+        },
+    )
+    assert invalid["isError"] and "depth passes" in str(invalid), invalid
     operations = [
         (
             "face",
@@ -79,6 +95,7 @@ def cam_core_milling_workflow(client: Client, directory: Path) -> None:
         ),
         ("adaptive", {"faces": [floor], "step_over_percent": 30}),
         ("slot", {"slot_points_mm": [[12, 15], [28, 15]]}),
+        ("slot", {"faces": [floor]}),
         ("pocket_shape", {"edges": edges}),
         ("pocket", {"whole_model": True}),
         ("profile", {"edges": edges}),
@@ -102,12 +119,24 @@ def cam_core_milling_workflow(client: Client, directory: Path) -> None:
             if key in options:
                 assert operation[key] == options[key], operation
     client.call("generate_cam_paths", **setup)
+    simulation = client.request(
+        "tools/call", {"name": "simulate_cam_stock", "arguments": setup}
+    )
+    assert simulation["isError"] and "unsupported_cam_simulation" in str(simulation), (
+        simulation
+    )
     for (kind, options), operation_id in zip(operations, ids, strict=True):
         path = client.call("inspect_cam_path", **setup, operation_id=operation_id)
         assert path["total"] > 2 and path["bounds_mm"], path
         assert (
             abs(path["bounds_mm"]["minimum"][2] - options.get("final_z_mm", -4)) < 0.001
         ), path
+        if kind == "slot" and options.get("faces"):
+            for move in path["moves"]:
+                if move["code"] == "G1":
+                    coordinates = move["coordinates_mm"]
+                    assert 11 <= coordinates.get("X", 20) <= 29, move
+                    assert 9 <= coordinates.get("Y", 15) <= 21, move
     output = directory / "Core Milling.ngc"
     client.call(
         "postprocess_cam_job",
@@ -132,4 +161,19 @@ def cam_core_milling_workflow(client: Client, directory: Path) -> None:
         and report["travel_checked"]
         and not report["findings"]
     ), report
+    facing = client.call(
+        "set_cam_operation",
+        **setup,
+        kind="face",
+        tool_id=tool,
+        operation_id=ids[0],
+        start_z_mm=1,
+        final_z_mm=0,
+        step_down_mm=1,
+        facing_pattern="zigzag",
+        step_over_percent=30,
+    )
+    assert facing["facing_pattern"] == "zigzag" and facing["step_over_percent"] == 30, (
+        facing
+    )
     client.call("discard_document", **doc)

@@ -85,6 +85,9 @@ def cam_finishing_workflow(client: Client, directory: Path) -> None:
         bottom = path["bounds_mm"]["minimum"][2]
         if kind == "deburr":
             assert -8 <= bottom < 0 and operation["chamfer_width_mm"] == 0.7, path
+            assert "start_z_mm" not in operation and "final_z_mm" not in operation, (
+                operation
+            )
         else:
             assert settings["final_z_mm"] - 0.001 <= bottom < settings["start_z_mm"], (
                 path

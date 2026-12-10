@@ -9,6 +9,8 @@ use super::{
     validation::{absolute_file, valid_id},
 };
 
+const MAX_DEPTH_PASSES: f64 = 1_000.0;
+
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateCamJob {
@@ -533,10 +535,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             let depth = match (args.start_z_mm, args.final_z_mm) {
                 (None, None) if args.kind == OperationKind::Deburr => 0.0,
                 (Some(start), Some(final_z))
-                    if args.kind != OperationKind::Deburr
-                        && start.is_finite()
-                        && final_z.is_finite()
-                        && start > final_z =>
+                    if args.kind != OperationKind::Deburr && positive(start - final_z) =>
                 {
                     start - final_z
                 }
@@ -599,8 +598,8 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                     "select pocket floors or outline edges for adaptive clearing"
                 ),
                 OperationKind::Slot => ensure!(
-                    count == 0 && !outline && !args.whole_model,
-                    "use two slot centerline points"
+                    count <= 2 && args.edges.len() <= 2 && !args.whole_model,
+                    "choose one or two faces or edges, or two slot centerline points"
                 ),
                 OperationKind::Engrave | OperationKind::Deburr | OperationKind::Flute => ensure!(
                     count > 0 || outline,
@@ -612,14 +611,18 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             }
             ensure!(
                 if args.kind == OperationKind::Slot {
-                    args.slot_points_mm.is_some_and(|[a, b]| {
-                        a.into_iter().chain(b).all(f64::is_finite)
-                            && (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-5
-                    })
+                    if count > 0 || outline {
+                        args.slot_points_mm.is_none()
+                    } else {
+                        args.slot_points_mm.is_some_and(|[a, b]| {
+                            a.into_iter().chain(b).all(f64::is_finite)
+                                && (a[0] - b[0]).hypot(a[1] - b[1]) > 1e-5
+                        })
+                    }
                 } else {
                     args.slot_points_mm.is_none()
                 },
-                "only slotting takes two distinct finite centerline points"
+                "use selected slot geometry or two distinct finite centerline points for slotting"
             );
             ensure!(
                 args.facing_pattern.is_none() || args.kind == OperationKind::Face,
@@ -648,9 +651,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 ) {
                     args.step_down_mm.is_none()
                 } else {
-                    args.step_down_mm.is_some_and(positive)
+                    args.step_down_mm
+                        .is_some_and(|step| positive(step) && depth / step <= MAX_DEPTH_PASSES)
                 },
-                "provide a positive step down except for drilling, tapping, thread milling, and deburring"
+                "use a positive step down with at most {MAX_DEPTH_PASSES} depth passes, or omit it for drilling, tapping, thread milling, and deburring"
             );
             ensure!(
                 args.peck_depth_mm.is_none_or(|peck| {
@@ -688,7 +692,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                         positive(thread.major_diameter_mm)
                             && positive(thread.pitch_mm)
                             && (1..=16).contains(&thread.passes)
-                            && depth / thread.pitch_mm <= 1_000.0
+                            && depth / thread.pitch_mm <= MAX_DEPTH_PASSES
                     })
                 } else {
                     args.thread.is_none()
@@ -700,7 +704,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                     args.helix_pitch_mm.is_some_and(|pitch| {
                         positive(pitch)
                             && args.step_down_mm.is_some_and(|step| pitch <= step)
-                            && depth / pitch <= 1_000.0
+                            && depth / pitch <= MAX_DEPTH_PASSES
                     })
                 } else {
                     args.helix_pitch_mm.is_none()

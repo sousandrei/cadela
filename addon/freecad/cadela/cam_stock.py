@@ -133,15 +133,23 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
         for name in cam._fixture_ids(job)
     ]
     fixture_top = max((fixture.BoundBox.ZMax for fixture in fixtures), default=top)
-    count = 0
-    for op in cam._active_operations(job):
+    operations = cam._active_operations(job)
+    for op in operations:
         cam._audit(op)
         base, _ = cam_dressup.chain(op)
+        if base.CadelaOperationKind == "adaptive":
+            raise CommandError(
+                "unsupported_cam_simulation",
+                "Adaptive clearing is unavailable in the swept-stock simulator. Inspect the native path or simulate in FreeCAD.",
+            )
         if base.ToolController.CadelaToolKind not in ("end_mill", "drill"):
             raise CommandError(
                 "unsupported_cam_simulation",
                 f"Cylindrical stock simulation does not support the tool geometry for {base.Name}.",
             )
+    count = 0
+    for op in operations:
+        base, _ = cam_dressup.chain(op)
         radius = cam._value(base.ToolController.Tool.Diameter) / 2
         cuts = []
         for start, end in _segments(op, args.chord_error_mm):

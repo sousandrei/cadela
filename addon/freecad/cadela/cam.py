@@ -56,7 +56,6 @@ OPERATION_TOOLS = {
     "drill": "drill",
     "tapping": "tap",
     "thread_mill": "thread_mill",
-    "engrave": "v_bit",
     "v_carve": "v_bit",
     "deburr": "chamfer",
 }
@@ -114,8 +113,8 @@ class Operation(OperationOptions):
     faces: list[str]
     command_count: int
     stale: bool
-    start_z_mm: float
-    final_z_mm: float
+    start_z_mm: float | None
+    final_z_mm: float | None
     safe_z_mm: float
     clearance_z_mm: float
     active: bool
@@ -181,7 +180,8 @@ def _active(document: App.Document) -> Generator[None, None, None]:
 
 
 def _property(obj: App.DocumentObject, kind: str, name: str, value: Any) -> None:
-    obj.addProperty(f"App::Property{kind}", name, "Cadela")
+    if name not in obj.PropertiesList:
+        obj.addProperty(f"App::Property{kind}", name, "Cadela")
     setattr(obj, name, value)
     obj.setEditorMode(name, 1)
 
@@ -502,7 +502,7 @@ def add_tool(args: cam.AddCamTool) -> Tool:
             bit.CuttingEdgeHeight = f"{args.cut_length_mm} mm"
         else:
             _property(bit, "Float", "CadelaCutLength", args.cut_length_mm)
-        if hasattr(bit, "ShankDiameter"):
+        if args.kind in ("end_mill", "drill") and hasattr(bit, "ShankDiameter"):
             bit.ShankDiameter = f"{args.diameter_mm} mm"
         controller = Controller.Create(
             f"{name.title()} T{args.tool_number}", bit, args.tool_number
@@ -526,6 +526,28 @@ def _check_spindle(job: App.DocumentObject, rpm: float) -> None:
     if limit and rpm > limit:
         raise CommandError(
             "cam_spindle_limit", f"Tool speed exceeds this setup's {limit} RPM limit."
+        )
+
+
+def _check_operation_tool(
+    job: App.DocumentObject, kind: str, tool: App.DocumentObject | None
+) -> None:
+    allowed = (
+        ("end_mill", "v_bit")
+        if kind == "engrave"
+        else (OPERATION_TOOLS.get(kind, "end_mill"),)
+    )
+    tool_kind = getattr(tool, "CadelaToolKind", "")
+    shape = getattr(getattr(tool, "Tool", None), "ShapeType", "").casefold()
+    if (
+        tool not in job.Tools.Group
+        or tool_kind not in allowed
+        or shape != TOOL_SHAPES[tool_kind][1]
+    ):
+        names = " or ".join(item.replace("_", " ") for item in allowed)
+        raise CommandError(
+            "invalid_cam_tool",
+            f"Use a {names} tool from this job for {kind.replace('_', ' ')}.",
         )
 
 
@@ -591,6 +613,8 @@ def _selection(
     import Part
 
     if kind == "slot":
+        for name in faces or edges:
+            require_subelement(clone, name)
         return
     if whole_model:
         if kind == "pocket" and faces:
@@ -702,12 +726,7 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
     document = job.Document
     document_files._ensure_idle(document)
     tool = _member(job.Tools, args.tool_id, "tool")
-    required_tool = OPERATION_TOOLS.get(args.kind, "end_mill")
-    if tool.CadelaToolKind != required_tool:
-        raise CommandError(
-            "invalid_cam_tool",
-            f"Use a {required_tool.replace('_', ' ')} tool for {args.kind.replace('_', ' ')}.",
-        )
+    _check_operation_tool(job, args.kind, tool)
     op = None
     effective = None
     if args.operation_id is not None:
@@ -795,11 +814,15 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             op.Side = "Inside"
             op.OperationType = "Clearing"
         elif args.kind == "slot":
-            if args.slot_points_mm is None:
+            trim = _value(tool.Tool.Diameter) / 2 if args.faces or args.edges else 0
+            op.ExtendPathStart = -trim
+            op.ExtendPathEnd = -trim
+            if args.slot_points_mm is not None:
+                first, second = args.slot_points_mm
+                op.CustomPoint1 = App.Vector(*first, _value(start))
+                op.CustomPoint2 = App.Vector(*second, _value(start))
+            elif not args.faces and not args.edges:
                 raise CommandError("invalid_arguments", "Supply slot endpoints.")
-            first, second = args.slot_points_mm
-            op.CustomPoint1 = App.Vector(*first, _value(start))
-            op.CustomPoint2 = App.Vector(*second, _value(start))
         elif args.kind == "deburr":
             if args.chamfer_width_mm is None or args.chamfer_width_mm <= 0:
                 raise CommandError(
@@ -811,6 +834,7 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             op.KeepToolDownRatio = 0
         if args.facing_pattern is not None:
             op.ClearingPattern = FACING_PATTERNS[args.facing_pattern]
+            _property(op, "Bool", "CadelaExplicitFacingPattern", True)
         if args.step_over_percent is not None:
             name = "StepOverPercent" if args.kind == "adaptive" else "StepOver"
             setattr(op, name, args.step_over_percent)
@@ -892,17 +916,22 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
         [name for _, names in base for name in names] if isinstance(base, list) else []
     )
     models = getattr(clone, "Objects", [])
+    kind = getattr(op, "CadelaOperationKind", "external")
     result: Operation = {
         "operation_id": op.Name,
-        "kind": getattr(op, "CadelaOperationKind", "external"),
+        "kind": kind,
         "tool_id": getattr(getattr(op, "ToolController", None), "Name", ""),
         "faces": [name for name in names if name.startswith("Face")],
         "command_count": len(effective.Path.Commands)
         if hasattr(effective, "Path")
         else 0,
         "stale": stale,
-        "start_z_mm": _value(getattr(op, "StartDepth", 0)),
-        "final_z_mm": _value(getattr(op, "FinalDepth", 0)),
+        "start_z_mm": _value(getattr(op, "StartDepth", 0))
+        if kind != "deburr"
+        else None,
+        "final_z_mm": _value(getattr(op, "FinalDepth", 0))
+        if kind != "deburr"
+        else None,
         "safe_z_mm": _value(getattr(op, "SafeHeight", 0)),
         "clearance_z_mm": _value(getattr(op, "ClearanceHeight", 0)),
         "active": getattr(op, "Active", False),
@@ -935,10 +964,14 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
             _xyz(op.CustomPoint1)[:2],
             _xyz(op.CustomPoint2)[:2],
         )
-    if result["kind"] == "face" and op.ClearingPattern != "ZigZag":
-        result["facing_pattern"] = next(
-            key for key, value in FACING_PATTERNS.items() if value == op.ClearingPattern
-        )
+    if result["kind"] == "face" and (
+        op.ClearingPattern != "ZigZag"
+        or getattr(op, "CadelaExplicitFacingPattern", False)
+    ):
+        for key, value in FACING_PATTERNS.items():
+            if value == op.ClearingPattern:
+                result["facing_pattern"] = key
+                break
     if result["kind"] == "adaptive":
         result["step_over_percent"] = _value(op.StepOverPercent)
     elif getattr(op, "CadelaExplicitStepOver", False):
@@ -1214,6 +1247,10 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
             "empty_cam_job", "Add machining operations before generating paths."
         )
     with _active(document), undoable_transaction(document, "Generate milling paths"):
+        for effective in operations:
+            op, _ = cam_dressup.chain(effective)
+            if kind := getattr(op, "CadelaOperationKind", None):
+                _check_operation_tool(job, kind, op.ToolController)
         document.recompute()
         source = _source_revision(job)
         _sync_stock(job)

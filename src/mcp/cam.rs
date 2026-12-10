@@ -58,8 +58,10 @@ struct Operation {
     step_over_percent: Option<f64>,
     command_count: usize,
     stale: bool,
-    start_z_mm: f64,
-    final_z_mm: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_z_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    final_z_mm: Option<f64>,
     safe_z_mm: f64,
     clearance_z_mm: f64,
     #[serde(default = "active_default")]
