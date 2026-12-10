@@ -161,4 +161,103 @@ impl CadelaServer {
     ) -> Result<Json<output::PartExport>, CallToolResult> {
         tool_result(self.options.model(Command::ExportIges(args)).await)
     }
+
+    #[tool(
+        description = "Remove selected faces from an independent solid and heal the resulting geometry. Creates a new independent Part shape.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn defeature_shape(
+        &self,
+        Parameters(args): Parameters<DefeatureShape>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::DefeatureShape(args)).await)
+    }
+
+    #[tool(
+        description = "Create a linked Part fillet or equal-distance chamfer on numbered edges of a standalone solid.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn finish_shape_edges(
+        &self,
+        Parameters(args): Parameters<FinishShapeEdges>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::FinishShapeEdges(args)).await)
+    }
+
+    #[tool(
+        description = "Create a linked 2D planar or 3D surface offset. Use a negative distance for an inward offset.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn offset_shape(
+        &self,
+        Parameters(args): Parameters<OffsetShape>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::OffsetShape(args)).await)
+    }
+
+    #[tool(
+        description = "Create a linked standalone Part loft through ordered profiles, with optional ruled, closed, and solid output.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn loft_part(
+        &self,
+        Parameters(args): Parameters<LoftPart>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::LoftPart(args)).await)
+    }
+
+    #[tool(
+        description = "Create a linked standalone Part sweep along an object's full wire or selected numbered path edges.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn sweep_part(
+        &self,
+        Parameters(args): Parameters<SweepPart>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::SweepPart(args)).await)
+    }
+
+    #[tool(
+        description = "Split two or more shapes with FreeCAD's linked Boolean Fragments operation.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn boolean_fragments(
+        &self,
+        Parameters(args): Parameters<BooleanFragments>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::BooleanFragments(args)).await)
+    }
+
+    #[tool(
+        description = "Extract specific direct children of a compound by zero-based index as a linked Part feature.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn filter_compound(
+        &self,
+        Parameters(args): Parameters<FilterCompound>,
+    ) -> Result<Json<output::ObjectIdentity>, CallToolResult> {
+        tool_result(self.options.model(Command::FilterCompound(args)).await)
+    }
+
+    #[tool(
+        description = "Import a native OCCT BREP geometry file into a standalone FreeCAD Part object.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn import_brep(
+        &self,
+        Parameters(args): Parameters<ImportBrep>,
+    ) -> Result<Json<output::ImportedParts>, CallToolResult> {
+        tool_result(self.options.model(Command::ImportBrep(args)).await)
+    }
+
+    #[tool(
+        description = "Export one object's document-coordinate geometry to a new OCCT BREP file.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn export_brep(
+        &self,
+        Parameters(args): Parameters<ExportBrep>,
+    ) -> Result<Json<output::PartExport>, CallToolResult> {
+        tool_result(self.options.model(Command::ExportBrep(args)).await)
+    }
 }

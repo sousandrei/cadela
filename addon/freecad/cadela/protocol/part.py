@@ -6,6 +6,8 @@ from typing import Literal
 from .arguments import (
     CommandError,
     dimension,
+    element_name,
+    index,
     label,
     nonempty_string,
     number,
@@ -165,6 +167,93 @@ class ExportIges:
     path: str
 
 
+@dataclass(frozen=True)
+class DefeatureShape:
+    document_id: str
+    object_id: str
+    faces: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class FinishShapeEdges:
+    document_id: str
+    object_id: str
+    edges: tuple[str, ...]
+    operation: Literal["fillet", "chamfer"]
+    size_mm: float
+
+
+@dataclass(frozen=True)
+class OffsetShape:
+    document_id: str
+    object_id: str
+    kind: Literal["planar", "spatial"]
+    distance_mm: float
+    join: Literal["arc", "intersection"] = "arc"
+    fill: bool = False
+
+
+@dataclass(frozen=True)
+class LoftPart:
+    document_id: str
+    profile_ids: tuple[str, ...]
+    solid: bool = True
+    ruled: bool = False
+    closed: bool = False
+
+
+@dataclass(frozen=True)
+class SweepPart:
+    document_id: str
+    profile_ids: tuple[str, ...]
+    path_id: str
+    path_edges: tuple[str, ...] = ()
+    solid: bool = True
+    frenet: bool = True
+
+
+@dataclass(frozen=True)
+class BooleanFragments:
+    document_id: str
+    object_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class FilterCompound:
+    document_id: str
+    object_id: str
+    child_indices: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class ImportBrep:
+    document_id: str
+    path: str
+
+
+@dataclass(frozen=True)
+class ExportBrep:
+    document_id: str
+    object_id: str
+    path: str
+
+
+def _elements(value: object, *, kind: str) -> tuple[str, ...]:
+    names = _ids(value)
+    if any(not element_name(name).startswith(kind) for name in names):
+        raise CommandError("invalid_arguments", f"Use numbered {kind} names.")
+    return names
+
+
+def _child_indices(value: object) -> tuple[int, ...]:
+    if not isinstance(value, list) or not 1 <= len(value) <= 32:
+        raise CommandError("invalid_arguments", "Supply 1 to 32 child indices.")
+    indices = tuple(index(item, "child index") for item in value)
+    if len(set(indices)) != len(indices):
+        raise CommandError("invalid_arguments", "Child indices must be distinct.")
+    return indices
+
+
 Request = (
     CreatePartPrimitive
     | CreatePartSketch
@@ -180,6 +269,15 @@ Request = (
     | ExportStepObjects
     | ImportIges
     | ExportIges
+    | DefeatureShape
+    | FinishShapeEdges
+    | OffsetShape
+    | LoftPart
+    | SweepPart
+    | BooleanFragments
+    | FilterCompound
+    | ImportBrep
+    | ExportBrep
 )
 
 
@@ -204,4 +302,21 @@ PARSERS: dict[str, Callable[[object], Request]] = {
     "export_step_objects": request_parser(ExportStepObjects, object_ids=_ids),
     "import_iges": request_parser(ImportIges),
     "export_iges": request_parser(ExportIges),
+    "defeature_shape": request_parser(
+        DefeatureShape, faces=partial(_elements, kind="Face")
+    ),
+    "finish_shape_edges": request_parser(
+        FinishShapeEdges,
+        edges=partial(_elements, kind="Edge"),
+        size_mm=partial(dimension, name="size_mm"),
+    ),
+    "offset_shape": request_parser(OffsetShape),
+    "loft_part": request_parser(LoftPart, profile_ids=_ids),
+    "sweep_part": request_parser(
+        SweepPart, profile_ids=_ids, path_edges=partial(_elements, kind="Edge")
+    ),
+    "boolean_fragments": request_parser(BooleanFragments, object_ids=_ids),
+    "filter_compound": request_parser(FilterCompound, child_indices=_child_indices),
+    "import_brep": request_parser(ImportBrep),
+    "export_brep": request_parser(ExportBrep),
 }

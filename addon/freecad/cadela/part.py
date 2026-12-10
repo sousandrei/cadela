@@ -17,6 +17,7 @@ from .native import (
     require_document,
     require_object,
     require_shape,
+    require_subelement,
     shape_in_document,
     undoable_transaction,
 )
@@ -24,6 +25,7 @@ from .protocol import CommandError
 from .protocol import part as requests
 
 _IGES_SUFFIXES = (".iges", ".igs", ".ige")
+_BREP_SUFFIXES = (".brep", ".brp")
 _PRIMITIVES = {
     "box": ("Box", ("Length", "Width", "Height")),
     "cylinder": ("Cylinder", ("Radius", "Height")),
@@ -250,6 +252,159 @@ def refine_shape(
     return obj
 
 
+def defeature_shape(
+    document: App.Document, request: requests.DefeatureShape
+) -> App.DocumentObject:
+    import Part
+
+    source = require_object(document, request.object_id)
+    shape = shape_in_document(source)
+    if not shape.Solids:
+        raise CommandError("solid_required", "Select a solid to remove features from.")
+    for name in request.faces:
+        require_subelement(source, name)
+    try:
+        cleaned = shape.defeaturing([shape.getElement(name) for name in request.faces])
+    except (RuntimeError, ValueError, Part.OCCError) as error:
+        raise CommandError(
+            "feature_failed", f"FreeCAD could not remove those faces: {error}"
+        ) from error
+    if cleaned.isNull() or cleaned.isSame(shape):
+        raise CommandError(
+            "feature_failed", "FreeCAD did not remove the selected detail."
+        )
+    result = document.addObject("Part::Feature", "Defeature")
+    result.Shape = cleaned
+    _finish(document, result, solid=True)
+    source.ViewObject.Visibility = False
+    return result
+
+
+def finish_shape_edges(
+    document: App.Document, request: requests.FinishShapeEdges
+) -> App.DocumentObject:
+    source = require_object(document, request.object_id)
+    if not require_shape(source).Solids:
+        raise CommandError("solid_required", "Select a solid to finish.")
+    for name in request.edges:
+        require_subelement(source, name)
+    kind = request.operation.capitalize()
+    result = document.addObject(f"Part::{kind}", kind)
+    result.Base = source
+    result.Edges = [
+        (int(name[4:]), request.size_mm, request.size_mm) for name in request.edges
+    ]
+    _finish(document, result, solid=True)
+    source.ViewObject.Visibility = False
+    return result
+
+
+def offset_shape(
+    document: App.Document, request: requests.OffsetShape
+) -> App.DocumentObject:
+    source = require_object(document, request.object_id)
+    shape = require_shape(source)
+    planar = request.kind == "planar"
+    kind = "Offset2D" if planar else "Offset"
+    result = document.addObject(f"Part::{kind}", kind)
+    result.Source = source
+    result.Value = request.distance_mm
+    result.Join = request.join.capitalize()
+    result.Fill = request.fill
+    _finish(document, result, solid=bool(not planar and shape.Solids))
+    source.ViewObject.Visibility = False
+    return result
+
+
+def _profiles(
+    document: App.Document, object_ids: tuple[str, ...], minimum: int
+) -> list[App.DocumentObject]:
+    if len(object_ids) < minimum:
+        raise CommandError("invalid_arguments", f"Supply at least {minimum} profiles.")
+    profiles = _objects(document, object_ids)
+    for profile in profiles:
+        shape = require_shape(profile)
+        if shape.Solids or not (shape.Edges or shape.Vertexes):
+            raise CommandError(
+                "invalid_profile", f"{profile.Name} is not a wire or vertex profile."
+            )
+    return profiles
+
+
+def loft_part(document: App.Document, request: requests.LoftPart) -> App.DocumentObject:
+    profiles = _profiles(document, request.profile_ids, 2)
+    result = document.addObject("Part::Loft", "Loft")
+    result.Sections = profiles
+    result.Ruled = request.ruled
+    result.Closed = request.closed
+    result.Solid = request.solid
+    _finish(document, result, solid=request.solid)
+    for profile in profiles:
+        profile.ViewObject.Visibility = False
+    return result
+
+
+def sweep_part(
+    document: App.Document, request: requests.SweepPart
+) -> App.DocumentObject:
+    profiles = _profiles(document, request.profile_ids, 1)
+    path = require_object(document, request.path_id)
+    if path in profiles or not require_shape(path).Edges:
+        raise CommandError(
+            "invalid_spine", "Select a path with edges distinct from the profiles."
+        )
+    for edge in request.path_edges:
+        require_subelement(path, edge)
+    result = document.addObject("Part::Sweep", "Sweep")
+    result.Sections = profiles
+    result.Spine = (path, list(request.path_edges))
+    result.Solid = request.solid
+    result.Frenet = request.frenet
+    _finish(document, result, solid=request.solid)
+    for source in [path, *profiles]:
+        source.ViewObject.Visibility = False
+    return result
+
+
+def boolean_fragments(
+    document: App.Document, request: requests.BooleanFragments
+) -> App.DocumentObject:
+    if len(request.object_ids) < 2:
+        raise CommandError("invalid_arguments", "Supply at least two shapes to split.")
+    objects = _objects(document, request.object_ids)
+    for obj in objects:
+        require_shape(obj)
+    split = import_module("BOPTools.SplitFeatures")
+    result = document.addObject("Part::FeaturePython", "BooleanFragments")
+    split.FeatureBooleanFragments(result)
+    split.ViewProviderBooleanFragments(result.ViewObject)
+    result.Objects = objects
+    result.Mode = "Split"
+    _finish(document, result)
+    for obj in objects:
+        obj.ViewObject.Visibility = False
+    return result
+
+
+def filter_compound(
+    document: App.Document, request: requests.FilterCompound
+) -> App.DocumentObject:
+    source = require_object(document, request.object_id)
+    shape = require_shape(source)
+    if shape.ShapeType not in ("Compound", "CompSolid"):
+        raise CommandError("compound_required", "Select a compound to filter.")
+    if max(request.child_indices) >= len(shape.childShapes()):
+        raise CommandError("child_not_found", "A child index is outside the compound.")
+    module = import_module("CompoundTools.CompoundFilter")
+    result = module.makeCompoundFilter("CompoundFilter", into_group=document)
+    result.Base = source
+    result.FilterType = "specific items"
+    result.items = ";".join(map(str, request.child_indices))
+    _finish(document, result)
+    source.ViewObject.Visibility = False
+    return result
+
+
 def _input_file(value: str, suffixes: tuple[str, ...]):
     path = _absolute_path(value, suffixes)
     try:
@@ -333,26 +488,42 @@ def _check_step_source(obj: App.DocumentObject) -> None:
         require_shape(obj)
 
 
-def import_iges(document: App.Document, request: requests.ImportIges) -> ImportedParts:
+def _import_geometry(
+    document: App.Document, path_value: str, suffixes: tuple[str, ...], kind: str
+) -> ImportedParts:
     import Part
 
-    path = _input_file(request.path, _IGES_SUFFIXES)
-    shape = Part.read(str(path))
+    path = _input_file(path_value, suffixes)
+    try:
+        shape = Part.read(str(path))
+    except (RuntimeError, ValueError, Part.OCCError) as error:
+        raise CommandError(
+            "import_failed", f"FreeCAD could not read {kind}: {error}"
+        ) from error
     if shape.isNull() or not shape.isValid():
         raise CommandError(
-            "import_failed", "The IGES file does not contain a valid shape."
+            "import_failed", f"The {kind} file does not contain a valid shape."
         )
-    obj = document.addObject("Part::Feature", "IgesImport")
+    obj = document.addObject("Part::Feature", f"{kind.capitalize()}Import")
     obj.Label = path.stem
     obj.Shape = shape
     _finish(document, obj)
     return _import_result(document, str(path), [obj])
 
 
-def export_iges(document: App.Document, request: requests.ExportIges) -> PartExport:
+def _export_geometry(
+    document: App.Document, request: requests.ExportIges | requests.ExportBrep
+) -> PartExport:
+    brep = isinstance(request, requests.ExportBrep)
     shape = shape_in_document(require_object(document, request.object_id))
-    with _export_file(request.path, _IGES_SUFFIXES) as (staged, destination):
-        shape.exportIges(str(staged))
+    with _export_file(request.path, _BREP_SUFFIXES if brep else _IGES_SUFFIXES) as (
+        staged,
+        destination,
+    ):
+        if brep:
+            shape.exportBrep(str(staged))
+        else:
+            shape.exportIges(str(staged))
         size = _regular_file_size(staged)
     return {"document_id": document.Name, "path": str(destination), "size_bytes": size}
 
@@ -361,8 +532,8 @@ def execute(request: requests.Request) -> ObjectIdentity | ImportedParts | PartE
     document = require_document(request.document_id)
     if isinstance(request, requests.ExportStepObjects):
         return export_step_objects(document, request)
-    if isinstance(request, requests.ExportIges):
-        return export_iges(document, request)
+    if isinstance(request, (requests.ExportIges, requests.ExportBrep)):
+        return _export_geometry(document, request)
     if getattr(document, "Partial", False):
         raise CommandError(
             "document_partial", "Open the full FreeCAD document before editing."
@@ -371,7 +542,9 @@ def execute(request: requests.Request) -> ObjectIdentity | ImportedParts | PartE
         if isinstance(request, requests.ImportStepObjects):
             return import_step_objects(document, request)
         if isinstance(request, requests.ImportIges):
-            return import_iges(document, request)
+            return _import_geometry(document, request.path, _IGES_SUFFIXES, "IGES")
+        if isinstance(request, requests.ImportBrep):
+            return _import_geometry(document, request.path, _BREP_SUFFIXES, "BREP")
         if isinstance(request, requests.CreatePartPrimitive):
             obj = create_part_primitive(document, request)
         elif isinstance(request, requests.CreatePartSketch):
@@ -392,4 +565,18 @@ def execute(request: requests.Request) -> ObjectIdentity | ImportedParts | PartE
             obj = slice_shape(document, request)
         elif isinstance(request, requests.RefineShape):
             obj = refine_shape(document, request)
+        elif isinstance(request, requests.DefeatureShape):
+            obj = defeature_shape(document, request)
+        elif isinstance(request, requests.FinishShapeEdges):
+            obj = finish_shape_edges(document, request)
+        elif isinstance(request, requests.OffsetShape):
+            obj = offset_shape(document, request)
+        elif isinstance(request, requests.LoftPart):
+            obj = loft_part(document, request)
+        elif isinstance(request, requests.SweepPart):
+            obj = sweep_part(document, request)
+        elif isinstance(request, requests.BooleanFragments):
+            obj = boolean_fragments(document, request)
+        elif isinstance(request, requests.FilterCompound):
+            obj = filter_compound(document, request)
         return object_identity(document, obj)

@@ -140,6 +140,15 @@ pub(crate) enum Command {
     ExportStepObjects(part::ExportStepObjects),
     ImportIges(part::ImportIges),
     ExportIges(part::ExportIges),
+    DefeatureShape(part::DefeatureShape),
+    FinishShapeEdges(part::FinishShapeEdges),
+    OffsetShape(part::OffsetShape),
+    LoftPart(part::LoftPart),
+    SweepPart(part::SweepPart),
+    BooleanFragments(part::BooleanFragments),
+    FilterCompound(part::FilterCompound),
+    ImportBrep(part::ImportBrep),
+    ExportBrep(part::ExportBrep),
     SetSketchElementMode(mechanical::SetSketchElementMode),
     ImportStep(ImportStep),
     ExportStep(ExportStep),
@@ -825,6 +834,7 @@ impl Connection {
             Command::CreateSprocket(args) => args.validate()?,
             Command::CreateSteppedShaft(args) => args.validate()?,
             Command::AnalyzeSteppedShaft(args) => args.validate()?,
+            Command::SweepPart(args) => args.validate()?,
             _ => {}
         }
         ensure!(
@@ -1186,6 +1196,15 @@ impl Connection {
                 | Command::ExportStepObjects(_)
                 | Command::ImportIges(_)
                 | Command::ExportIges(_)
+                | Command::DefeatureShape(_)
+                | Command::FinishShapeEdges(_)
+                | Command::OffsetShape(_)
+                | Command::LoftPart(_)
+                | Command::SweepPart(_)
+                | Command::BooleanFragments(_)
+                | Command::FilterCompound(_)
+                | Command::ImportBrep(_)
+                | Command::ExportBrep(_)
         ) {
             ensure!(
                 self.session.part_modeling,
@@ -1353,6 +1372,15 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::ExportStepObjects(_)
         | Command::ImportIges(_)
         | Command::ExportIges(_)
+        | Command::DefeatureShape(_)
+        | Command::FinishShapeEdges(_)
+        | Command::OffsetShape(_)
+        | Command::LoftPart(_)
+        | Command::SweepPart(_)
+        | Command::BooleanFragments(_)
+        | Command::FilterCompound(_)
+        | Command::ImportBrep(_)
+        | Command::ExportBrep(_)
         | Command::SetSketchElementMode(_)
         | Command::ChamferEdges(_)
         | Command::FilletEdges(_)

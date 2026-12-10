@@ -19,6 +19,7 @@ from .fem import fem_workflow, multipart_fem_workflow
 from .interchange import interchange_workflow
 from .mechanisms import assembly_mechanism_workflow
 from .part import plate_workflow, standalone_part_workflow
+from .part_advanced import imported_finishing_workflow, part_construction_workflow
 from .part_design import (
     body_revision_workflow,
     part_design_26_3_workflow,
@@ -96,6 +97,8 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         if capabilities["cam_milling"]:
             cam_setup_workflow(client, directory)
         standalone_part_workflow(client, directory)
+        imported_finishing_workflow(client, directory)
+        part_construction_workflow(client, directory)
         native_assembly_workflow(client, directory)
         advanced_design_workflow(client, directory)
         spreadsheet_workflow(client, directory)
