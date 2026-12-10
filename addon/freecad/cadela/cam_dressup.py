@@ -132,6 +132,7 @@ def _new(
         cam_probe_map.ProbeMap(path)
         path.Base = base
         cam._property(path, "String", "CadelaDressupKind", kind)
+        cam._property(path, "Link", "ToolController", chain(base)[0].ToolController)
         job.Proxy.addOperation(path, base, True)
         cam_probe_map.native.ViewProviderDressup(path.ViewObject)
         base.ViewObject.Visibility = False
@@ -215,6 +216,13 @@ def _remove(
 def prepare(job: App.DocumentObject, layer: App.DocumentObject) -> None:
     from . import cam
 
+    if layer.CadelaDressupKind == "probe_map":
+        tool = chain(layer.Base)[0].ToolController
+        if not hasattr(layer, "ToolController"):
+            cam._property(layer, "Link", "ToolController", tool)
+        elif layer.ToolController != tool:
+            layer.ToolController = tool
+        return
     if layer.CadelaDressupKind != "boundary" or not hasattr(
         layer, "CadelaBoundarySource"
     ):

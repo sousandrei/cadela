@@ -208,6 +208,7 @@ class PostprocessCamJob(JobTarget):
     operation_ids: tuple[str, ...] = ()
     program_comment: str | None = None
     pause_after: Literal["optional", "mandatory"] | None = None
+    tail_nc: str | None = None
 
 
 def _ids(value: object) -> tuple[str, ...]:

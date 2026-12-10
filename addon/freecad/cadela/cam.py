@@ -554,6 +554,10 @@ def _check_operation_tool(
             "invalid_cam_tool",
             f"Use a {names} tool from this job for {kind.replace('_', ' ')}.",
         )
+    if kind == "probe" and tool is not None and _value(tool.SpindleSpeed) != 0:
+        raise CommandError(
+            "invalid_cam_tool", "Set the probe tool controller to zero spindle speed."
+        )
 
 
 def _operation_clone(
@@ -1533,17 +1537,34 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
                     "Use a single-line CNC comment without delimiters.",
                 )
             program = f"(Cadela: {args.program_comment})\n{program}"
+        tail = []
+        if args.tail_nc is not None:
+            tail = args.tail_nc.splitlines()
+            if not 1 <= len(tail) <= 8 or any(
+                line not in {"M0", "M1", "M5", "M9"}
+                and (
+                    re.fullmatch(r"G4 P(?:[0-9]+\.?[0-9]*|\.[0-9]+)", line) is None
+                    or float(line[4:]) > 60
+                )
+                for line in tail
+            ):
+                raise CommandError(
+                    "invalid_arguments", "Use only supported non-motion tail lines."
+                )
         if args.pause_after is not None:
+            tail.append("M1" if args.pause_after == "optional" else "M0")
+        if tail:
             ends = list(
                 re.finditer(r"(?m)^[ \t]*(?:N[0-9]+[ \t]+)?M(?:0?2|30)[ \t]*$", program)
             )
             if len(ends) != 1:
                 raise CommandError(
-                    "cam_post_failed", "Find a program end before inserting the pause."
+                    "cam_post_failed",
+                    "Find a program end before inserting supplemental commands.",
                 )
             (end,) = ends
-            pause = "M1" if args.pause_after == "optional" else "M0"
-            program = f"{program[: end.start()]}{pause}\n{program[end.start() :]}"
+            tail_text = "\n".join(tail)
+            program = f"{program[: end.start()]}{tail_text}\n{program[end.start() :]}"
         units = re.findall(r"(?m)^[^;(\r\n]*?\b(G20|G21)\b", program)
         expected = "G21" if args.units == "mm" else "G20"
         if not units or set(units) != {expected}:

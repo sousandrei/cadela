@@ -138,6 +138,9 @@ pub(crate) struct AddCamTool {
     feed_mm_min: f64,
     plunge_mm_min: f64,
     rapid_mm_min: f64,
+    #[schemars(
+        description = "Spindle speed in RPM. Use zero for a probe and a positive speed for cutting tools."
+    )]
     spindle_rpm: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
@@ -426,6 +429,12 @@ pub(crate) struct PostprocessCamJob {
         description = "Queue an optional or mandatory pause after the last operation has retracted."
     )]
     pause_after: Option<ProgramPause>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(max = 160),
+        description = "Up to eight standalone non-motion NC lines placed before program end. Supports M0, M1, M5, M9, and G4 P with 0 to 60 seconds."
+    )]
+    tail_nc: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -433,6 +442,26 @@ pub(crate) struct PostprocessCamJob {
 enum ProgramPause {
     Optional,
     Mandatory,
+}
+
+fn valid_tail_nc(text: &str) -> bool {
+    let mut lines = text.lines();
+    !text.is_empty()
+        && text.len() <= 160
+        && lines.clone().count() <= 8
+        && lines.all(|line| {
+            if matches!(line, "M0" | "M1" | "M5" | "M9") {
+                return true;
+            }
+            line.strip_prefix("G4 P").is_some_and(|seconds| {
+                seconds
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.')
+                    && seconds
+                        .parse::<f64>()
+                        .is_ok_and(|value| (0.0..=60.0).contains(&value))
+            })
+        })
 }
 
 fn positive(v: f64) -> bool {
@@ -538,7 +567,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             );
             ensure!(
                 (1..=999).contains(&args.tool_number)
-                    && args.spindle_rpm > 0
+                    && (args.spindle_rpm == 0) == matches!(args.kind, ToolKind::Probe)
                     && [
                         args.diameter_mm,
                         args.cut_length_mm,
@@ -550,7 +579,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                     .into_iter()
                     .all(positive)
                     && args.cut_length_mm <= args.length_mm,
-                "use valid positive tool dimensions, spindle speed and feeds"
+                "use valid positive tool dimensions and feeds, zero RPM for probes, and positive RPM for cutting tools"
             );
             (&args.document_id, &args.job_id)
         }
@@ -839,6 +868,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             ensure!(
                 absolute_file(&args.path, &["ngc", "nc"]),
                 "use an absolute .ngc or .nc path"
+            );
+            ensure!(
+                args.tail_nc.as_deref().is_none_or(valid_tail_nc),
+                "use up to eight standalone non-motion NC lines from the supported tail commands"
             );
             ensure!(
                 args.program_comment.as_ref().is_none_or(|comment| {

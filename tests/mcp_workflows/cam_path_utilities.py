@@ -136,13 +136,34 @@ def cam_path_utilities_workflow(client: Client, directory: Path) -> None:
         postprocessor="linuxcnc",
         program_comment="Inspect profile after milling",
         pause_after="optional",
+        tail_nc="G4 P2.5\nM9",
     )
     program = program_path.read_text(encoding="utf-8")
     assert (
-        "(Cadela: Inspect profile after milling)" in program and "\nM1\n" in program
+        "(Cadela: Inspect profile after milling)" in program
+        and "\nG4 P2.5\nM9\nM1\nM2" in program
     ), program
     nc = client.call("inspect_cam_nc", program=program)
     assert "M1" in nc["codes"] and "G1" in nc["codes"], nc
+    invalid_path = directory / "Rejected tail.ngc"
+    rejected = client.request(
+        "tools/call",
+        {
+            "name": "postprocess_cam_job",
+            "arguments": {
+                **setup,
+                "path": str(invalid_path),
+                "units": "mm",
+                "postprocessor": "linuxcnc",
+                "tail_nc": "G0 X20",
+            },
+        },
+    )
+    assert (
+        rejected["isError"]
+        and "non-motion" in str(rejected)
+        and not invalid_path.exists()
+    ), rejected
     from_shape = client.call(
         "set_cam_operation",
         **setup,
@@ -177,6 +198,7 @@ def cam_probing_workflow(client: Client, directory: Path) -> None:
         length_mm=50,
         tool_number=2,
         tool_asset_id="probe",
+        spindle_rpm=0,
     )
     grid = {"columns": 3, "rows": 3, "log_name": "stock_probe.txt"}
     probe = client.call(
@@ -234,6 +256,11 @@ def cam_probing_workflow(client: Client, directory: Path) -> None:
         program.count("G38.2") == 9
         and "stock_probe.txt" in program
         and "Z-3.750" in program
+    ), program
+    before_probe, _, after_first_contact = program.partition("G38.2")
+    assert "M6 T2" in before_probe and "M6 T1" in after_first_contact, program
+    assert not any(
+        line.startswith(("M3 ", "M4 ")) for line in before_probe.splitlines()
     ), program
 
     project = str(directory / "Probe and Correct.FCStd")
