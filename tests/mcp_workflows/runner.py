@@ -59,6 +59,12 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         document_workflow(client, directory)
         viewport_workflow(client, directory, plate)
         interchange_workflow(client, directory, plate)
+        diagnostics = client.call("read_freecad_diagnostics")
+        assert diagnostics["logging_enabled"], diagnostics
+        assert any(
+            entry["level"] == "error" and "Invalid.step" in entry["message"]
+            for entry in diagnostics["entries"]
+        ), diagnostics
         sketch_workflow(client, directory)
         sketch_refinement_workflow(client, directory)
         part_design_workflow(client, directory)

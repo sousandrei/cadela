@@ -146,6 +146,7 @@ pub(super) fn launch(
     executable: &Path,
     profile: &Path,
     explicit_profile: bool,
+    log_path: &Path,
 ) -> Result<tokio::process::Child> {
     let mut command = Command::new(executable);
     command
@@ -157,6 +158,7 @@ pub(super) fn launch(
             .env("FREECAD_USER_HOME", profile)
             .env("FREECAD_USER_DATA", profile);
     }
+    command.arg("--log-file").arg(log_path);
     match command.spawn() {
         Ok(child) => Ok(child),
         Err(error) => bail!("Could not launch {}: {error}", executable.display()),

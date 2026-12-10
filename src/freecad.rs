@@ -1,4 +1,5 @@
 mod addon;
+mod diagnostics;
 mod discovery;
 
 use std::{path::Path, time::Duration};
@@ -10,6 +11,7 @@ use tokio::time::{Instant, sleep};
 
 use crate::rpc::{self, Connection};
 use addon::{Addon, State};
+pub(crate) use diagnostics::{FreeCadDiagnostics, ReadDiagnostics};
 pub(crate) use discovery::Options;
 
 #[derive(Clone, Copy, Subcommand)]
@@ -43,6 +45,21 @@ impl Options {
         let profile = discovery::profile(self, executable.as_deref()).await?;
         let addon = Addon::new(&profile);
         required_connection(&addon).await?.model(command).await
+    }
+
+    pub(crate) async fn read_diagnostics(
+        &self,
+        args: ReadDiagnostics,
+    ) -> Result<FreeCadDiagnostics> {
+        let executable = discovery::executable(self.executable.as_deref())?;
+        let profile = discovery::profile(self, executable.as_deref()).await?;
+        let addon = Addon::new(&profile);
+        let session = required_connection(&addon).await?.session;
+        ensure!(
+            session.native_diagnostics,
+            "Install the current Cadela add-on and restart FreeCAD to read session diagnostics."
+        );
+        diagnostics::read(session.freecad_log, args).await
     }
 
     pub(crate) async fn run(&self, action: Action) -> Result<Value> {
@@ -97,7 +114,9 @@ impl Options {
                     !discovery::running(executable).await?,
                     "FreeCAD is already running without a reachable Cadela bridge. Restart FreeCAD to load the add-on, then connect."
                 );
-                let mut child = discovery::launch(executable, &profile, self.profile.is_some())?;
+                let log_path = addon.runtime.join("FreeCAD.log");
+                let mut child =
+                    discovery::launch(executable, &profile, self.profile.is_some(), &log_path)?;
                 let deadline = Instant::now() + Duration::from_secs(30);
                 loop {
                     if let Some(connection) = connection(&addon).await? {

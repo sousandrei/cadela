@@ -709,6 +709,11 @@ pub(crate) struct Session {
     pub(crate) pid: u32,
     pub(crate) version: String,
     #[serde(default)]
+    pub(crate) native_diagnostics: bool,
+    #[serde(default, skip_serializing)]
+    #[schemars(skip)]
+    pub(crate) freecad_log: Option<std::path::PathBuf>,
+    #[serde(default)]
     modeling: bool,
     #[serde(default)]
     property_editing: bool,

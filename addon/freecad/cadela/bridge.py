@@ -202,6 +202,10 @@ class Bridge:
             "protocol": PROTOCOL,
             "pid": os.getpid(),
             "version": ".".join(App.Version()[:3]),
+            "native_diagnostics": True,
+            "freecad_log": App.ConfigGet("LoggingFileName") or None
+            if App.ConfigGet("LoggingFile") == "1"
+            else None,
             "modeling": True,
             "property_editing": True,
             "document_files": True,

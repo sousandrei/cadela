@@ -1,6 +1,10 @@
-use rmcp::{handler::server::wrapper::Json, model::CallToolResult, tool, tool_router};
+use rmcp::{
+    handler::server::wrapper::{Json, Parameters},
+    model::CallToolResult,
+    tool, tool_router,
+};
 
-use crate::freecad::Action;
+use crate::freecad::{Action, FreeCadDiagnostics, ReadDiagnostics};
 use crate::rpc::Command;
 
 use super::{CadelaServer, output, tool_result};
@@ -53,6 +57,21 @@ impl CadelaServer {
     )]
     async fn open_session(&self) -> Result<Json<output::OpenSession>, CallToolResult> {
         tool_result(self.options.run(Action::Open).await)
+    }
+
+    #[tool(
+        description = "Read recent native FreeCAD warnings and errors from the active session. Logging starts automatically when Cadela launches FreeCAD.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn read_freecad_diagnostics(
+        &self,
+        Parameters(args): Parameters<ReadDiagnostics>,
+    ) -> Result<Json<FreeCadDiagnostics>, CallToolResult> {
+        self.options
+            .read_diagnostics(args)
+            .await
+            .map(Json)
+            .map_err(super::tool_error)
     }
 
     #[tool(

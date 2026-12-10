@@ -65,7 +65,11 @@ fn tool_result<T: DeserializeOwned>(
                 .map(Json)
                 .map_err(|error| anyhow::anyhow!("FreeCAD returned an invalid result: {error}"))
         })
-        .map_err(|error| CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]))
+        .map_err(tool_error)
+}
+
+fn tool_error(error: anyhow::Error) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))])
 }
 
 #[tool_handler]
