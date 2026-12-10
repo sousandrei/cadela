@@ -53,18 +53,30 @@ def check_refinement(
     assert math.isclose(
         report["source_summary"]["reactions"][0]["force_n"][0], -1000, abs_tol=0.1
     ), report
+    unfiltered_stress = client.call(
+        "create_fem_result_pipeline",
+        **doc,
+        result_ids=[fine["result_id"]],
+        field="von_mises",
+    )
+    stress_range = client.call(
+        "query_fem_result_pipeline", **doc, pipeline_id=unfiltered_stress["pipeline_id"]
+    )
+    low, high = (stress_range[key]["magnitude"] for key in ("minimum", "maximum"))
+    threshold = round((low + high) / 2)
+    assert low < threshold < high, stress_range
     stress = client.call(
         "create_fem_result_pipeline",
         **doc,
         result_ids=[fine["result_id"]],
         field="von_mises",
-        scalar_minimum=5,
+        scalar_minimum=threshold,
     )
     clipped = client.call(
         "query_fem_result_pipeline", **doc, pipeline_id=stress["pipeline_id"]
     )
     assert clipped["pipeline"]["unit"] == "MPa", clipped
-    assert clipped["minimum"]["magnitude"] >= 5 - 1e-5, clipped
+    assert clipped["minimum"]["magnitude"] >= threshold - 1e-5, clipped
 
     section = client.call(
         "create_fem_result_pipeline",
