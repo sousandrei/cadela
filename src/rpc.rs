@@ -56,6 +56,9 @@ pub(crate) enum Command {
     ReadFemResults(fem::ReadFemResults),
     ExportFemResults(fem::ExportFemResults),
     SampleAssemblyMotion(assembly_workflows::SampleAssemblyMotion),
+    CreateAssemblySimulation(assembly_workflows::CreateAssemblySimulation),
+    InspectAssemblySimulation(assembly_workflows::InspectAssemblySimulation),
+    RunAssemblySimulation(assembly_workflows::RunAssemblySimulation),
     CreateAssemblySnapshot(assembly_workflows::CreateAssemblySnapshot),
     RestoreAssemblySnapshot(assembly_workflows::AssemblyArtifactTarget),
     CreateAssemblyExplodedView(assembly_workflows::CreateAssemblyExplodedView),
@@ -775,6 +778,10 @@ pub(crate) struct Session {
     #[serde(default)]
     assembly_workflows: bool,
     #[serde(default)]
+    assembly_extended_joints: bool,
+    #[serde(default)]
+    assembly_saved_simulations: bool,
+    #[serde(default)]
     parametric_advanced: bool,
     #[serde(default)]
     spreadsheet_editing: bool,
@@ -1002,6 +1009,25 @@ impl Connection {
             ensure!(
                 self.session.assembly_workflows,
                 "The running Cadela add-on does not support advanced assembly workflows. Install the current add-on and restart FreeCAD."
+            );
+        }
+        if matches!(&command, Command::CreateAssemblyJoint(args) if args.joint.uses_extended_joint())
+            || matches!(&command, Command::EditAssemblyJoint(args) if args.joint.uses_extended_joint())
+        {
+            ensure!(
+                self.session.assembly_extended_joints,
+                "Install the current Cadela add-on and restart FreeCAD to use extended Assembly joints."
+            );
+        }
+        if matches!(
+            &command,
+            Command::CreateAssemblySimulation(_)
+                | Command::InspectAssemblySimulation(_)
+                | Command::RunAssemblySimulation(_)
+        ) {
+            ensure!(
+                self.session.assembly_saved_simulations,
+                "Use the current Cadela add-on and a FreeCAD build that exposes native Assembly simulations."
             );
         }
         if matches!(&command, Command::AddSketchGeometry(args) if args.uses_advanced_geometry())
@@ -1334,6 +1360,8 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::ExportSpreadsheetCsv(_)
         | Command::CopyParameterTable(_)
         | Command::SampleAssemblyMotion(_)
+        | Command::CreateAssemblySimulation(_)
+        | Command::RunAssemblySimulation(_)
         | Command::CreateAssemblySnapshot(_)
         | Command::RestoreAssemblySnapshot(_)
         | Command::CreateAssemblyExplodedView(_)

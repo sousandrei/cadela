@@ -120,8 +120,15 @@ enum JointKind {
     Revolute,
     Slider,
     Cylindrical,
+    Ball,
+    Distance,
+    Parallel,
+    Perpendicular,
+    Angle,
+    RackPinion,
     Screw,
     Gears,
+    Belt,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -143,6 +150,19 @@ enum Coupling {
         #[schemars(description = "Drive parallel-axis gears in the same angular direction.")]
         #[serde(default)]
         same_direction: bool,
+    },
+    RackPinion {
+        #[schemars(transform = positive_dimension)]
+        #[serde(deserialize_with = "validation::positive")]
+        pitch_radius_mm: f64,
+    },
+    Belt {
+        #[schemars(transform = positive_dimension)]
+        #[serde(deserialize_with = "validation::positive")]
+        first_radius_mm: f64,
+        #[schemars(transform = positive_dimension)]
+        #[serde(deserialize_with = "validation::positive")]
+        second_radius_mm: f64,
     },
 }
 
@@ -198,10 +218,19 @@ pub(super) struct JointDefinition {
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
     #[schemars(
-        description = "Required for screw and gear joints. Use existing grounded slider/revolute guides for a screw and revolute guides for gears."
+        description = "Required for screw, gears, rack-pinion and belt joints. Rack-pinion and screw use slider then revolute guides. Gears and belt use two revolute guides."
     )]
     #[serde(skip_serializing_if = "Option::is_none")]
     coupling: Option<Coupling>,
+    #[schemars(description = "Signed separation in millimeters for a distance joint.")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    distance_mm: Option<f64>,
+    #[schemars(
+        range(min = 0, max = 180),
+        description = "Angle in degrees between the connector Z axes for an angle joint."
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    angle_deg: Option<f64>,
     #[schemars(
         description = "Native limits for axial travel or angle. Use an empty object to clear limits, or omit to preserve compatible limits when editing."
     )]
@@ -212,6 +241,19 @@ pub(super) struct JointDefinition {
 impl JointDefinition {
     pub(super) fn uses_mechanism_settings(&self) -> bool {
         self.coupling.is_some() || self.limits.is_some()
+    }
+
+    pub(super) fn uses_extended_joint(&self) -> bool {
+        matches!(
+            self.kind,
+            JointKind::Ball
+                | JointKind::Distance
+                | JointKind::Parallel
+                | JointKind::Perpendicular
+                | JointKind::Angle
+                | JointKind::RackPinion
+                | JointKind::Belt
+        )
     }
 }
 
@@ -353,6 +395,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
         (JointKind::Screw, Some(Coupling::Screw { lead_mm_per_turn })) => {
             lead_mm_per_turn.is_finite() && *lead_mm_per_turn != 0.0
         }
+        (JointKind::RackPinion, Some(Coupling::RackPinion { .. })) => true,
         (
             JointKind::Gears,
             Some(Coupling::Gears {
@@ -360,9 +403,24 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 second_radius_mm,
                 ..
             }),
+        )
+        | (
+            JointKind::Belt,
+            Some(Coupling::Belt {
+                first_radius_mm,
+                second_radius_mm,
+            }),
         ) => (first_radius_mm / second_radius_mm).is_normal(),
         (
-            JointKind::Fixed | JointKind::Revolute | JointKind::Slider | JointKind::Cylindrical,
+            JointKind::Fixed
+            | JointKind::Revolute
+            | JointKind::Slider
+            | JointKind::Cylindrical
+            | JointKind::Ball
+            | JointKind::Distance
+            | JointKind::Parallel
+            | JointKind::Perpendicular
+            | JointKind::Angle,
             None,
         ) => true,
         _ => false,
@@ -370,6 +428,22 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
     ensure!(
         coupling_matches,
         "supply coupling settings matching the selected joint kind"
+    );
+    ensure!(
+        match joint.kind {
+            JointKind::Distance => joint.distance_mm.is_some_and(f64::is_finite),
+            _ => joint.distance_mm.is_none(),
+        },
+        "supply distance_mm only for a distance joint"
+    );
+    ensure!(
+        match joint.kind {
+            JointKind::Angle => joint
+                .angle_deg
+                .is_some_and(|angle| (0.0..=180.0).contains(&angle)),
+            _ => joint.angle_deg.is_none(),
+        },
+        "supply angle_deg between 0 and 180 only for an angle joint"
     );
     validate_reference(
         joint.first.subelement.as_deref(),
@@ -450,5 +524,27 @@ mod tests {
         );
         joint["joint"]["first"]["subelement"] = json!("Vertex5");
         assert!(validate(&Command::CreateAssemblyJoint(from_value(joint).unwrap())).is_err());
+    }
+
+    #[test]
+    fn validates_settings_for_the_selected_native_joint() {
+        let mut joint = json!({
+            "document_id": "Doc", "assembly_id": "Assembly", "joint": {
+                "kind": "distance", "first": { "component_id": "Base" },
+                "second": { "component_id": "Follower" }
+            }
+        });
+        let check = |data| validate(&Command::CreateAssemblyJoint(from_value(data).unwrap()));
+        assert!(check(joint.clone()).is_err());
+        joint["joint"]["distance_mm"] = json!(-4.0);
+        assert!(check(joint.clone()).is_ok());
+        joint["joint"]["kind"] = json!("rack_pinion");
+        joint["joint"]["coupling"] = json!({"kind": "rack_pinion", "pitch_radius_mm": 4.0});
+        assert!(check(joint.clone()).is_err());
+        joint["joint"]
+            .as_object_mut()
+            .unwrap()
+            .remove("distance_mm");
+        assert!(check(joint).is_ok());
     }
 }

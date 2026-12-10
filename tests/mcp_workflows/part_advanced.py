@@ -106,6 +106,8 @@ def imported_finishing_workflow(client: Client, directory: Path) -> None:
     assert inspected["valid"] and inspected["solids"] == 0, inspected
     size = client.call("measure_object", **doc, object_id=planar)["bounds_mm"]["size"]
     assert math.isclose(size["x"], 12) and math.isclose(size["y"], 8), size
+    for scratch in (doc, fixture_doc):
+        assert client.call("discard_document", **scratch)["state"] == "closed"
 
 
 def part_construction_workflow(client: Client, directory: Path) -> None:
@@ -149,3 +151,4 @@ def part_construction_workflow(client: Client, directory: Path) -> None:
     bounds = client.call("measure_object", **doc, object_id=imported)["bounds_mm"]
     assert math.isclose(bounds["minimum"]["x"], 5), bounds
     assert math.isclose(bounds["size"]["x"], 15), bounds
+    assert client.call("discard_document", **doc)["state"] == "closed"

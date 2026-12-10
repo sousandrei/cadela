@@ -8,6 +8,7 @@ import FreeCAD as App
 from . import (
     advanced_design,
     assembly,
+    assembly_simulation,
     assembly_workflows,
     body,
     cam,
@@ -152,6 +153,8 @@ Result = (
     | assembly.AssemblySolve
     | assembly.AssemblyMotion
     | assembly_workflows.AssemblyMotionStudy
+    | assembly_simulation.AssemblySimulation
+    | assembly_simulation.SimulationRun
     | assembly_workflows.AssemblyBom
     | advanced_design.FeatureState
     | spreadsheet.Cells
@@ -217,6 +220,12 @@ def execute(request: Request) -> Result | None:
         return fem.export_results(request)
     if isinstance(request, workflow_requests.SampleAssemblyMotion):
         return assembly_workflows.sample_assembly_motion(request)
+    if isinstance(request, workflow_requests.CreateAssemblySimulation):
+        return assembly_simulation.create_assembly_simulation(request)
+    if isinstance(request, workflow_requests.InspectAssemblySimulation):
+        return assembly_simulation.inspect_assembly_simulation(request)
+    if isinstance(request, workflow_requests.RunAssemblySimulation):
+        return assembly_simulation.run_assembly_simulation(request)
     if isinstance(request, workflow_requests.CreateAssemblySnapshot):
         return assembly_workflows.create_assembly_snapshot(request)
     if isinstance(request, workflow_requests.RestoreAssemblySnapshot):

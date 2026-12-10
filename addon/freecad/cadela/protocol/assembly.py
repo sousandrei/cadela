@@ -16,7 +16,21 @@ from .arguments import (
 )
 from .measurement import geometry_signature
 
-JointKind = Literal["fixed", "revolute", "slider", "cylindrical", "screw", "gears"]
+JointKind = Literal[
+    "fixed",
+    "revolute",
+    "slider",
+    "cylindrical",
+    "ball",
+    "distance",
+    "parallel",
+    "perpendicular",
+    "angle",
+    "rack_pinion",
+    "screw",
+    "gears",
+    "belt",
+]
 
 
 @dataclass(frozen=True)
@@ -97,13 +111,31 @@ class GearCoupling:
 
 
 @dataclass(frozen=True)
+class RackPinionCoupling:
+    kind: Literal["rack_pinion"]
+    pitch_radius_mm: float
+
+
+@dataclass(frozen=True)
+class BeltCoupling:
+    kind: Literal["belt"]
+    first_radius_mm: float
+    second_radius_mm: float
+
+
+Coupling = ScrewCoupling | GearCoupling | RackPinionCoupling | BeltCoupling
+
+
+@dataclass(frozen=True)
 class JointDefinition:
     kind: JointKind
     first: Connector
     second: Connector
     label: str | None = None
-    coupling: ScrewCoupling | GearCoupling | None = None
+    coupling: Coupling | None = None
     limits: JointLimits | None = None
+    distance_mm: float | None = None
+    angle_deg: float | None = None
 
 
 @dataclass(frozen=True)
@@ -197,12 +229,24 @@ _gears = request_parser(
 )
 
 
-def _coupling(value: object) -> ScrewCoupling | GearCoupling:
+_rack_pinion = request_parser(
+    RackPinionCoupling,
+    pitch_radius_mm=lambda value: dimension(value, "pitch_radius_mm"),
+)
+_belt = request_parser(
+    BeltCoupling,
+    first_radius_mm=lambda value: dimension(value, "first_radius_mm"),
+    second_radius_mm=lambda value: dimension(value, "second_radius_mm"),
+)
+
+
+def _coupling(value: object) -> Coupling:
     args = parameters(
         value,
         "kind",
         optional=(
             "lead_mm_per_turn",
+            "pitch_radius_mm",
             "first_radius_mm",
             "second_radius_mm",
             "same_direction",
@@ -214,7 +258,13 @@ def _coupling(value: object) -> ScrewCoupling | GearCoupling:
             return result
     elif args["kind"] == "gears":
         return _gears(value)
-    raise CommandError("invalid_arguments", "Use a screw lead or two gear radii.")
+    elif args["kind"] == "rack_pinion":
+        return _rack_pinion(value)
+    elif args["kind"] == "belt":
+        return _belt(value)
+    raise CommandError(
+        "invalid_arguments", "Supply the matching joint coupling settings."
+    )
 
 
 _joint = request_parser(

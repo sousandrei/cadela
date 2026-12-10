@@ -63,12 +63,14 @@ class _StudyPreview(Exception):
 
 
 def _drive(
-    request: requests.SampleAssemblyMotion, driver: App.DocumentObject
+    drive: requests.AngularDrive | requests.LinearDrive,
+    samples: int,
+    driver: App.DocumentObject,
 ) -> tuple[str, float, float]:
-    if isinstance(request.drive, requests.AngularDrive):
-        delta = request.drive.delta_deg
+    if isinstance(drive, requests.AngularDrive):
+        delta = drive.delta_deg
         if driver.JointType not in ("Revolute", "Cylindrical") or abs(delta) > 90 * (
-            request.samples - 1
+            samples - 1
         ):
             raise CommandError(
                 "invalid_motion",
@@ -77,7 +79,7 @@ def _drive(
         if abs(delta) >= 1e-6:
             return "Angular", radians(delta), delta
     else:
-        delta = request.drive.delta_mm
+        delta = drive.delta_mm
         if driver.JointType not in ("Slider", "Cylindrical"):
             raise CommandError(
                 "invalid_motion", "Use a guide that supports axial travel."
@@ -120,7 +122,7 @@ def _sample_frames(
     guides: list[App.DocumentObject],
 ) -> list[MotionFrame]:
     simulation_api = import_module("CommandCreateSimulation")
-    mode, rate, expected = _drive(request, joints[0])
+    mode, rate, expected = _drive(request.drive, request.samples, joints[0])
     simulation = document.addObject("App::FeaturePython", "CadelaMotionStudy")
     simulation_api.Simulation(simulation)
     simulation.cTimeStepOutput = 1 / (request.samples - 1)
@@ -196,11 +198,9 @@ def _sample_frames(
     return frames
 
 
-def sample_assembly_motion(
-    request: requests.SampleAssemblyMotion,
-) -> AssemblyMotionStudy:
-    assembly = native._assembly(request)
-    document = assembly.Document
+def _motion_joints(
+    assembly: App.DocumentObject, names: tuple[str, ...]
+) -> tuple[list[App.DocumentObject], list[App.DocumentObject]]:
     points, grounded, active, invalid = native._connections(assembly)
     if not grounded or invalid:
         raise CommandError(
@@ -208,10 +208,7 @@ def sample_assembly_motion(
             "Ground the assembly and repair invalid joints before simulating.",
         )
     reached = native._reachable(points, grounded)
-    joints = [
-        native._joint(assembly, name)
-        for name in (request.driver_joint_id, *request.track_joint_ids)
-    ]
+    joints = [native._joint(assembly, name) for name in names]
     if any(
         joint not in active
         or joint.JointType not in ("Revolute", "Slider", "Cylindrical")
@@ -222,6 +219,23 @@ def sample_assembly_motion(
             "motion_unavailable",
             "Choose active guide joints connected to the grounded mechanism.",
         )
+    guides = [
+        joint
+        for joint in active
+        if joint.JointType in native._VERIFIED_JOINTS
+        and joint.Reference1[0].Name in reached
+    ]
+    return joints, guides
+
+
+def sample_assembly_motion(
+    request: requests.SampleAssemblyMotion,
+) -> AssemblyMotionStudy:
+    assembly = native._assembly(request)
+    document = assembly.Document
+    joints, guides = _motion_joints(
+        assembly, (request.driver_joint_id, *request.track_joint_ids)
+    )
     for pair in request.clearance_pairs:
         native._component(assembly, pair.first_component_id)
         native._component(assembly, pair.second_component_id)
@@ -230,11 +244,6 @@ def sample_assembly_motion(
                 "invalid_arguments",
                 "A clearance pair requires two different components.",
             )
-    guides = [
-        joint
-        for joint in active
-        if joint.JointType in native._JOINT_DOF and joint.Reference1[0].Name in reached
-    ]
     gui_document = Gui.getDocument(document.Name)
     modified = gui_document.Modified
     object_ids = {obj.Name for obj in document.Objects}

@@ -264,6 +264,10 @@ pub(super) struct AssemblyJoint {
     valid: bool,
     limits: Option<AssemblyJointLimits>,
     coupling: Option<AssemblyCoupling>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    distance_mm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    angle_deg: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -285,6 +289,13 @@ enum AssemblyCoupling {
         second_radius_mm: f64,
         same_direction: bool,
     },
+    RackPinion {
+        pitch_radius_mm: f64,
+    },
+    Belt {
+        first_radius_mm: f64,
+        second_radius_mm: f64,
+    },
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -293,8 +304,12 @@ pub(super) struct AssemblyInfo {
     identity: ObjectIdentity,
     components: Vec<AssemblyComponent>,
     joints: Vec<ObjectIdentity>,
+    #[serde(default)]
+    simulations: Vec<ObjectIdentity>,
     component_count: u32,
     joint_count: u32,
+    #[serde(default)]
+    simulation_count: u32,
     next_offset: Option<u32>,
 }
 

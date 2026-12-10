@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from importlib import import_module
-from math import atan2, degrees
+from math import atan2, cos, degrees, radians
 from typing import TYPE_CHECKING, TypedDict
 
 import FreeCAD as App
@@ -24,7 +24,9 @@ if TYPE_CHECKING:
     from types import ModuleType
 
 _JOINT_DOF = {"Fixed": 0, "Revolute": 1, "Slider": 1, "Cylindrical": 2}
-_COUPLINGS = ("Screw", "Gears")
+_COUPLINGS = ("Screw", "Gears", "RackPinion", "Belt")
+_GEOMETRIC_JOINTS = ("Ball", "Distance", "Parallel", "Perpendicular", "Angle")
+_VERIFIED_JOINTS = (*_JOINT_DOF, "Ball", "Parallel", "Perpendicular", "Angle")
 _SOLVER_FAILURES = {
     -1: "solver_error",
     -2: "redundant_constraints",
@@ -65,6 +67,8 @@ class AssemblyJoint(ObjectIdentity):
     valid: bool
     coupling: CouplingInfo | None
     limits: LimitInfo
+    distance_mm: float | None
+    angle_deg: float | None
 
 
 class LimitInfo(TypedDict):
@@ -86,14 +90,27 @@ class GearInfo(TypedDict):
     same_direction: bool
 
 
-CouplingInfo = ScrewInfo | GearInfo
+class RackPinionInfo(TypedDict):
+    kind: str
+    pitch_radius_mm: float
+
+
+class BeltInfo(TypedDict):
+    kind: str
+    first_radius_mm: float
+    second_radius_mm: float
+
+
+CouplingInfo = ScrewInfo | GearInfo | RackPinionInfo | BeltInfo
 
 
 class AssemblyInfo(ObjectIdentity):
     components: list[AssemblyComponent]
     joints: list[ObjectIdentity]
+    simulations: list[ObjectIdentity]
     component_count: int
     joint_count: int
+    simulation_count: int
     next_offset: int | None
 
 
@@ -222,13 +239,21 @@ def _joint_info(
     return {
         **object_identity(assembly.Document, joint),
         "assembly_id": assembly.Name,
-        "kind": joint.JointType.lower(),
+        "kind": "rack_pinion"
+        if joint.JointType == "RackPinion"
+        else joint.JointType.lower(),
         "first": _endpoint(joint.Reference1, joint.Placement1, joint.Offset1),
         "second": _endpoint(joint.Reference2, joint.Placement2, joint.Offset2),
         "suppressed": joint.Suppressed,
         "valid": joint.isValid(),
         "coupling": _coupling_info(joint),
         "limits": _limit_info(joint),
+        "distance_mm": _native_number(joint, "Distance")
+        if joint.JointType == "Distance"
+        else None,
+        "angle_deg": _native_number(joint, "Angle")
+        if joint.JointType == "Angle"
+        else None,
     }
 
 
@@ -263,6 +288,17 @@ def _coupling_info(joint: App.DocumentObject) -> CouplingInfo | None:
             "second_radius_mm": abs(second),
             "same_direction": second < 0,
         }
+    if joint.JointType == "RackPinion":
+        return {
+            "kind": "rack_pinion",
+            "pitch_radius_mm": _native_number(joint, "Distance"),
+        }
+    if joint.JointType == "Belt":
+        return {
+            "kind": "belt",
+            "first_radius_mm": _native_number(joint, "Distance"),
+            "second_radius_mm": _native_number(joint, "Distance2"),
+        }
     return None
 
 
@@ -271,6 +307,13 @@ def _info(
 ) -> AssemblyInfo:
     components = _members(assembly)
     joints = _joints(assembly)
+    simulations = [
+        obj
+        for group in assembly.Group
+        if group.TypeId == "Assembly::SimulationGroup"
+        for obj in group.Group
+        if hasattr(obj, "aTimeStart")
+    ]
     end = offset + limit
     return {
         **object_identity(assembly.Document, assembly),
@@ -280,9 +323,15 @@ def _info(
         "joints": [
             object_identity(assembly.Document, obj) for obj in joints[offset:end]
         ],
+        "simulations": [
+            object_identity(assembly.Document, obj) for obj in simulations[offset:end]
+        ],
         "component_count": len(components),
         "joint_count": len(joints),
-        "next_offset": end if end < max(len(components), len(joints)) else None,
+        "simulation_count": len(simulations),
+        "next_offset": end
+        if end < max(len(components), len(joints), len(simulations))
+        else None,
     }
 
 
@@ -511,11 +560,21 @@ def _configure_coupling(
             if coupling.same_direction
             else coupling.second_radius_mm
         )
-    elif coupling is None and joint.JointType in _JOINT_DOF:
+    elif (
+        isinstance(coupling, requests.RackPinionCoupling)
+        and joint.JointType == "RackPinion"
+    ):
+        guides = ("Slider", "Revolute")
+        joint.Distance = coupling.pitch_radius_mm
+    elif isinstance(coupling, requests.BeltCoupling) and joint.JointType == "Belt":
+        guides = ("Revolute", "Revolute")
+        joint.Distance = coupling.first_radius_mm
+        joint.Distance2 = coupling.second_radius_mm
+    elif coupling is None and joint.JointType in (*_JOINT_DOF, *_GEOMETRIC_JOINTS):
         return
     else:
         raise CommandError(
-            "invalid_coupling", "Supply the matching screw lead or gear radii."
+            "invalid_coupling", "Supply the matching joint coupling settings."
         )
     candidates = _joints(assembly)
     for component, kind in zip((first, second), guides, strict=True):
@@ -535,6 +594,10 @@ def _configure_coupling(
             )
 
 
+def _native_kind(kind: requests.JointKind) -> str:
+    return "RackPinion" if kind == "rack_pinion" else kind.capitalize()
+
+
 def _configure_joint(
     assembly: App.DocumentObject,
     joint: App.DocumentObject,
@@ -550,7 +613,19 @@ def _configure_joint(
     previous_kind = joint.JointType
     joint.Reference1 = joint.Reference2 = None
     joint.Detach1 = joint.Detach2 = False
-    joint.JointType = definition.kind.capitalize()
+    joint.JointType = _native_kind(definition.kind)
+    if joint.JointType == "Distance":
+        if definition.distance_mm is None:
+            raise CommandError(
+                "invalid_arguments", "A distance joint requires distance_mm."
+            )
+        joint.Distance = definition.distance_mm
+    if joint.JointType == "Angle":
+        if definition.angle_deg is None:
+            raise CommandError(
+                "invalid_arguments", "An angle joint requires angle_deg."
+            )
+        joint.Angle = definition.angle_deg
     _configure_coupling(assembly, joint, definition, first[0], second[0])
     if definition.limits is not None:
         _configure_limits(joint, definition.limits)
@@ -575,7 +650,7 @@ def _configure_joint(
 def create_assembly_joint(request: requests.CreateAssemblyJoint) -> AssemblyJoint:
     assembly = _assembly(request)
     modules = _joint_module()
-    kind = request.joint.kind.capitalize()
+    kind = _native_kind(request.joint.kind)
     if kind not in modules.JointTypes:
         raise CommandError(
             "unsupported_joint", f"This FreeCAD build does not expose {kind} joints."
@@ -593,12 +668,12 @@ def edit_assembly_joint(request: requests.EditAssemblyJoint) -> AssemblyJoint:
     assembly = _assembly(request)
     joint = _joint(assembly, request.joint_id)
     if (
-        joint.JointType not in (*_JOINT_DOF, *_COUPLINGS)
-        or request.joint.kind.capitalize() not in _joint_module().JointTypes
+        joint.JointType not in (*_JOINT_DOF, *_COUPLINGS, *_GEOMETRIC_JOINTS)
+        or _native_kind(request.joint.kind) not in _joint_module().JointTypes
     ):
         raise CommandError(
             "unsupported_joint",
-            "Choose a supported guide or coupled joint.",
+            "Choose a supported native joint.",
         )
     with undoable_transaction(assembly.Document, "Cadela: Edit assembly joint"):
         _configure_joint(assembly, joint, request.joint)
@@ -660,15 +735,24 @@ def _relative_frame(joint: App.DocumentObject) -> App.Placement:
 
 def _joint_satisfied(joint: App.DocumentObject) -> bool:
     relative = _relative_frame(joint)
-    if joint.JointType in ("Fixed", "Revolute"):
+    kind = joint.JointType
+    if kind == "Ball":
+        return relative.Base.Length <= 1e-5
+    z_axis = App.Vector(0, 0, 1)
+    rotated_z = relative.Rotation.multVec(z_axis)
+    if kind == "Parallel":
+        return z_axis.cross(rotated_z).Length <= 1e-6
+    if kind == "Perpendicular":
+        return abs(rotated_z.z) <= 1e-6
+    if kind == "Angle":
+        return abs(rotated_z.z - cos(radians(_native_number(joint, "Angle")))) <= 1e-6
+    if kind in ("Fixed", "Revolute"):
         distance = relative.Base.Length
     else:
         distance = App.Vector(relative.Base.x, relative.Base.y, 0).Length
     if distance > 1e-5 or not _limits_satisfied(joint, relative):
         return False
-    z_axis = App.Vector(0, 0, 1)
-    rotated_z = relative.Rotation.multVec(z_axis)
-    if joint.JointType in ("Revolute", "Cylindrical"):
+    if kind in ("Revolute", "Cylindrical"):
         return z_axis.cross(rotated_z).Length <= 1e-6
     x_axis = App.Vector(1, 0, 0)
     return (rotated_z - z_axis).Length <= 1e-6 and (
@@ -706,7 +790,7 @@ def _solve(assembly: App.DocumentObject) -> AssemblySolve:
             unsatisfied = [
                 joint.Name
                 for joint in joints
-                if joint.JointType in _JOINT_DOF
+                if joint.JointType in _VERIFIED_JOINTS
                 and joint.Reference1[0].Name in reached
                 and not _joint_satisfied(joint)
             ]

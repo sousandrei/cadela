@@ -8,6 +8,10 @@ from tempfile import TemporaryDirectory
 
 from .advanced_design import advanced_design_workflow
 from .assembly import native_assembly_workflow
+from .assembly_extended import (
+    assembly_extended_joints_workflow,
+    assembly_saved_simulation_workflow,
+)
 from .cam import cam_setup_workflow
 from .clamp import clamp_jaw_workflow
 from .client import LEGACY, MODERN, Client
@@ -103,6 +107,10 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         advanced_design_workflow(client, directory)
         spreadsheet_workflow(client, directory)
         assembly_mechanism_workflow(client, directory)
+        if session["assembly_extended_joints"]:
+            assembly_extended_joints_workflow(client, directory)
+        if session["assembly_saved_simulations"]:
+            assembly_saved_simulation_workflow(client, directory)
     except Exception:
         # The disposable profile may still contain dirty documents after a failed assertion.
         with suppress(Exception):

@@ -76,7 +76,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Create a native fixed, revolute, slider, cylindrical, screw, or gear joint. Supply local connectors and optional travel or angle limits for guide joints.",
+        description = "Create a native Assembly joint with two local connectors. Supports motion guides, geometric constraints, and mechanical couplings.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn create_assembly_joint(

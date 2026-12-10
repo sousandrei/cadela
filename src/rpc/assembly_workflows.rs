@@ -16,6 +16,26 @@ enum MotionDrive {
     Linear { delta_mm: f64 },
 }
 
+impl MotionDrive {
+    fn validate(&self, samples: u32) -> Result<()> {
+        let amount = match *self {
+            Self::Angular { delta_deg } => {
+                ensure!(
+                    delta_deg.abs() <= 90.0 * f64::from(samples - 1),
+                    "use no more than 90 degrees between adjacent motion samples"
+                );
+                delta_deg
+            }
+            Self::Linear { delta_mm } => delta_mm,
+        };
+        ensure!(
+            amount.is_finite() && amount.abs() >= 1e-6,
+            "use a finite nonzero drive displacement"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ClearancePair {
@@ -55,6 +75,64 @@ pub(crate) struct SampleAssemblyMotion {
     )]
     #[serde(default)]
     apply_final_pose: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SimulationDriver {
+    #[schemars(length(min = 1))]
+    joint_id: String,
+    #[schemars(description = "Drive distance or angle relative to the starting assembly pose.")]
+    drive: MotionDrive,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateAssemblySimulation {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    assembly_id: String,
+    #[schemars(length(min = 1, max = 128))]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[schemars(range(min = 0.01, max = 300))]
+    duration_s: f64,
+    #[schemars(
+        range(min = 2, max = 121),
+        description = "Requested evenly spaced samples including the start and end."
+    )]
+    samples: u32,
+    #[schemars(length(min = 1, max = 8))]
+    drivers: Vec<SimulationDriver>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InspectAssemblySimulation {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    assembly_id: String,
+    #[schemars(length(min = 1))]
+    simulation_id: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RunAssemblySimulation {
+    #[schemars(length(min = 1))]
+    document_id: String,
+    #[schemars(length(min = 1))]
+    assembly_id: String,
+    #[schemars(length(min = 1))]
+    simulation_id: String,
+    #[schemars(
+        length(max = 12),
+        description = "Additional connected guide joints to measure in each native frame."
+    )]
+    #[serde(default)]
+    track_joint_ids: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -144,20 +222,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 (2..=21).contains(&args.samples),
                 "supply 2 to 21 motion samples"
             );
-            let amount = match args.drive {
-                MotionDrive::Angular { delta_deg } => {
-                    ensure!(
-                        delta_deg.abs() <= 90.0 * f64::from(args.samples - 1),
-                        "use no more than 90 degrees between adjacent motion samples"
-                    );
-                    delta_deg
-                }
-                MotionDrive::Linear { delta_mm } => delta_mm,
-            };
-            ensure!(
-                amount.is_finite() && amount.abs() >= 1e-6,
-                "use a finite nonzero drive displacement"
-            );
+            args.drive.validate(args.samples)?;
             let mut ids = HashSet::from([args.driver_joint_id.as_str()]);
             ensure!(
                 valid_id(&args.driver_joint_id)
@@ -180,6 +245,59 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                             && pairs.insert((first.min(second), first.max(second)))
                     }),
                 "use at most eight distinct pairs of different components"
+            );
+            (&args.document_id, &args.assembly_id)
+        }
+        Command::CreateAssemblySimulation(args) => {
+            label(args.label.as_deref())?;
+            ensure!(
+                (0.01..=300.0).contains(&args.duration_s),
+                "use a duration from 0.01 to 300 seconds"
+            );
+            ensure!(
+                (2..=121).contains(&args.samples),
+                "supply 2 to 121 simulation samples"
+            );
+            let mut ids = HashSet::new();
+            ensure!(
+                (1..=8).contains(&args.drivers.len())
+                    && args
+                        .drivers
+                        .iter()
+                        .all(|driver| valid_id(&driver.joint_id) && ids.insert(&driver.joint_id)),
+                "use 1 to 8 distinct driver joint IDs"
+            );
+            for driver in &args.drivers {
+                driver.drive.validate(args.samples)?;
+                if let MotionDrive::Linear { delta_mm } = driver.drive {
+                    ensure!(
+                        (delta_mm / args.duration_s).is_finite(),
+                        "use a finite simulation drive rate"
+                    );
+                }
+            }
+            (&args.document_id, &args.assembly_id)
+        }
+        Command::InspectAssemblySimulation(args) => {
+            ensure!(
+                valid_id(&args.simulation_id),
+                "use a nonempty simulation ID"
+            );
+            (&args.document_id, &args.assembly_id)
+        }
+        Command::RunAssemblySimulation(args) => {
+            ensure!(
+                valid_id(&args.simulation_id),
+                "use a nonempty simulation ID"
+            );
+            let mut ids = HashSet::new();
+            ensure!(
+                args.track_joint_ids.len() <= 12
+                    && args
+                        .track_joint_ids
+                        .iter()
+                        .all(|id| valid_id(id) && ids.insert(id)),
+                "use at most 12 distinct additional joint IDs"
             );
             (&args.document_id, &args.assembly_id)
         }

@@ -102,6 +102,9 @@ class Bridge:
         self.closing = False
         self.executing = False
         self.native_assembly = find_spec("Assembly") is not None
+        self.assembly_saved_simulations = self.native_assembly and (
+            find_spec("CommandCreateSimulation") is not None
+        )
         self.fem_static = fem_runtime.available()
         self.cam_milling = cam_runtime.available()
 
@@ -232,6 +235,8 @@ class Bridge:
             "part_modeling": True,
             "native_assembly": self.native_assembly,
             "assembly_workflows": self.native_assembly,
+            "assembly_extended_joints": self.native_assembly,
+            "assembly_saved_simulations": self.assembly_saved_simulations,
             "parametric_advanced": True,
             "spreadsheet_editing": True,
             "spreadsheet_exchange": True,
