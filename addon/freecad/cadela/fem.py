@@ -17,7 +17,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import FreeCAD as App
 
-from . import document_files, fem_studies
+from . import document_files, fem_frames, fem_studies
 from .interchange import _export_file
 from .native import (
     private_documents,
@@ -144,6 +144,7 @@ class Run(TypedDict):
 
 class NodeFields(TypedDict, total=False):
     displacement_mm: Vector
+    mode_shape: Vector
     von_mises_mpa: float
     temperature_k: float
 
@@ -155,6 +156,7 @@ class Node(NodeFields):
 
 class Results(TypedDict):
     stale: bool
+    frame: fem_frames.Frame | None
     total: int
     next_offset: int | None
     nodes: list[Node]
@@ -233,6 +235,8 @@ class Job:
     diagnostic: str | None = None
     log_tail: str = ""
     nodes: list[Node] = field(default_factory=list)
+    frames: list[fem_frames.Frame] = field(default_factory=list)
+    cached_frame: tuple[int, list[Node]] | None = None
 
 
 _jobs: dict[str, Job] = {}
@@ -1166,7 +1170,6 @@ def _section_results(path: Path) -> list[SectionResult]:
 
 def _read_solution(job: Job) -> None:
     from feminout.importCcxFrdResults import read_frd_result
-    from femresult.resulttools import calculate_von_mises
 
     deck = job.deck
     if deck is None or "Job finished" not in job.log_tail or "*ERROR" in job.log_tail:
@@ -1177,65 +1180,38 @@ def _read_solution(job: Job) -> None:
         job.eigen_solution = fem_studies.read_eigen_solution(
             deck.with_suffix(".dat"), job.analysis_type
         )
-        return
-    if not deck.with_suffix(".frd").is_file():
+    path = deck.with_suffix(".frd")
+    if not path.is_file():
+        if job.eigen_solution is not None:
+            return
         raise RuntimeError("CalculiX did not produce an FRD result.")
-    parsed = read_frd_result(str(deck.with_suffix(".frd")))
-    positions = parsed["Nodes"]
-    if not parsed["Results"] or not 0 < len(positions) <= MAX_NODES:
+    parsed = read_frd_result(str(path))
+    job.frames = fem_frames.describe(job, parsed["Results"])
+    if job.eigen_solution is not None:
+        return
+    if not job.frames or job.frames[-1]["index"] != len(parsed["Results"]) - 1:
         raise RuntimeError("CalculiX did not produce a usable nodal result.")
-    result = parsed["Results"][-1]
-    temperatures = result.get("temp", {})
+    frame = job.frames[-1]
+    fields = frame["fields"]
+    job.nodes = _frame_nodes(job, frame, parsed)
+    job.cached_frame = None
     if job.analysis_type == "thermomech":
-        if positions.keys() != temperatures.keys() or not all(
-            isfinite(value) for value in temperatures.values()
-        ):
+        time = frame["time_s"]
+        if "temperature_k" not in fields or time is None:
             raise RuntimeError(
                 "CalculiX returned incomplete or invalid nodal temperatures."
             )
         job.thermal_solution = {
-            "time_s": result["time"],
-            "min_temperature_k": min(temperatures.values()),
-            "max_temperature_k": max(temperatures.values()),
+            "time_s": time,
+            "min_temperature_k": min(node["temperature_k"] for node in job.nodes),
+            "max_temperature_k": max(node["temperature_k"] for node in job.nodes),
         }
     if job.pure_heat:
-        job.nodes = [
-            {
-                "node_id": node,
-                "position_mm": _vector(positions[node]),
-                "temperature_k": temperatures[node],
-            }
-            for node in sorted(positions)
-        ]
         return
-    displacements = result.get("disp", {})
-    stresses = result.get("stress", {})
-    if positions.keys() != displacements.keys() or positions.keys() != stresses.keys():
+    if not {"displacement_mm", "von_mises_mpa"}.issubset(fields):
         raise RuntimeError(
             "CalculiX returned incomplete nodal displacements or stresses."
         )
-    job.nodes = [
-        {
-            "node_id": node,
-            "position_mm": _vector(positions[node]),
-            "displacement_mm": _vector(displacements[node]),
-            "von_mises_mpa": float(calculate_von_mises(stresses[node])),
-        }
-        for node in sorted(positions)
-    ]
-    if not job.nodes or any(
-        not all(
-            isfinite(value)
-            for value in (*node["displacement_mm"], node["von_mises_mpa"])
-        )
-        for node in job.nodes
-    ):
-        raise RuntimeError(
-            "CalculiX did not produce finite displacement and stress results."
-        )
-    if temperatures:
-        for node in job.nodes:
-            node["temperature_k"] = temperatures[node["node_id"]]
     job.summary = {
         "max_displacement_mm": max(
             hypot(*node["displacement_mm"]) for node in job.nodes
@@ -1413,33 +1389,112 @@ def cancel_run(args: fem.CancelFemRun) -> Run:
     return _report(job)
 
 
-def _completed(args: fem.RunTarget) -> Job:
+def result_frame(
+    args: fem.RunTarget, index: int | None
+) -> tuple[Job, fem_frames.Frame]:
     job = _job(args)
-    if job.state != "completed" or job.summary is None:
+    if job.state != "completed" or not fem_frames.catalog(job):
         raise CommandError(
-            "fem_results_unavailable",
-            "Choose a completed FEM run with mechanical results.",
+            "fem_results_unavailable", "Choose a completed FEM run with nodal fields."
         )
-    return job
+    return job, fem_frames.select(job, index)
+
+
+def _frame_nodes(job: Job, frame: fem_frames.Frame, parsed: Any = None) -> list[Node]:
+    index = frame["index"]
+    if job.nodes and index == fem_frames.catalog(job)[-1]["index"]:
+        return job.nodes
+    if job.cached_frame is not None and job.cached_frame[0] == index:
+        return job.cached_frame[1]
+    from femresult.resulttools import calculate_von_mises
+
+    if parsed is None:
+        parsed = fem_frames.read_native(job)
+    positions = parsed["Nodes"]
+    if not 0 < len(positions) <= MAX_NODES:
+        raise CommandError(
+            "fem_results_unavailable", "The frame has no usable nodal mesh."
+        )
+    fields = parsed["Results"][index]
+    displacement = fields.get("disp")
+    stress = fields.get("stress") if "von_mises_mpa" in frame["fields"] else None
+    temperature = fields.get("temp")
+    if any(
+        field is not None and field.keys() != positions.keys()
+        for field in (displacement, stress, temperature)
+    ):
+        raise CommandError(
+            "fem_results_unavailable", "The frame contains incomplete nodal fields."
+        )
+    is_mode = frame["mode"] is not None
+    rows: list[Node] = []
+    for node in sorted(positions):
+        row: Node = {"node_id": node, "position_mm": _vector(positions[node])}
+        if displacement:
+            vector = _vector(displacement[node])
+            if is_mode:
+                row["mode_shape"] = vector
+            else:
+                row["displacement_mm"] = vector
+        if stress:
+            row["von_mises_mpa"] = float(calculate_von_mises(stress[node]))
+        if temperature:
+            row["temperature_k"] = temperature[node]
+        if not all(
+            isfinite(value)
+            for value in (
+                *row["position_mm"],
+                *row.get("mode_shape", ()),
+                *row.get("displacement_mm", ()),
+                row.get("von_mises_mpa", 0),
+                row.get("temperature_k", 0),
+            )
+        ):
+            raise CommandError(
+                "fem_results_unavailable", "The frame contains nonfinite nodal values."
+            )
+        rows.append(row)
+    job.cached_frame = (index, rows)
+    return rows
+
+
+def list_result_frames(args: fem.ListFemResultFrames) -> fem_frames.Frames:
+    job, _ = result_frame(args, None)
+    frames = fem_frames.catalog(job)
+    end = args.offset + args.limit
+    return {
+        "stale": _stale(job),
+        "total": len(frames),
+        "next_offset": end if end < len(frames) else None,
+        "frames": frames[args.offset : end],
+    }
 
 
 def read_results(args: fem.ReadFemResults) -> Results:
-    job = _completed_fields(args)
+    job, frame = result_frame(args, args.frame)
+    nodes = _frame_nodes(job, frame)
     end = args.offset + min(100, max(1, args.limit))
     return {
         "stale": _stale(job),
-        "total": len(job.nodes),
-        "next_offset": end if end < len(job.nodes) else None,
-        "nodes": job.nodes[args.offset : end],
+        "frame": frame,
+        "total": len(nodes),
+        "next_offset": end if end < len(nodes) else None,
+        "nodes": nodes[args.offset : end],
     }
 
 
 def export_results(args: fem.ExportFemResults) -> ResultsFile:
-    job = _completed_fields(args)
+    job, frame = result_frame(args, args.frame)
+    nodes = _frame_nodes(job, frame)
     columns = ["node_id", "x_mm", "y_mm", "z_mm"]
-    if not job.pure_heat:
-        columns.extend(("ux_mm", "uy_mm", "uz_mm", "von_mises_mpa"))
-    if job.thermal_solution:
+    fields = frame["fields"]
+    if "displacement_mm" in fields:
+        columns.extend(("ux_mm", "uy_mm", "uz_mm"))
+    if "mode_shape" in fields:
+        columns.extend(("mode_x", "mode_y", "mode_z"))
+    if "von_mises_mpa" in fields:
+        columns.append("von_mises_mpa")
+    if "temperature_k" in fields:
         columns.append("temperature_k")
     with (
         _export_file(args.path, (".csv",)) as (staged, path),
@@ -1447,23 +1502,18 @@ def export_results(args: fem.ExportFemResults) -> ResultsFile:
     ):
         writer = csv.writer(stream)
         writer.writerow(columns)
-        for node in job.nodes:
+        for node in nodes:
             row = [node["node_id"], *node["position_mm"]]
-            if not job.pure_heat:
-                row.extend((*node["displacement_mm"], node["von_mises_mpa"]))
-            if job.thermal_solution:
+            if "displacement_mm" in fields:
+                row.extend(node["displacement_mm"])
+            if "mode_shape" in fields:
+                row.extend(node["mode_shape"])
+            if "von_mises_mpa" in fields:
+                row.append(node["von_mises_mpa"])
+            if "temperature_k" in fields:
                 row.append(node["temperature_k"])
             writer.writerow(row)
     return {"path": str(path), "size_bytes": path.stat().st_size, "stale": _stale(job)}
-
-
-def _completed_fields(args: fem.RunTarget) -> Job:
-    job = _job(args)
-    if job.state != "completed" or not job.nodes:
-        raise CommandError(
-            "fem_results_unavailable", "Choose a completed FEM run with nodal fields."
-        )
-    return job
 
 
 def export_solver_files(args: fem.ExportFemSolverFiles) -> ResultsFile:

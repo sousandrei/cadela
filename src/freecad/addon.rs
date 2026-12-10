@@ -78,6 +78,10 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../addon/freecad/cadela/fem_results.py"),
     ),
     (
+        "freecad/cadela/fem_frames.py",
+        include_bytes!("../../addon/freecad/cadela/fem_frames.py"),
+    ),
+    (
         "freecad/cadela/fem_structural.py",
         include_bytes!("../../addon/freecad/cadela/fem_structural.py"),
     ),

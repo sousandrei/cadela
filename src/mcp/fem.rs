@@ -12,8 +12,9 @@ use crate::rpc::{
     Command,
     fem::{
         ConfigureFemMesh, CreateFemAnalysis, CreateMultipartFemAnalysis, ExportFemResults,
-        ExportFemSolverFiles, FemAnalysisTarget, FemRunTarget, ReadFemResults, ReadSavedFemResult,
-        RepairFemMaterialRegions, SavedFemResultTarget, SetFemMeshRegion, StartFemAnalysis,
+        ExportFemSolverFiles, FemAnalysisTarget, FemRunTarget, ListFemResultFrames, ReadFemResults,
+        ReadSavedFemResult, RepairFemMaterialRegions, SaveFemResult, SavedFemResultTarget,
+        SetFemMeshRegion, StartFemAnalysis,
     },
 };
 
@@ -217,14 +218,46 @@ struct NodeResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     displacement_mm: Option<[f64; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    mode_shape: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     von_mises_mpa: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature_k: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ResultFrameKind {
+    Static,
+    Increment,
+    Modal,
+    Buckling,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ResultFrame {
+    index: u32,
+    kind: ResultFrameKind,
+    fields: Vec<String>,
+    time_s: Option<f64>,
+    mode: Option<u32>,
+    frequency_hz: Option<f64>,
+    load_factor: Option<f64>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ResultFrames {
+    stale: bool,
+    total: u32,
+    next_offset: Option<u32>,
+    frames: Vec<ResultFrame>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 struct Results {
     stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame: Option<ResultFrame>,
     total: u32,
     next_offset: Option<u32>,
     nodes: Vec<NodeResult>,
@@ -251,7 +284,9 @@ struct SavedResult {
     gmsh_version: String,
     calculix_version: String,
     mesh: MeshSummary,
-    result: Summary,
+    result: Option<Summary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frame: Option<ResultFrame>,
     stale: bool,
 }
 
@@ -433,7 +468,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Attach a completed run's native mechanical result and mesh to its original open FreeCAD document. Save the document to keep both artifacts.",
+        description = "Attach a completed CalculiX frame's native result and mesh to its original open FreeCAD document. Save the document to keep both artifacts.",
         annotations(
             idempotent_hint = true,
             destructive_hint = false,
@@ -442,7 +477,7 @@ impl CadelaServer {
     )]
     async fn save_fem_result(
         &self,
-        Parameters(args): Parameters<FemRunTarget>,
+        Parameters(args): Parameters<SaveFemResult>,
     ) -> Result<Json<SavedResult>, CallToolResult> {
         tool_result(self.options.model(Command::SaveFemResult(args)).await)
     }
@@ -563,7 +598,18 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Read a bounded page of nodal position, displacement, and von Mises stress from a completed FEM run.",
+        description = "List a bounded page of result frames from a completed FEM run, including available nodal fields, time increments, frequencies, and buckling factors.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_fem_result_frames(
+        &self,
+        Parameters(args): Parameters<ListFemResultFrames>,
+    ) -> Result<Json<ResultFrames>, CallToolResult> {
+        tool_result(self.options.model(Command::ListFemResultFrames(args)).await)
+    }
+
+    #[tool(
+        description = "Read a page of nodal values from a completed FEM frame. Mode shape amplitudes describe a solver-normalized eigenvector.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_fem_results(
@@ -574,7 +620,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Export all nodal positions, displacements, and von Mises stresses from a completed FEM run to a new CSV file.",
+        description = "Export the selected FEM frame's nodal positions and fields to a new CSV file.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn export_fem_results(

@@ -17,6 +17,7 @@ from . import (
     fem,
     fem_assembly,
     fem_elmer,
+    fem_frames,
     fem_mesh,
     fem_meshing,
     fem_results,
@@ -166,6 +167,7 @@ Result = (
     | fem.AnalysisInspection
     | fem.Run
     | fem.Results
+    | fem_frames.Frames
     | fem.ResultsFile
     | fem_mesh.MeshInfo
     | fem_mesh.GroupPage
@@ -246,6 +248,8 @@ def execute(request: Request) -> Result | None:
         return fem.inspect_run(request)
     if isinstance(request, fem_requests.CancelFemRun):
         return fem.cancel_run(request)
+    if isinstance(request, fem_requests.ListFemResultFrames):
+        return fem.list_result_frames(request)
     if isinstance(request, fem_requests.ReadFemResults):
         return fem.read_results(request)
     if isinstance(request, fem_requests.ExportFemResults):

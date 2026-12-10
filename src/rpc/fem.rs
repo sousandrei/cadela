@@ -319,6 +319,38 @@ fn default_limit() -> u32 {
     25
 }
 
+fn validate_frame(frame: Option<u32>) -> Result<()> {
+    ensure!(
+        frame.is_none_or(|index| index < i32::MAX as u32),
+        "use a valid result frame index"
+    );
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SaveFemResult {
+    #[serde(flatten)]
+    target: FemRunTarget,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Frame index from list_fem_result_frames. Defaults to the final frame."
+    )]
+    frame: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListFemResultFrames {
+    #[serde(flatten)]
+    target: FemRunTarget,
+    #[serde(default)]
+    offset: u32,
+    #[serde(default = "default_limit")]
+    #[schemars(range(min = 1, max = 100))]
+    limit: u32,
+}
+
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadFemResults {
@@ -330,6 +362,11 @@ pub(crate) struct ReadFemResults {
     #[serde(default = "default_limit")]
     #[schemars(range(min = 1, max = 100))]
     limit: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Frame index from list_fem_result_frames. Defaults to the final frame."
+    )]
+    frame: Option<u32>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -339,9 +376,14 @@ pub(crate) struct ExportFemResults {
     #[schemars(pattern("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"))]
     run_id: String,
     #[schemars(
-        description = "Absolute path for a new CSV file with nodal displacements and von Mises stress."
+        description = "Absolute path for a new CSV file with the selected frame's nodal fields."
     )]
     path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Frame index from list_fem_result_frames. Defaults to the final frame."
+    )]
+    frame: Option<u32>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -384,6 +426,7 @@ pub(crate) fn is_fem(command: &Command) -> bool {
             | Command::ReadSavedFemResult(_)
             | Command::InspectFemRun(_)
             | Command::CancelFemRun(_)
+            | Command::ListFemResultFrames(_)
             | Command::ReadFemResults(_)
             | Command::ExportFemResults(_)
             | Command::ExportFemSolverFiles(_)
@@ -541,14 +584,26 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             );
             &args.document_id
         }
-        Command::InspectFemRun(args)
-        | Command::CancelFemRun(args)
-        | Command::SaveFemResult(args) => {
+        Command::InspectFemRun(args) | Command::CancelFemRun(args) => {
             validate_run_id(&args.run_id)?;
             &args.document_id
         }
+        Command::SaveFemResult(args) => {
+            validate_run_id(&args.target.run_id)?;
+            validate_frame(args.frame)?;
+            &args.target.document_id
+        }
+        Command::ListFemResultFrames(args) => {
+            validate_run_id(&args.target.run_id)?;
+            ensure!(
+                (1..=100).contains(&args.limit) && args.offset < i32::MAX as u32,
+                "use a valid offset and a limit of 1 to 100"
+            );
+            &args.target.document_id
+        }
         Command::ReadFemResults(args) => {
             validate_run_id(&args.run_id)?;
+            validate_frame(args.frame)?;
             ensure!(
                 (1..=100).contains(&args.limit) && args.offset < i32::MAX as u32,
                 "use a valid offset and a limit of 1 to 100"
@@ -557,6 +612,7 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
         }
         Command::ExportFemResults(args) => {
             validate_run_id(&args.run_id)?;
+            validate_frame(args.frame)?;
             ensure!(
                 absolute_file(&args.path, &["csv"]),
                 "use an absolute CSV path"

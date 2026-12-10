@@ -1,11 +1,11 @@
 import math
 from pathlib import Path
 
-from .client import Client
+from .client import Client, close_document
 from .fem import FEM_STEEL, start_fem_run
 
 
-def fem_eigen_workflow(client: Client, _directory: Path) -> None:
+def fem_eigen_workflow(client: Client, directory: Path) -> None:
     doc = {
         "document_id": client.call("create_document", label="Modal and Buckling")[
             "document_id"
@@ -34,6 +34,7 @@ def fem_eigen_workflow(client: Client, _directory: Path) -> None:
     assert invalid["isError"] and "unloaded modal" in invalid["content"][0]["text"], (
         invalid
     )
+    saved_frames = []
     for kind, boundaries in (("modal", [fixed]), ("buckling", [fixed, pressure])):
         analysis = client.call(
             "create_fem_analysis",
@@ -69,5 +70,62 @@ def fem_eigen_workflow(client: Client, _directory: Path) -> None:
             values,
             expected,
         )
+        target = {**doc, "run_id": run["run_id"]}
+        first_page = client.call("list_fem_result_frames", **target, limit=1)
+        assert first_page["total"] == 2 and first_page["next_offset"] == 1, first_page
+        last_page = client.call("list_fem_result_frames", **target, offset=1)
+        assert last_page["next_offset"] is None, last_page
+        frame, last = first_page["frames"][0], last_page["frames"][0]
+        assert [frame["mode"], last["mode"]] == [1, 2], (frame, last)
+        assert frame["kind"] == last["kind"] == kind, (frame, last)
+        scalar = "frequency_hz" if kind == "modal" else "load_factor"
+        assert [frame[scalar], last[scalar]] == values, (frame, last)
+        page = client.call("read_fem_results", **target, frame=frame["index"], limit=12)
+        final = client.call("read_fem_results", **target, limit=12)
+        assert final["frame"] == last and final["nodes"] != page["nodes"], (page, final)
+        assert all(
+            "mode_shape" in row and "displacement_mm" not in row
+            for row in page["nodes"]
+        )
+        rejected = client.request(
+            "tools/call",
+            {"name": "read_fem_results", "arguments": {**target, "frame": 12345}},
+        )
+        assert rejected["isError"] and "invalid_fem_result_frame" in str(rejected), (
+            rejected
+        )
+        save = client.call("save_fem_result", **target, frame=frame["index"])
+        assert save["frame"] == frame and save["result"] is None, save
+        assert client.call("save_fem_result", **target, frame=frame["index"]) == save
+        saved_frames.append((save["result_id"], page))
+        csv_path = directory / f"{kind} mode.csv"
+        client.call(
+            "export_fem_results", **target, frame=frame["index"], path=str(csv_path)
+        )
+        assert (
+            csv_path.read_text().splitlines()[0]
+            == "node_id,x_mm,y_mm,z_mm,mode_x,mode_y,mode_z"
+        )
         print(f"CalculiX {kind}: {values[0]:.5f} {unit} vs. {expected:.5f} analytical.")
+    path = str(directory / "Mode shapes.FCStd")
+    client.call("save_document_as", **doc, path=path)
+    close_document(client, doc["document_id"])
+    doc["document_id"] = client.call("open_document", path=path)["document_id"]
+    for result_id, live in saved_frames:
+        result = client.call("inspect_saved_fem_result", **doc, result_id=result_id)
+        assert result["frame"] == live["frame"] and not result["stale"], result
+        assert (
+            client.call("read_saved_fem_result", **doc, result_id=result_id, limit=12)
+            == live
+        )
+    client.call(
+        "set_object_placement",
+        **doc,
+        object_id=beam,
+        translation_mm={"x": 1, "y": 0, "z": 0},
+    )
+    for result_id, _ in saved_frames:
+        assert client.call("inspect_saved_fem_result", **doc, result_id=result_id)[
+            "stale"
+        ]
     assert client.call("discard_document", **doc)["state"] == "closed"

@@ -423,8 +423,15 @@ class CancelFemRun(RunTarget):
     pass
 
 
+@dataclass(frozen=True)
 class SaveFemResult(RunTarget):
-    pass
+    frame: int | None = None
+
+
+@dataclass(frozen=True)
+class ListFemResultFrames(RunTarget):
+    offset: int = 0
+    limit: int = 25
 
 
 @dataclass(frozen=True)
@@ -443,11 +450,13 @@ class ReadSavedFemResult(InspectSavedFemResult):
 class ReadFemResults(RunTarget):
     offset: int = 0
     limit: int = 25
+    frame: int | None = None
 
 
 @dataclass(frozen=True)
 class ExportFemResults(RunTarget):
     path: str
+    frame: int | None = None
 
 
 @dataclass(frozen=True)
@@ -680,6 +689,7 @@ Request = (
     | ReadSavedFemResult
     | InspectFemRun
     | CancelFemRun
+    | ListFemResultFrames
     | ReadFemResults
     | ExportFemResults
     | ExportFemSolverFiles
@@ -732,6 +742,7 @@ PARSERS = {
     "read_saved_fem_result": request_parser(ReadSavedFemResult),
     "inspect_fem_run": request_parser(InspectFemRun, run_id=_run_id),
     "cancel_fem_run": request_parser(CancelFemRun, run_id=_run_id),
+    "list_fem_result_frames": request_parser(ListFemResultFrames, run_id=_run_id),
     "read_fem_results": request_parser(ReadFemResults, run_id=_run_id),
     "export_fem_results": request_parser(ExportFemResults, run_id=_run_id),
     "export_fem_solver_files": request_parser(ExportFemSolverFiles, run_id=_run_id),

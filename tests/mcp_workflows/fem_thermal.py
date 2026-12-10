@@ -149,10 +149,29 @@ def fem_thermal_workflow(client: Client, directory: Path) -> None:
     assert math.isclose(thermal["time_s"], duration, abs_tol=1e-6), thermal
     assert math.isclose(thermal["min_temperature_k"], expected, abs_tol=0.003), thermal
     assert math.isclose(thermal["max_temperature_k"], expected, abs_tol=0.003), thermal
+    target = {**doc, "run_id": run["run_id"]}
+    frames = client.call("list_fem_result_frames", **target)["frames"]
+    assert 0 < frames[0]["time_s"] < frames[-1]["time_s"] == duration, frames
+    early = client.call("read_fem_results", **target, frame=frames[0]["index"], limit=3)
+    early_temperature = 300 + frames[0]["time_s"] / (
+        1e-5 * float(FEM_STEEL["density_kg_m3"]) * 500
+    )
+    assert all(
+        math.isclose(row["temperature_k"], early_temperature, abs_tol=0.003)
+        for row in early["nodes"]
+    ), early
+    transient = client.call("save_fem_result", **target, frame=frames[0]["index"])
+    assert transient["frame"] == early["frame"], transient
     path = str(directory / "Thermoelastic result.FCStd")
     client.call("save_document_as", **doc, path=path)
     close_document(client, doc["document_id"])
     doc["document_id"] = client.call("open_document", path=path)["document_id"]
+    assert (
+        client.call(
+            "read_saved_fem_result", **doc, result_id=transient["result_id"], limit=3
+        )
+        == early
+    )
     assert saved_coupled is not None
     result_id, live_temperatures = saved_coupled
     offset = 0
