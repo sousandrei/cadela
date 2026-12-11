@@ -253,9 +253,26 @@ class InspectCamPath(JobTarget):
 
 @dataclass(frozen=True)
 class PostprocessCamJob(JobTarget):
-    postprocessor: Literal["linuxcnc"]
     units: Literal["mm", "inch"]
     path: str
+    postprocessor: (
+        Literal[
+            "linuxcnc",
+            "grbl",
+            "fanuc",
+            "haas",
+            "centroid",
+            "mach3_mach4",
+            "masso_g3",
+            "dynapath",
+            "smoothie",
+            "marlin",
+            "generic",
+            "dxf",
+            "svg",
+        ]
+        | None
+    ) = None
     operation_ids: tuple[str, ...] = ()
     program_comment: str | None = None
     pause_after: Literal["optional", "mandatory"] | None = None

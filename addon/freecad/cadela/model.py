@@ -13,6 +13,8 @@ from . import (
     cam_3d,
     cam_dressup,
     cam_library,
+    cam_machine,
+    cam_post,
     cam_review,
     cam_stock,
     components,
@@ -47,6 +49,7 @@ from .protocol import assembly_workflows as workflow_requests
 from .protocol import body as body_requests
 from .protocol import cam as cam_requests
 from .protocol import cam_dressup as dressup_requests
+from .protocol import cam_machine as machine_requests
 from .protocol import cam_review as review_requests
 from .protocol import components as component_requests
 from .protocol import fem as fem_requests
@@ -196,6 +199,9 @@ Result = (
     | cam.Operation
     | cam.PathPage
     | cam.Program
+    | cam_machine.MachineEntry
+    | cam_machine.MachineLibrary
+    | cam_post.PostInventory
     | cam_stock.StockResult
     | cam_review.Review
     | cam_library.AssetPage
@@ -228,6 +234,16 @@ def execute(request: Request) -> Result | None:
         return cam_library.export_tool(request)
     if isinstance(request, cam_requests.ConfigureCamSetup):
         return cam.configure_setup(request)
+    if isinstance(request, machine_requests.SetCamMachine):
+        return cam_machine.set_machine(request)
+    if isinstance(request, machine_requests.ListCamMachines):
+        return cam_machine.list_machines(request)
+    if isinstance(request, machine_requests.SelectCamMachine):
+        return cam_machine.select_machine(request)
+    if isinstance(request, machine_requests.ImportCamMachine):
+        return cam_machine.import_machine(request)
+    if isinstance(request, machine_requests.ExportCamMachine):
+        return cam_machine.export_machine(request)
     if isinstance(request, cam_requests.SimulateCamStock):
         return cam_stock.simulate(request)
     if isinstance(request, fem_requests.CreateMultipartFemAnalysis):
@@ -390,6 +406,8 @@ def execute(request: Request) -> Result | None:
         return specialty_design.execute(request)
     if request is Command.INSPECT_CAPABILITIES:
         return _capabilities()
+    if request is Command.LIST_CAM_POSTPROCESSORS:
+        return cam_post.inventory()
     if request is Command.LIST_DOCUMENTS:
         return document_files.list_documents()
     if isinstance(request, documents.GetDocument):

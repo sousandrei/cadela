@@ -3,6 +3,7 @@ pub(crate) mod assembly;
 pub(crate) mod assembly_workflows;
 pub(crate) mod cam;
 pub(crate) mod cam_dressup;
+pub(crate) mod cam_machine;
 mod cam_motion;
 pub(crate) mod cam_review;
 pub(crate) mod components;
@@ -43,6 +44,12 @@ const MAX_CAPTURE_REPLY: u64 = 1536 * 1024;
 pub(crate) enum Command {
     CreateCamJob(cam::CreateCamJob),
     ConfigureCamSetup(cam::ConfigureCamSetup),
+    SetCamMachine(cam_machine::SetCamMachine),
+    SelectCamMachine(cam_machine::SelectCamMachine),
+    ListCamMachines(cam_machine::ListCamMachines),
+    ExportCamMachine(cam_machine::ExportCamMachine),
+    ImportCamMachine(cam_machine::ImportCamMachine),
+    ListCamPostprocessors,
     SimulateCamStock(cam::SimulateCamStock),
     InspectCamJob(cam::CamJobTarget),
     AddCamTool(cam::AddCamTool),
@@ -1462,6 +1469,10 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::ExportFemResultPipeline(_)
         | Command::CreateCamJob(_)
         | Command::ConfigureCamSetup(_)
+        | Command::SetCamMachine(_)
+        | Command::SelectCamMachine(_)
+        | Command::ImportCamMachine(_)
+        | Command::ExportCamMachine(_)
         | Command::SimulateCamStock(_)
         | Command::AddCamTool(_)
         | Command::SetCamOperation(_)

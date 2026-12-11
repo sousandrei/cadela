@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import TYPE_CHECKING, Any, TypedDict
 
 import FreeCAD as App
 
-from . import cam, cam_dressup, cam_stock, document_files
+from . import cam, cam_dressup, cam_machine, cam_stock, document_files
 from .native import require_object
 from .protocol import CommandError
 from .protocol.cam_review import ReviewCamJob, Travel
@@ -146,6 +146,19 @@ def _travel(move: Movement, limits: Travel, name: str) -> Iterator[Finding]:
                 )
 
 
+def check_post_travel(operations: list[App.DocumentObject], travel: Travel) -> None:
+    position = UNKNOWN_POSITION
+    for path in operations:
+        for move in _moves(path, position):
+            position = move.final_position
+            finding = next(_travel(move, travel, path.Name), None)
+            if finding is not None:
+                raise CommandError(
+                    finding["code"],
+                    f"{path.Name} move {move.index}: {finding['message']}",
+                )
+
+
 def _segments(move: Movement) -> Iterator[tuple[App.Vector, App.Vector]]:
     start, end = _vector(move.start), _vector(move.end)
     if end is None:
@@ -269,6 +282,16 @@ def review(args: ReviewCamJob) -> Review:
     source = cam._source_revision(job)
     current = not cam._stale(job)
     findings: list[Finding] = []
+    if args.travel is None and (assigned := cam_machine.assignment(job)):
+        if assigned.work_offset == next(iter(job.Fixtures), ""):
+            args = replace(args, travel=assigned.travel)
+        else:
+            findings.append(
+                _finding(
+                    "cam_machine_offset_stale",
+                    "Set the machine coordinates of the current work offset again.",
+                )
+            )
     if not cam._active_operations(job):
         findings.append(
             _finding(

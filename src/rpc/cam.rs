@@ -544,10 +544,36 @@ pub(crate) struct InspectCamPath {
     limit: u32,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-enum Post {
+pub(crate) enum Post {
     Linuxcnc,
+    Grbl,
+    Fanuc,
+    Haas,
+    Centroid,
+    Mach3Mach4,
+    MassoG3,
+    Dynapath,
+    Smoothie,
+    Marlin,
+    Generic,
+    Dxf,
+    Svg,
+}
+
+impl Post {
+    pub(super) fn is_drawing(self) -> bool {
+        matches!(self, Self::Dxf | Self::Svg)
+    }
+
+    fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Dxf => &["dxf"],
+            Self::Svg => &["svg"],
+            _ => &["ngc", "nc", "gcode", "tap"],
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -562,9 +588,15 @@ enum Units {
 pub(crate) struct PostprocessCamJob {
     document_id: String,
     job_id: String,
-    postprocessor: Post,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Default is the job's machine controller, or LinuxCNC for a job without a profile."
+    )]
+    postprocessor: Option<Post>,
     units: Units,
-    #[schemars(description = "Absolute path for a new .ngc or .nc file.")]
+    #[schemars(
+        description = "Absolute output path with a suffix matching the controller or drawing format."
+    )]
     path: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(
@@ -633,6 +665,12 @@ pub(crate) fn applies(command: &Command) -> bool {
         command,
         Command::CreateCamJob(_)
             | Command::ConfigureCamSetup(_)
+            | Command::SetCamMachine(_)
+            | Command::SelectCamMachine(_)
+            | Command::ListCamMachines(_)
+            | Command::ExportCamMachine(_)
+            | Command::ImportCamMachine(_)
+            | Command::ListCamPostprocessors
             | Command::SimulateCamStock(_)
             | Command::InspectCamJob(_)
             | Command::AddCamTool(_)
@@ -651,6 +689,14 @@ pub(crate) fn applies(command: &Command) -> bool {
 
 pub(crate) fn validate(command: &Command) -> Result<()> {
     let (doc, target) = match command {
+        Command::SetCamMachine(args) => return args.validate(),
+        Command::ExportCamMachine(args) => return args.validate(),
+        Command::ImportCamMachine(args) => return args.validate(),
+        Command::SelectCamMachine(args) => return args.validate(),
+        Command::ListCamMachines(args) => {
+            ensure!(valid_id(&args.document_id), "use a valid CAM document ID");
+            return Ok(());
+        }
         Command::CreateCamJob(args) => {
             validate_setup(
                 args.origin_mm,
@@ -1079,9 +1125,21 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
         }
         Command::PostprocessCamJob(args) => {
             ensure!(
-                absolute_file(&args.path, &["ngc", "nc"]),
-                "use an absolute .ngc or .nc path"
+                absolute_file(
+                    &args.path,
+                    args.postprocessor.unwrap_or(Post::Linuxcnc).extensions()
+                ),
+                "use an absolute path with a suffix matching the postprocessor"
             );
+            if args.postprocessor.is_some_and(Post::is_drawing) {
+                ensure!(
+                    matches!(args.units, Units::Mm)
+                        && args.tail_nc.is_none()
+                        && args.program_comment.is_none()
+                        && args.pause_after.is_none(),
+                    "use metric drawing output without NC program options"
+                );
+            }
             ensure!(
                 args.tail_nc.as_deref().is_none_or(valid_tail_nc),
                 "use up to eight standalone non-motion NC lines from the supported tail commands"

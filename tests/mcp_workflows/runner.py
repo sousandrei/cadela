@@ -18,6 +18,7 @@ from .cam_dressup import cam_dressup_workflow
 from .cam_finishing import cam_finishing_workflow
 from .cam_helix import cam_helical_bore_workflow
 from .cam_holes import cam_hole_variants_workflow
+from .cam_machine import cam_drawing_posts_workflow, cam_machine_workflow
 from .cam_milling import cam_core_milling_workflow
 from .cam_motion import cam_custom_motion_workflow, cam_drag_knife_workflow
 from .cam_path_utilities import cam_path_utilities_workflow, cam_probing_workflow
@@ -148,6 +149,8 @@ def freecad_workflow(client: Client, directory: Path) -> None:
             cam_probing_workflow(client, directory)
             cam_custom_motion_workflow(client, directory)
             cam_drag_knife_workflow(client, directory)
+            cam_machine_workflow(client, directory)
+            cam_drawing_posts_workflow(client, directory)
             if "surface_3d" in capabilities["cam_3d_finishing"]:
                 cam_three_axis_workflow(client, directory)
             if capabilities["cam_3d_finishing"]:

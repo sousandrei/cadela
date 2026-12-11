@@ -11,7 +11,7 @@ from typing import Any, TypedDict
 
 import FreeCAD as App
 
-from . import cam_3d, cam_dressup, cam_revision, document_files
+from . import cam_3d, cam_dressup, cam_machine, cam_post, cam_revision, document_files
 from .interchange import _absolute_path, _export_file
 from .native import (
     require_document,
@@ -79,7 +79,6 @@ FACING_PATTERNS = {
     "spiral_circular": "Spiral Circular",
     "spiral_rectangular": "Spiral Rectangular",
 }
-POSTS = ("linuxcnc",)
 MAX_COMMANDS = 100_000
 TOLERANCE = 1e-5
 
@@ -136,7 +135,16 @@ class Operation(OperationOptions):
     object_id: str | None
 
 
-class Job(TypedDict):
+class MachineId(TypedDict, total=False):
+    machine_id: str
+
+
+class MachineJobFields(MachineId, total=False):
+    machine_work_offset: str
+    work_origin_machine_mm: Vector
+
+
+class Job(MachineJobFields):
     document_id: str
     job_id: str
     object_id: str
@@ -170,7 +178,7 @@ class PathPage(TypedDict):
     moves: list[Move]
 
 
-class Program(TypedDict):
+class Program(MachineId):
     path: str
     size_bytes: int
     postprocessor: str
@@ -1254,7 +1262,7 @@ def _stale(
 
 def _job_info(job: App.DocumentObject) -> Job:
     stale = _stale(job)
-    return {
+    result: Job = {
         "document_id": job.Document.Name,
         "job_id": job.Name,
         "object_id": _sources(job)[0].Name,
@@ -1267,13 +1275,18 @@ def _job_info(job: App.DocumentObject) -> Job:
         "tools": [
             _tool_info(tc) for tc in job.Tools.Group if hasattr(tc, "CadelaToolKind")
         ],
-        "postprocessors": list(POSTS),
+        "postprocessors": [*cam_post.CONTROLLERS, *sorted(cam_post.DRAWINGS)],
         "work_offset": next(iter(job.Fixtures), ""),
         "flip_z": getattr(job, "CadelaFlipZ", False),
         "fixture_ids": _fixture_ids(job),
         "stock_object_id": getattr(job, "CadelaStockObjectId", "") or None,
         "max_spindle_rpm": getattr(job, "CadelaMaxSpindleRpm", 0) or None,
     }
+    if assigned := cam_machine.assignment(job):
+        result["machine_id"] = assigned.machine_id
+        result["machine_work_offset"] = assigned.work_offset
+        result["work_origin_machine_mm"] = assigned.travel.work_origin_machine_mm
+    return result
 
 
 def inspect_job(args: cam.InspectCamJob) -> Job:
@@ -1671,9 +1684,6 @@ def inspect_path(args: cam.InspectCamPath) -> PathPage:
 
 
 def postprocess(args: cam.PostprocessCamJob) -> Program:
-    from Machine.models.machine import Machine, OutputUnits
-    from Path.Post.scripts.linuxcnc_post import Linuxcnc
-
     job = _job(args)
     document_files._ensure_idle(job.Document)
     if _stale(job) or not job.Operations.Group:
@@ -1689,21 +1699,45 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
     operations = [op for name, op in active.items() if not selected or name in selected]
     for op in operations:
         _audit(op)
+    assigned = (
+        cam_machine.assignment(job)
+        if args.postprocessor not in cam_post.DRAWINGS
+        else None
+    )
+    selected_post = args.postprocessor or (
+        assigned.profile.postprocessor if assigned else "linuxcnc"
+    )
+    result: Program = {
+        "path": args.path,
+        "size_bytes": 0,
+        "postprocessor": selected_post,
+        "units": args.units,
+        "operation_count": len(operations),
+    }
+    if selected_post in cam_post.DRAWINGS:
+        with (
+            _active(job.Document),
+            _export_file(args.path, (f".{selected_post}",)) as (staged, path),
+        ):
+            cam_post.write_drawing(selected_post, job, operations, staged)
+        result.update(path=str(path), size_bytes=path.stat().st_size)
+        return result
+    _check_post_selection(job, operations, selected_post, assigned)
     with (
         _active(job.Document),
-        _export_file(args.path, (".ngc", ".nc")) as (staged, path),
+        _export_file(args.path, cam_post.NC_SUFFIXES) as (staged, path),
     ):
-        post = Linuxcnc({"job": job, "operations": operations})
-        post._machine = Machine.create_3axis_config()
-        post._machine.output.units = (
-            OutputUnits.METRIC if args.units == "mm" else OutputUnits.IMPERIAL
-        )
+        post = cam_post.controller(job, operations, selected_post, args.units, assigned)
         if any(
             cam_dressup.chain(op)[0].CadelaOperationKind == "knife_profile"
             for op in operations
         ):
             post._machine.postprocessor_properties["pre_tool_change"] = "M5"
-        post.apply_configuration_bundle()
+        if assigned:
+            post.apply_configuration_bundle({})
+            post._bundle_applied = True
+        else:
+            post.apply_configuration_bundle()
         _check_custom_post_feeds(operations, args.units, post.values["FEED_PRECISION"])
         sections = post.export2()
         if not sections or len(sections) != 1:
@@ -1737,7 +1771,7 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
                 )
         if args.pause_after is not None:
             tail.append("M1" if args.pause_after == "optional" else "M0")
-        if tail:
+        if tail or assigned:
             ends = list(
                 re.finditer(r"(?m)^[ \t]*(?:N[0-9]+[ \t]+)?M(?:0?2|30)[ \t]*$", program)
             )
@@ -1747,22 +1781,87 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
                     "Find a program end before inserting supplemental commands.",
                 )
             (end,) = ends
-            tail_text = "\n".join(tail)
-            program = f"{program[: end.start()]}{tail_text}\n{program[end.start() :]}"
-        units = re.findall(r"(?m)^[^;(\r\n]*?\b(G20|G21)\b", program)
-        expected = "G21" if args.units == "mm" else "G20"
-        if not units or set(units) != {expected}:
-            raise CommandError(
-                "cam_post_failed", "Posted units do not match the requested units."
-            )
+            if tail:
+                if assigned:
+                    tail = cam_post.format_tail(post, tail)
+                tail_text = "\n".join(tail)
+                program = (
+                    f"{program[: end.start()]}{tail_text}\n{program[end.start() :]}"
+                )
+        cam_post.check_units(program, selected_post, args.units)
+        if assigned:
+            cam_post.check_modal_output(program, selected_post, args.units, assigned)
+            result["machine_id"] = assigned.machine_id
         staged.write_text(program, encoding="utf-8", newline="\n")
-    return {
-        "path": str(path),
-        "size_bytes": path.stat().st_size,
-        "postprocessor": args.postprocessor,
-        "units": args.units,
-        "operation_count": len(operations),
-    }
+    result.update(path=str(path), size_bytes=path.stat().st_size)
+    return result
+
+
+def _check_post_selection(
+    job: App.DocumentObject,
+    operations: list[App.DocumentObject],
+    selected: str,
+    assigned: cam_machine.Assignment | None,
+) -> None:
+    from . import cam_review
+
+    if selected not in cam_post.CONTROLLERS or (
+        assigned is None and selected != "linuxcnc"
+    ):
+        raise CommandError(
+            "cam_post_unavailable",
+            "Select a supported machine profile before posting to this controller.",
+        )
+    if assigned is None:
+        return
+    profile = assigned.profile
+    cam_post.check_profile(profile)
+    if profile.postprocessor != selected:
+        raise CommandError(
+            "cam_machine_post_mismatch",
+            "The requested post differs from the machine's controller.",
+        )
+    if assigned.work_offset != next(iter(job.Fixtures), ""):
+        raise CommandError(
+            "cam_machine_offset_stale",
+            "Set the machine coordinates of the current work offset again.",
+        )
+    bases = [cam_dressup.chain(op)[0] for op in operations]
+    if (
+        selected in cam_post.SINGLE_TOOL
+        and len({base.ToolController.ToolNumber for base in bases}) != 1
+    ):
+        raise CommandError(
+            "cam_post_tool_change",
+            f"{selected} output supports a single tool per program. Post each tool separately.",
+        )
+    for base in bases:
+        kind = base.CadelaOperationKind
+        if (kind == "knife_profile") != (profile.toolhead == "drag_knife"):
+            raise CommandError(
+                "cam_machine_toolhead", f"The selected toolhead cannot run {base.Name}."
+            )
+        if kind in {"probe", "thread_mill", "tapping"} and selected != "linuxcnc":
+            raise CommandError(
+                "cam_post_operation", f"{selected} has not been verified for {kind}."
+            )
+        rpm = _value(base.ToolController.SpindleSpeed)
+        _check_spindle(job, rpm)
+        if (
+            profile.toolhead == "spindle"
+            and kind != "probe"
+            and (rpm <= 0 or rpm < (profile.min_spindle_rpm or 0))
+        ):
+            raise CommandError(
+                "cam_spindle_limit",
+                f"{base.Name} needs a positive spindle speed within the machine's RPM range.",
+            )
+        if profile.max_spindle_rpm is not None and rpm > profile.max_spindle_rpm:
+            raise CommandError(
+                "cam_spindle_limit",
+                f"{base.Name} exceeds the machine's {profile.max_spindle_rpm} RPM spindle limit.",
+            )
+    cam_review.check_post_travel(operations, assigned.travel)
 
 
 def _check_custom_post_feeds(

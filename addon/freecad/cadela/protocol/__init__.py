@@ -9,6 +9,7 @@ from . import assembly_workflows as assembly_workflows
 from . import body as body
 from . import cam as cam
 from . import cam_dressup as cam_dressup
+from . import cam_machine as cam_machine
 from . import cam_review as cam_review
 from . import components as components
 from . import documents as documents
@@ -40,6 +41,7 @@ class Command(Enum):
     CLOSE = "close"
     LIST_DOCUMENTS = "list_documents"
     INSPECT_CAPABILITIES = "inspect_capabilities"
+    LIST_CAM_POSTPROCESSORS = "list_cam_postprocessors"
 
 
 Request = (
@@ -54,6 +56,11 @@ Request = (
     | fem_post.Request
     | cam.Request
     | cam_dressup.SetCamDressups
+    | cam_machine.SetCamMachine
+    | cam_machine.SelectCamMachine
+    | cam_machine.ListCamMachines
+    | cam_machine.ExportCamMachine
+    | cam_machine.ImportCamMachine
     | cam_review.ReviewCamJob
     | techdraw.Request
     | mechanical.Request
@@ -121,6 +128,7 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     **fem_mesh.PARSERS,
     **fem_post.PARSERS,
     **cam.PARSERS,
+    **cam_machine.PARSERS,
     "set_cam_dressups": cam_dressup.parse,
     "review_cam_job": cam_review.parse,
     **techdraw.PARSERS,
@@ -229,7 +237,13 @@ def decode_request(line: bytes) -> Request:
         raise CommandError("invalid_request", f"Expected protocol version {PROTOCOL}.")
 
     command = payload.get("command")
-    if command in ("ping", "close", "list_documents", "inspect_capabilities"):
+    if command in (
+        "ping",
+        "close",
+        "list_documents",
+        "inspect_capabilities",
+        "list_cam_postprocessors",
+    ):
         if "params" in payload:
             raise CommandError("invalid_arguments", f"{command} takes no parameters.")
         return Command(command)

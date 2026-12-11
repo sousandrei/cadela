@@ -18,6 +18,10 @@ use crate::rpc::{
         SetCamOperation, SimulateCamStock, ThreeAxisOptions,
     },
     cam_dressup::SetCamDressups,
+    cam_machine::{
+        ExportCamMachine, ImportCamMachine, ListCamMachines, MachineProfile, SelectCamMachine,
+        SetCamMachine,
+    },
     cam_review::ReviewCamJob,
 };
 
@@ -196,6 +200,38 @@ struct Job {
     fixture_ids: Vec<String>,
     stock_object_id: Option<String>,
     max_spindle_rpm: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work_origin_machine_mm: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine_work_offset: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct MachineEntry {
+    machine_id: String,
+    profile: MachineProfile,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct MachineLibrary {
+    machines: Vec<MachineEntry>,
+    native_machine_names: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct PostInventory {
+    postprocessors: Vec<PostEntry>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct PostEntry {
+    postprocessor: String,
+    process: String,
+    interface: String,
+    status: String,
+    prerequisites: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -271,6 +307,8 @@ struct Program {
     postprocessor: String,
     units: String,
     operation_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -310,6 +348,69 @@ struct Review {
 
 #[tool_router(router = cam_tools, vis = "pub(super)")]
 impl CadelaServer {
+    #[tool(
+        description = "List native and legacy CAM posts in the installed FreeCAD build, with process, prerequisites, and Cadela verification status.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_cam_postprocessors(&self) -> Result<Json<PostInventory>, CallToolResult> {
+        tool_result(self.options.model(Command::ListCamPostprocessors).await)
+    }
+
+    #[tool(
+        description = "List editable CAM machine profiles in a document and the names of installed native FreeCAD machine definitions.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_cam_machines(
+        &self,
+        Parameters(args): Parameters<ListCamMachines>,
+    ) -> Result<Json<MachineLibrary>, CallToolResult> {
+        tool_result(self.options.model(Command::ListCamMachines(args)).await)
+    }
+
+    #[tool(
+        description = "Import a compatible three-axis milling machine from a local FreeCAD .fcm file or an installed library definition. Imports the controlled settings into a new document profile.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn import_cam_machine(
+        &self,
+        Parameters(args): Parameters<ImportCamMachine>,
+    ) -> Result<Json<MachineEntry>, CallToolResult> {
+        tool_result(self.options.model(Command::ImportCamMachine(args)).await)
+    }
+
+    #[tool(
+        description = "Export a document milling machine profile as a native FreeCAD .fcm file. Requires a new absolute destination.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn export_cam_machine(
+        &self,
+        Parameters(args): Parameters<ExportCamMachine>,
+    ) -> Result<Json<ToolFile>, CallToolResult> {
+        tool_result(self.options.model(Command::ExportCamMachine(args)).await)
+    }
+
+    #[tool(
+        description = "Create or update a reusable three-axis machine profile in the document. Set its controller, toolhead, travel limits, and output options.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn set_cam_machine(
+        &self,
+        Parameters(args): Parameters<SetCamMachine>,
+    ) -> Result<Json<MachineEntry>, CallToolResult> {
+        tool_result(self.options.model(Command::SetCamMachine(args)).await)
+    }
+
+    #[tool(
+        description = "Assign a document machine profile and the actual machine coordinates of the job's work offset. Omit both to detach the machine.",
+        annotations(destructive_hint = true, open_world_hint = false)
+    )]
+    async fn select_cam_machine(
+        &self,
+        Parameters(args): Parameters<SelectCamMachine>,
+    ) -> Result<Json<Job>, CallToolResult> {
+        tool_result(self.options.model(Command::SelectCamMachine(args)).await)
+    }
+
     #[tool(
         description = "Inspect an NC program or custom block offline. Reports recognized three-axis codes and unsupported lines. This checks syntax within a limited subset.",
         annotations(read_only_hint = true, open_world_hint = false)
