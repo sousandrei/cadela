@@ -44,6 +44,39 @@ pub(crate) struct CreateCamJob {
     template_job_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_spindle_rpm: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotary_stock: Option<RotaryStock>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RotaryStock {
+    axis: RotaryStockAxis,
+    radius_mm: f64,
+    length_mm: f64,
+    start_mm: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum RotaryStockAxis {
+    A,
+    B,
+}
+
+impl RotaryStock {
+    fn validate(&self, external: Option<&str>, side: f64, top: f64) -> Result<()> {
+        ensure!(
+            external.is_none()
+                && side == 0.0
+                && top == 0.0
+                && (0.01..=10_000.0).contains(&self.radius_mm)
+                && (0.01..=10_000.0).contains(&self.length_mm)
+                && self.start_mm.abs() <= 10_000.0,
+            "use an explicit cylindrical blank without box allowances or external stock"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Default, Deserialize, Serialize, JsonSchema)]
@@ -91,6 +124,8 @@ pub(crate) struct ConfigureCamSetup {
     stock_object_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_spindle_rpm: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotary_stock: Option<RotaryStock>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -232,6 +267,80 @@ enum OperationKind {
     #[serde(rename = "surface_3d")]
     Surface3d,
     Waterline,
+    RotarySurface,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum RotaryPattern {
+    Spiral,
+    Parallel,
+    Rings,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RotarySurface {
+    pattern: RotaryPattern,
+    axial_range_mm: [f64; 2],
+    #[schemars(
+        description = "Start and end angles in unwound degrees. For a spiral, end equals start plus 360 times the axial span divided by axial stepover."
+    )]
+    angular_range_deg: [f64; 2],
+    axial_stepover_mm: f64,
+    angular_step_deg: f64,
+    #[serde(default)]
+    radial_stock_mm: f64,
+}
+
+impl RotarySurface {
+    fn validate(&self) -> Result<()> {
+        let [a, b] = self.axial_range_mm;
+        let [first, last] = self.angular_range_deg;
+        ensure!(
+            a.abs() <= 10_000.0
+                && b.abs() <= 10_000.0
+                && a < b
+                && first.abs() <= 360_000.0
+                && last.abs() <= 360_000.0
+                && first < last
+                && last - first <= 36_000.0
+                && (0.05..=100.0).contains(&self.axial_stepover_mm)
+                && (0.25..=45.0).contains(&self.angular_step_deg)
+                && (0.0..=100.0).contains(&self.radial_stock_mm)
+                && ((b - a) * 4.0 / self.axial_stepover_mm + 9.0)
+                    * (360.0 / self.angular_step_deg + 1.0)
+                    <= 1_000_000.0,
+            "use a bounded rotary surface sampling grid and increasing axial and angular ranges"
+        );
+        if matches!(self.pattern, RotaryPattern::Spiral) {
+            let end = first + 360.0 * (b - a) / self.axial_stepover_mm;
+            ensure!(
+                (last - end).abs() <= 1e-5,
+                "a spiral's angular span is determined by axial span and stepover"
+            );
+        }
+        Ok(())
+    }
+
+    fn validate_passes(&self, start_radius: Option<f64>, radial_step: Option<f64>) -> Result<()> {
+        let (Some(radius), Some(step)) = (start_radius, radial_step) else {
+            return Ok(());
+        };
+        let axial = self.axial_range_mm[1] - self.axial_range_mm[0];
+        let turns = self.angular_range_deg[1] - self.angular_range_deg[0];
+        let intervals = (turns / self.angular_step_deg).ceil() + 1.0;
+        let layer_moves = match self.pattern {
+            RotaryPattern::Spiral => intervals + 8.0,
+            RotaryPattern::Rings => (axial / self.axial_stepover_mm + 2.0) * (intervals + 1.0),
+            RotaryPattern::Parallel => intervals * (4.0 * axial / self.axial_stepover_mm + 10.0),
+        };
+        ensure!(
+            radius > 0.0 && step > 0.0 && (radius / step).ceil() * layer_moves <= 100_000.0,
+            "use a coarser rotary toolpath to stay within the motion command budget"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -413,6 +522,13 @@ pub(crate) struct SetCamOperation {
     tool_id: String,
     kind: OperationKind,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Set the tool axis in setup XYZ coordinates. Operation depths are measured along that axis from the job origin."
+    )]
+    indexed_tool_axis: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotary_surface: Option<RotarySurface>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     three_axis: Option<ThreeAxisOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
@@ -459,12 +575,12 @@ pub(crate) struct SetCamOperation {
     step_over_percent: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Start Z in setup millimeters. Supply for all operations except deburring."
+        description = "Starting Z in the operation frame in millimeters, or the cylindrical stock radius for rotary surfacing. Supply except for deburring."
     )]
     start_z_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "Final Z below the start in setup millimeters. Deburring computes depth from the chamfer width and cutter."
+        description = "Final Z below the start in the operation frame in millimeters, or the minimum permitted radius for rotary surfacing. Deburring computes its own depth."
     )]
     final_z_mm: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -698,6 +814,13 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             return Ok(());
         }
         Command::CreateCamJob(args) => {
+            if let Some(stock) = &args.rotary_stock {
+                stock.validate(
+                    args.stock_object_id.as_deref(),
+                    args.stock_side_mm,
+                    args.stock_top_mm,
+                )?;
+            }
             validate_setup(
                 args.origin_mm,
                 args.rotation_deg,
@@ -725,6 +848,13 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             (&args.document_id, &args.object_id)
         }
         Command::ConfigureCamSetup(args) => {
+            if let Some(stock) = &args.rotary_stock {
+                stock.validate(
+                    args.stock_object_id.as_deref(),
+                    args.stock_side_mm,
+                    args.stock_top_mm,
+                )?;
+            }
             validate_setup(
                 args.origin_mm,
                 args.rotation_deg,
@@ -807,6 +937,39 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             (&args.document_id, &args.job_id)
         }
         Command::SetCamOperation(args) => {
+            ensure!(
+                args.rotary_surface.is_some() == (args.kind == OperationKind::RotarySurface),
+                "supply rotary_surface only for a rotary surface operation"
+            );
+            if let Some(surface) = &args.rotary_surface {
+                surface.validate()?;
+                surface.validate_passes(args.start_z_mm, args.step_down_mm)?;
+                ensure!(
+                    !matches!(surface.pattern, RotaryPattern::Spiral) || args.faces.is_empty(),
+                    "use explicit axial and angular bounds for spirals"
+                );
+            }
+            ensure!(
+                args.indexed_tool_axis.is_none_or(|axis| {
+                    axis.iter().all(|value| value.abs() <= 1.0)
+                        && (axis.iter().map(|value| value * value).sum::<f64>() - 1.0).abs() <= 1e-5
+                        && matches!(
+                            args.kind,
+                            OperationKind::Drill
+                                | OperationKind::Face
+                                | OperationKind::Pocket
+                                | OperationKind::PocketShape
+                                | OperationKind::Profile
+                                | OperationKind::Adaptive
+                                | OperationKind::Engrave
+                                | OperationKind::Deburr
+                                | OperationKind::VCarve
+                                | OperationKind::PlanarSurface
+                                | OperationKind::HelicalBore
+                        )
+                }),
+                "use a unit indexed tool axis on a supported machining operation"
+            );
             if let Some(options) = &args.three_axis {
                 options.validate(args.kind)?;
             }
@@ -866,6 +1029,10 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 "supply motion_nc only for a custom motion operation"
             );
             match args.kind {
+                OperationKind::RotarySurface => ensure!(
+                    !outline && !args.whole_model && args.object_id.is_none(),
+                    "use the single setup model, optionally restricted to its selected faces"
+                ),
                 OperationKind::Rough3d => ensure!(
                     count == 0 && !outline && args.object_id.is_none(),
                     "3D roughing uses the complete setup model without a selection"

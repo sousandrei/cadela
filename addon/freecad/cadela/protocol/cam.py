@@ -32,6 +32,14 @@ def _names(value: object, *, faces: bool = False) -> list[str]:
 
 
 @dataclass(frozen=True)
+class RotaryStock:
+    axis: Literal["a", "b"]
+    radius_mm: float
+    length_mm: float
+    start_mm: float
+
+
+@dataclass(frozen=True)
 class CreateCamJob:
     document_id: str
     object_id: str
@@ -48,6 +56,7 @@ class CreateCamJob:
     stock_object_id: str | None = None
     template_job_id: str | None = None
     max_spindle_rpm: int | None = None
+    rotary_stock: RotaryStock | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +86,7 @@ class ConfigureCamSetup(JobTarget):
     fixture_ids: tuple[str, ...] = ()
     stock_object_id: str | None = None
     max_spindle_rpm: int | None = None
+    rotary_stock: RotaryStock | None = None
 
 
 @dataclass(frozen=True)
@@ -172,6 +182,16 @@ class ThreeAxisOptions:
 
 
 @dataclass(frozen=True)
+class RotarySurface:
+    pattern: Literal["spiral", "parallel", "rings"]
+    axial_range_mm: tuple[float, float]
+    angular_range_deg: tuple[float, float]
+    axial_stepover_mm: float
+    angular_step_deg: float
+    radial_stock_mm: float = 0
+
+
+@dataclass(frozen=True)
 class SetCamOperation(JobTarget):
     tool_id: str
     kind: Literal[
@@ -198,6 +218,7 @@ class SetCamOperation(JobTarget):
         "pocket_3d",
         "surface_3d",
         "waterline",
+        "rotary_surface",
     ]
     faces: list[str]
     start_z_mm: float | None = None
@@ -232,6 +253,8 @@ class SetCamOperation(JobTarget):
     profile_side: Literal["inside", "outside"] | None = None
     motion_nc: tuple[Motion, ...] | None = None
     three_axis: ThreeAxisOptions | None = None
+    indexed_tool_axis: tuple[float, float, float] | None = None
+    rotary_surface: RotarySurface | None = None
 
 
 @dataclass(frozen=True)
@@ -322,10 +345,17 @@ Request = (
 
 PARSERS = {
     "create_cam_job": request_parser(
-        CreateCamJob, origin_mm=_origin, additional_model_ids=_ids, fixture_ids=_ids
+        CreateCamJob,
+        origin_mm=_origin,
+        additional_model_ids=_ids,
+        fixture_ids=_ids,
+        rotary_stock=request_parser(RotaryStock),
     ),
     "configure_cam_setup": request_parser(
-        ConfigureCamSetup, origin_mm=_origin, fixture_ids=_ids
+        ConfigureCamSetup,
+        origin_mm=_origin,
+        fixture_ids=_ids,
+        rotary_stock=request_parser(RotaryStock),
     ),
     "simulate_cam_stock": request_parser(
         SimulateCamStock, deviation_samples_xy_mm=_items(_start_xy, 0, 64)
@@ -345,6 +375,10 @@ PARSERS = {
         probe_grid=request_parser(ProbeGrid),
         motion_nc=_items(request_parser(Motion), 3, 128),
         three_axis=request_parser(ThreeAxisOptions),
+        indexed_tool_axis=_origin,
+        rotary_surface=request_parser(
+            RotarySurface, axial_range_mm=_start_xy, angular_range_deg=_start_xy
+        ),
     ),
     "order_cam_operations": request_parser(OrderCamOperations, operation_ids=_names),
     "copy_cam_operation": request_parser(CopyCamOperation),

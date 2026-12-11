@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass
 from math import isclose, isfinite
 from pathlib import Path
@@ -209,10 +210,12 @@ def _native_machine(args: requests.ImportCamMachine) -> Any:
 
 
 def import_machine(args: requests.ImportCamMachine) -> MachineEntry:
+    from . import cam_post
+
     native = _native_machine(args)
-    if native.rotary_axes or set(native.linear_axes) != set("XYZ"):
+    if set(native.linear_axes) != set("XYZ"):
         raise CommandError(
-            "invalid_cam_machine", "Import requires a three-axis Cartesian XYZ machine."
+            "invalid_cam_machine", "Import requires Cartesian XYZ linear axes."
         )
     heads = native.toolheads
     if len(heads) > 1 or (heads and not heads[0].is_rotary()):
@@ -251,19 +254,73 @@ def import_machine(args: requests.ImportCamMachine) -> MachineEntry:
         Path(native.postprocessor_file_name).stem.removesuffix("_post").casefold()
     )
     options = native.output
-    profile = requests.parse_profile(
-        {
-            "label": native.name,
-            "postprocessor": selected,
-            "toolhead": "spindle",
-            "minimum_mm": minimum,
-            "maximum_mm": maximum,
-            "max_spindle_rpm": int(rpm),
-            "min_spindle_rpm": int(minimum_rpm),
-            "axis_precision": options.precision.axis,
-            "feed_precision": options.precision.feed,
-            "tool_length_compensation": options.output_tool_length_offset,
-            "expand_drill_cycles": native.processing.translate_drill_cycles,
-        }
-    )
+    settings = {
+        "label": native.name,
+        "postprocessor": selected,
+        "toolhead": "spindle",
+        "minimum_mm": minimum,
+        "maximum_mm": maximum,
+        "max_spindle_rpm": int(rpm),
+        "min_spindle_rpm": int(minimum_rpm),
+        "axis_precision": options.precision.axis,
+        "feed_precision": options.precision.feed,
+        "tool_length_compensation": options.output_tool_length_offset,
+        "expand_drill_cycles": native.processing.translate_drill_cycles,
+    }
+    if native.rotary_axes:
+        settings["rotary"] = _import_rotary(native)
+    profile = requests.parse_profile(settings)
+    if profile.rotary:
+        expected = cam_post.machine_config(selected, "mm", profile)
+        actual_axes = native.to_dict(keep_unknown=False)["machine"]["axes"]
+        expected_axes = expected.to_dict(keep_unknown=False)["machine"]["axes"]
+        keys = (
+            "role",
+            "parent",
+            "sequence",
+            "joint",
+            "solution_preference",
+            "allow_flip",
+        )
+        if (
+            native.kinematics.base_frame != expected.kinematics.base_frame
+            or native.kinematics.rotation_strategy
+            != expected.kinematics.rotation_strategy
+            or any(
+                any(actual_axes[name].get(key) != axis.get(key) for key in keys)
+                for name, axis in expected_axes.items()
+            )
+        ):
+            raise CommandError(
+                "invalid_cam_machine",
+                "The native rotary chain must match a supported centered Cadela layout.",
+            )
     return set_machine(requests.SetCamMachine(args.document_id, profile))
+
+
+def _import_rotary(native: Any) -> dict[str, object]:
+    layout = "".join(sorted(native.rotary_axes))
+    park = re.fullmatch(
+        r"G53\s+G0\s+Z([-+]?(?:\d+(?:\.\d*)?|\.\d+))",
+        str(native.postprocessor_properties.get("pre_rotary_move", "")).strip(),
+        flags=re.IGNORECASE,
+    )
+    wraps = {axis.wrap_strategy.value for axis in native.rotary_axes.values()}
+    if layout not in {"A", "B", "AB", "AC"} or park is None or len(wraps) != 1:
+        raise CommandError(
+            "invalid_cam_machine",
+            "Import a centered rotary layout with a machine-Z park and one wrap mode.",
+        )
+    return {
+        "axes": [
+            {
+                "letter": letter.lower(),
+                "minimum_deg": native.rotary_axes[letter].min_limit,
+                "maximum_deg": native.rotary_axes[letter].max_limit,
+            }
+            for letter in layout
+        ],
+        "park_machine_z_mm": float(park[1])
+        * (1 if native.output.units.value == "metric" else 25.4),
+        "wrap": wraps.pop(),
+    }

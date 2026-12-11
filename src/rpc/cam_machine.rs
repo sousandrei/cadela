@@ -14,6 +14,47 @@ pub(crate) enum Toolhead {
     DragKnife,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum RotaryLetter {
+    A,
+    B,
+    C,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum RotaryWrap {
+    Unwound,
+    Modulo,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RotaryAxis {
+    letter: RotaryLetter,
+    minimum_deg: f64,
+    maximum_deg: f64,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RotaryMachine {
+    #[schemars(
+        length(min = 1, max = 2),
+        description = "Ordered axes for a native A, B, AB or AC rotary table. The job origin must lie at the rotary pivot."
+    )]
+    axes: Vec<RotaryAxis>,
+    #[schemars(
+        description = "Verified machine Z position clear of the complete rotating stock and fixtures."
+    )]
+    park_machine_z_mm: f64,
+    #[schemars(
+        description = "Use unwound absolute degrees, or modulo for a LinuxCNC axis configured with WRAPPED_ROTARY=1 and free to rotate through a full revolution."
+    )]
+    wrap: RotaryWrap,
+}
+
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MachineProfile {
@@ -37,6 +78,11 @@ pub(crate) struct MachineProfile {
     tool_length_compensation: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expand_drill_cycles: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Table rotary axes. Set the physical work zero on the common rotary pivot."
+    )]
+    rotary: Option<RotaryMachine>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -96,6 +142,30 @@ impl SetCamMachine {
             !profile.postprocessor.is_drawing(),
             "select a machine controller, not a drawing format"
         );
+        if let Some(rotary) = &profile.rotary {
+            let letters: Vec<_> = rotary.axes.iter().map(|axis| axis.letter).collect();
+            ensure!(
+                matches!(
+                    letters.as_slice(),
+                    [RotaryLetter::A | RotaryLetter::B]
+                        | [RotaryLetter::A, RotaryLetter::B | RotaryLetter::C]
+                ) && rotary.axes.iter().all(|axis| {
+                    axis.minimum_deg.abs() <= 360_000.0
+                        && axis.maximum_deg.abs() <= 360_000.0
+                        && axis.minimum_deg <= 0.0
+                        && axis.maximum_deg >= 0.0
+                        && axis.minimum_deg < axis.maximum_deg
+                }) && (profile.minimum_mm[2]..=profile.maximum_mm[2])
+                    .contains(&rotary.park_machine_z_mm)
+                    && profile.postprocessor == Post::Linuxcnc
+                    && profile.toolhead == Toolhead::Spindle
+                    && (matches!(rotary.wrap, RotaryWrap::Unwound)
+                        || (rotary.axes.len() == 1
+                            && rotary.axes[0].minimum_deg <= -360.0
+                            && rotary.axes[0].maximum_deg >= 360.0)),
+                "use an A, B, AB or AC LinuxCNC table, finite angle limits including zero, and a park Z within machine travel"
+            );
+        }
         Ok(())
     }
 }

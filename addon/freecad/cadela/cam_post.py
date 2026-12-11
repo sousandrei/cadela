@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from decimal import Decimal
 from importlib import import_module
+from math import hypot, radians
 from pathlib import Path
 from pkgutil import iter_modules
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -151,6 +153,32 @@ def check_profile(profile: MachineProfile) -> None:
         raise CommandError(
             "invalid_cam_machine", "Use the LinuxCNC post for a drag-knife profile."
         )
+    if (rotary := profile.rotary) is not None and (
+        selected != "linuxcnc"
+        or profile.toolhead != "spindle"
+        or "".join(axis.letter for axis in rotary.axes) not in {"a", "b", "ab", "ac"}
+        or any(
+            not -360_000 <= axis.minimum_deg <= 0 <= axis.maximum_deg <= 360_000
+            or axis.minimum_deg >= axis.maximum_deg
+            for axis in rotary.axes
+        )
+        or not profile.minimum_mm[2]
+        <= rotary.park_machine_z_mm
+        <= profile.maximum_mm[2]
+        or rotary.wrap not in {"unwound", "modulo"}
+        or (
+            rotary.wrap == "modulo"
+            and (
+                len(rotary.axes) != 1
+                or rotary.axes[0].minimum_deg > -360
+                or rotary.axes[0].maximum_deg < 360
+            )
+        )
+    ):
+        raise CommandError(
+            "invalid_cam_machine",
+            "Choose a supported LinuxCNC rotary layout, travel, park and wrap mode.",
+        )
 
 
 def controller(
@@ -165,13 +193,43 @@ def controller(
     post._machine = machine_config(
         selected, units, assignment.profile if assignment else None
     )
+    if assignment and assignment.profile.rotary:
+        from . import cam_rotary
+
+        def solve_pose(placement, _chain, current=None):
+            direction = placement.Rotation.multVec(App.Vector(0, 0, 1))
+            return cam_rotary.solve_table_pose(post._machine, direction, current)
+
+        post._solve_pose = solve_pose
     return post
 
 
 def machine_config(selected: str, units: str, profile: MachineProfile | None) -> Any:
-    from Machine.models.machine import Machine, OutputUnits
+    from Machine.models.machine import (
+        Machine,
+        OutputUnits,
+        RotationStrategy,
+        WrapStrategy,
+    )
 
-    machine = Machine.create_3axis_config()
+    rotary = profile.rotary if profile is not None else None
+    if rotary is None:
+        machine = Machine.create_3axis_config()
+    else:
+        layout = "".join(axis.letter.upper() for axis in rotary.axes)
+        suffix = {
+            "A": "4axis_A",
+            "B": "4axis_B",
+            "AB": "AB_table",
+            "AC": "AC_table",
+        }[layout]
+        factory = getattr(Machine, f"create_{suffix}_config")
+        machine = factory(
+            *((axis.minimum_deg, axis.maximum_deg) for axis in rotary.axes)
+        )
+        machine.kinematics.rotation_strategy = RotationStrategy.POST_TRANSFORM
+        for axis in machine.rotary_axes.values():
+            axis.wrap_strategy = WrapStrategy(rotary.wrap)
     machine.output.units = OutputUnits.METRIC if units == "mm" else OutputUnits.IMPERIAL
     if profile is not None:
         machine.name = profile.label
@@ -206,6 +264,11 @@ def machine_config(selected: str, units: str, profile: MachineProfile | None) ->
             machine.processing.tool_change_format = import_module(
                 "Constants"
             ).ToolChangeFormat.NO_TOOL_CHANGE
+        if rotary is not None:
+            scale = 1 if units == "mm" else 25.4
+            machine.postprocessor_properties["pre_rotary_move"] = (
+                f"G53 G0 Z{rotary.park_machine_z_mm / scale:.6f}"
+            )
     return machine
 
 
@@ -280,8 +343,105 @@ def _blocks(program: str, selected: str) -> Iterator[str]:
         yield re.sub(r"\([^()]*\)", "", line).partition(";")[0].upper()
 
 
+def wrap_rotary_output(program: str, axis: str) -> str:
+    word = re.compile(rf"\b{axis}([-+]?(?:\d+(?:\.\d*)?|\.\d+))\b")
+    previous = Decimal(0)
+
+    def wrap(match: re.Match[str]) -> str:
+        nonlocal previous
+        current = Decimal(match[1])
+        delta = current - previous
+        previous = current
+        # On LinuxCNC wrapped axes, the sign selects direction and the magnitude selects angle.
+        mapped = (current % 360 + 360) % 360
+        if delta < 0:
+            return f"{axis}-{mapped:f}"
+        return f"{axis}{mapped:f}"
+
+    chunks = re.split(r"(\([^()]*\)|;[^\n]*)", program)
+    return "".join(
+        word.sub(wrap, chunk) if index % 2 == 0 else chunk
+        for index, chunk in enumerate(chunks)
+    )
+
+
+def rotary_inverse_feed(program: str, axis: str) -> str:
+    position = {axis: 0.0}
+    feed = 0.0
+    linear = False
+    lines = []
+    number = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)"
+    for line in program.splitlines():
+        block = re.sub(r"\([^()]*\)", "", line).partition(";")[0]
+        codes = re.findall(r"\bG(\d+)\b", block)
+        if "53" in codes:
+            lines.append(line)
+            linear = False
+            continue
+        if any(code in ("0", "00", "1", "01") for code in codes):
+            linear = any(code in ("1", "01") for code in codes)
+        words = {
+            letter: float(value)
+            for letter, value in re.findall(rf"\b([XYZ{axis}F])({number})", block)
+        }
+        feed = words.pop("F", feed)
+        travel = {
+            letter: value - position.get(letter, value)
+            for letter, value in words.items()
+        }
+        turn = travel.get(axis, 0)
+        if linear and turn:
+            z = position.get("Z")
+            if z is None or feed <= 0 or abs(turn) >= 360:
+                raise CommandError(
+                    "cam_post_operation",
+                    "The rotary feed requires a known radius, positive feed and sub-revolution cutting moves.",
+                )
+            radius = (z + words.get("Z", z)) / 2
+            length = hypot(
+                *(travel.get(letter, 0) for letter in "XYZ"), radius * radians(turn)
+            )
+            if length <= 0:
+                raise CommandError(
+                    "cam_post_operation",
+                    "The rotary feed has no measurable cutting distance.",
+                )
+            # G94 measures XYZ travel or angular travel alone. G93 times the cut on the part.
+            clean = re.sub(rf"\s*\bF{number}\b", "", block).rstrip()
+            if not any(code in ("1", "01") for code in codes):
+                clean = f"G1 {clean.strip()}"
+            rate = f"{feed / length:.9f}".rstrip("0").rstrip(".")
+            lines.extend(("G93", f"{clean} F{rate}", f"G94 F{feed:.9f}"))
+        else:
+            lines.append(line)
+        position.update(words)
+    return "\n".join(lines) + "\n"
+
+
+def initialize_rotary(program: str, assigned: Assignment, units: str) -> str:
+    rotary = assigned.profile.rotary
+    assert rotary is not None
+    offset = re.search(
+        rf"(?m)^[ \t]*(?:N[0-9]+[ \t]+)?{assigned.work_offset}[ \t]*$",
+        program,
+    )
+    if offset is None:
+        raise CommandError(
+            "cam_post_work_offset", "The rotary program needs an explicit work offset."
+        )
+    scale = 1 if units == "mm" else 25.4
+    zero = " ".join(f"{axis.letter.upper()}0" for axis in rotary.axes)
+    home = f"\nG94\nG53 G0 Z{rotary.park_machine_z_mm / scale:.6f}\nG0 {zero}"
+    return program[: offset.end()] + home + program[offset.end() :]
+
+
 def check_modal_output(
-    program: str, selected: str, units: str, assigned: Assignment
+    program: str,
+    selected: str,
+    units: str,
+    assigned: Assignment,
+    *,
+    continuous_safe_mm: float | None = None,
 ) -> None:
     absolute = False
     active_offset = None
@@ -290,13 +450,18 @@ def check_modal_output(
     limits = assigned.travel
     moved = False
     drill_cycle = False
+    rotary = getattr(getattr(assigned, "profile", None), "rotary", None)
+    parked = False
+    z = float("-inf")
+    position = {letter: 0.0 for letter in "ABC"}
+    rapid = False
+    active_units = None
     for block in _blocks(program, selected):
         codes = [
             word.lstrip("0") or "0" for word in re.findall(r"G(\d+(?:\.\d+)?)", block)
         ]
         if any(
-            code in ("10", "28", "30", "52", "53", "68", "69", "91", "92")
-            for code in codes
+            code in ("10", "28", "30", "52", "68", "69", "91", "92") for code in codes
         ):
             raise CommandError(
                 "cam_post_unchecked_motion",
@@ -304,6 +469,10 @@ def check_modal_output(
             )
         absolute |= "90" in codes
         for code in codes:
+            if code in {"20", "21"}:
+                active_units = "mm" if code == "21" else "inch"
+            if code in {"0", "1", "2", "3"}:
+                rapid = code == "0"
             if code in {"0", "1", "2", "3", "80"}:
                 drill_cycle = False
             elif code in {"73", "74", "81", "82", "83", "84", "85"}:
@@ -314,6 +483,57 @@ def check_modal_output(
             for offset in re.findall(r"E0?([1-6])(?![0-9.])", block):
                 active_offset = f"G{53 + int(offset)}"
         axes = re.findall(r"([XYZ])([-+]?(?:\d+(?:\.\d*)?|\.\d+))", block)
+        angles = re.findall(r"([ABC])([-+]?(?:\d+(?:\.\d*)?|\.\d+))", block)
+        if rotary is not None and (axes or angles) and active_units != units:
+            raise CommandError(
+                "cam_post_units",
+                "Select the requested units before rotary machine motion.",
+            )
+        if "53" in codes:
+            if (
+                rotary is None
+                or "0" not in codes
+                or angles
+                or len(axes) != 1
+                or axes[0][0] != "Z"
+                or abs(float(axes[0][1]) * scale - rotary.park_machine_z_mm) > 2e-5
+            ):
+                raise CommandError(
+                    "cam_post_unchecked_motion",
+                    "The controller emitted an unverified machine-coordinate move.",
+                )
+            parked = True
+            z = rotary.park_machine_z_mm - limits.work_origin_machine_mm[2]
+            continue
+        next_z = next((float(value) * scale for axis, value in axes if axis == "Z"), z)
+        if angles:
+            changes = any(
+                abs(float(value) - position[letter]) > 1e-5 for letter, value in angles
+            )
+            unsafe = (
+                not parked or bool(axes)
+                if continuous_safe_mm is None
+                else rapid and changes and min(z, next_z) < continuous_safe_mm - 1e-5
+            )
+            if rotary is None or unsafe or not absolute or active_offset != work_offset:
+                raise CommandError(
+                    "cam_rotary_clearance",
+                    "The index must follow the configured machine-Z retract.",
+                )
+            limits_by_axis = {axis.letter.upper(): axis for axis in rotary.axes}
+            for letter, value in angles:
+                limit = limits_by_axis.get(letter)
+                if (
+                    limit is None
+                    or not limit.minimum_deg - 1e-5
+                    <= float(value)
+                    <= limit.maximum_deg + 1e-5
+                ):
+                    raise CommandError(
+                        "cam_rotary_limit",
+                        f"Posted {letter}{value} exceeds configured rotary travel.",
+                    )
+                position[letter] = float(value)
         if drill_cycle:
             retract_words = "RO" if selected == "dynapath" else "R"
             axes.extend(
@@ -328,6 +548,7 @@ def check_modal_output(
                 "The controller did not select the configured work offset in absolute mode before motion.",
             )
         for axis, value in axes:
+            parked = False
             moved = True
             index = "XYZ".index(axis)
             coordinate = float(value) * scale + limits.work_origin_machine_mm[index]
@@ -340,6 +561,7 @@ def check_modal_output(
                     "cam_travel_exceeded",
                     f"Posted machine {axis} reaches {coordinate:g} mm beyond the configured limits.",
                 )
+        z = next_z
     if not moved:
         raise CommandError(
             "cam_post_failed", "The controller did not emit any XYZ motion."

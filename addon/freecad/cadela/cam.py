@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import asdict
 from hashlib import sha256
 from importlib import import_module
 from importlib.util import find_spec
@@ -11,7 +12,15 @@ from typing import Any, TypedDict
 
 import FreeCAD as App
 
-from . import cam_3d, cam_dressup, cam_machine, cam_post, cam_revision, document_files
+from . import (
+    cam_3d,
+    cam_dressup,
+    cam_machine,
+    cam_post,
+    cam_revision,
+    cam_rotary,
+    document_files,
+)
 from .interchange import _absolute_path, _export_file
 from .native import (
     require_document,
@@ -118,6 +127,8 @@ class OperationOptions(TypedDict, total=False):
     profile_side: str
     probe_grid: dict[str, int | str]
     three_axis: cam_3d.Settings
+    indexed_tool_axis: Vector
+    rotary_surface: dict[str, Any]
 
 
 class Operation(OperationOptions):
@@ -142,6 +153,7 @@ class MachineId(TypedDict, total=False):
 class MachineJobFields(MachineId, total=False):
     machine_work_offset: str
     work_origin_machine_mm: Vector
+    rotary_stock: dict[str, Any]
 
 
 class Job(MachineJobFields):
@@ -166,6 +178,7 @@ class Job(MachineJobFields):
 class Move(TypedDict):
     code: str
     coordinates_mm: dict[str, float]
+    rotary_deg: dict[str, float]
     feed_mm_min: float | None
     dwell_s: float | None
 
@@ -242,22 +255,28 @@ def _member(group: Any, object_id: str, label: str) -> App.DocumentObject:
     )
 
 
-def _source_revision(job: App.DocumentObject, *, legacy: bool = False) -> str:
+def _source_revision(
+    job: App.DocumentObject, *, revision_version: str = cam_revision.VERSION
+) -> str:
     digest = sha256()
     for model in _sources(job):
         digest.update(model.Name.encode())
-        digest.update(cam_revision.geometry(shape_in_document(model), legacy=legacy))
-    return ("" if legacy else cam_revision.VERSION) + digest.hexdigest()
+        digest.update(
+            cam_revision.geometry(
+                shape_in_document(model), revision_version=revision_version
+            )
+        )
+    return revision_version + digest.hexdigest()
 
 
 def _sources(job: App.DocumentObject) -> list[App.DocumentObject]:
     return job.Proxy.baseObjects(job)
 
 
-def _model_bounds(job: App.DocumentObject) -> Any:
+def _model_bounds(job: App.DocumentObject, placement=None) -> Any:
     box = App.BoundBox()
     for clone in job.Model.Group:
-        box.add(clone.Shape.BoundBox)
+        box.add(cam_rotary.in_frame(clone, placement).Shape.BoundBox)
     return box
 
 
@@ -342,7 +361,9 @@ def _sync_stock(job: App.DocumentObject) -> None:
             "invalid_cam_stock",
             "Use an independent blank or the result of a preceding simulation.",
         )
-    if source is not None:
+    if rotary := cam_rotary.stock_definition(job):
+        job.Stock = cam_rotary.stock(job, rotary)
+    elif source is not None:
         if not _stock_is_current(job):
             raise CommandError(
                 "stale_cam_stock",
@@ -375,6 +396,7 @@ def _configure(
     job: App.DocumentObject, args: cam.CreateCamJob | cam.ConfigureCamSetup
 ) -> None:
     previous = setup_frame(job)
+    rotary = args.rotary_stock
     settings = (
         ("Vector", "CadelaOrigin", App.Vector(*args.origin_mm)),
         ("Float", "CadelaRotation", args.rotation_deg),
@@ -387,6 +409,10 @@ def _configure(
         ("String", "CadelaStockObjectId", args.stock_object_id or ""),
         ("Integer", "CadelaMaxSpindleRpm", args.max_spindle_rpm or 0),
         ("String", "CadelaGeneratedRevision", ""),
+        ("String", "CadelaRotaryStockAxis", rotary.axis if rotary else ""),
+        ("Float", "CadelaRotaryStockRadius", rotary.radius_mm if rotary else 0),
+        ("Float", "CadelaRotaryStockLength", rotary.length_mm if rotary else 0),
+        ("Float", "CadelaRotaryStockStart", rotary.start_mm if rotary else 0),
     )
     for kind, name, value in settings:
         if name in job.PropertiesList:
@@ -564,6 +590,7 @@ def _check_operation_tool(
         "surface_3d": ("end_mill", "ball_end_mill"),
         "waterline": ("end_mill", "ball_end_mill"),
         "planar_surface": ("end_mill", "ball_end_mill"),
+        "rotary_surface": ("ball_end_mill",),
     }.get(kind, (OPERATION_TOOLS.get(kind, "end_mill"),))
     tool_kind = getattr(tool, "CadelaToolKind", "")
     shape = getattr(getattr(tool, "Tool", None), "ShapeType", "").casefold()
@@ -602,7 +629,7 @@ def _operation_clone(
 def _faces(clone: App.DocumentObject, kind: str, names: list[str]) -> None:
     import Part
 
-    if kind in cam_3d.ROUGHING | cam_3d.FINISHING:
+    if kind in cam_3d.ROUGHING | cam_3d.FINISHING | {"rotary_surface"}:
         for name in names:
             require_subelement(clone, name)
         return
@@ -718,10 +745,18 @@ def _depths(
     start: float,
     final: float,
     tool: App.DocumentObject,
+    placement=None,
 ) -> None:
-    blank = job.Stock.Shape.BoundBox
-    stock_top = blank.ZMax
     edge = _tool_info(tool)["cut_length_mm"]
+    if kind == "rotary_surface":
+        if start - final > edge + TOLERANCE:
+            raise CommandError(
+                "invalid_cam_depth",
+                "Keep radial cut depths within the tool's cutting length.",
+            )
+        return
+    blank = cam_rotary.in_frame(job.Stock, placement).Shape.BoundBox
+    stock_top = blank.ZMax
     if (
         not blank.ZMin - TOLERANCE <= final < start <= stock_top + TOLERANCE
         or start - final > edge + TOLERANCE
@@ -732,7 +767,7 @@ def _depths(
         )
     if kind == "face" and (
         not isclose(start, stock_top, abs_tol=TOLERANCE)
-        or not isclose(final, _model_bounds(job).ZMax, abs_tol=TOLERANCE)
+        or not isclose(final, _model_bounds(job, placement).ZMax, abs_tol=TOLERANCE)
     ):
         raise CommandError(
             "invalid_cam_depth",
@@ -817,9 +852,15 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
         )
     with _active(document), undoable_transaction(document, "Set milling operation"):
         clone = _operation_clone(job, args.object_id)
-        _selection(clone, args.kind, args.faces, args.edges, args.whole_model)
+        placement = cam_rotary.frame(job, args.indexed_tool_axis)
+        local = cam_rotary.in_frame(clone, placement)
+        _selection(local, args.kind, args.faces, args.edges, args.whole_model)
+        if args.rotary_surface:
+            cam_rotary.check_surface(
+                job, args.rotary_surface, _value(start), _value(final)
+            )
         if start is not None and final is not None:
-            _depths(job, clone, args.kind, args.faces, start, final, tool)
+            _depths(job, local, args.kind, args.faces, start, final, tool, placement)
             if args.kind == "from_shape":
                 _check_shape_depth(clone, args.faces or args.edges, final)
         if op is None:
@@ -827,12 +868,13 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
             _property(op, "String", "CadelaOperationKind", args.kind)
             _property(op, "String", "CadelaReviewedGeometry", "")
         op.ToolController = tool
+        cam_rotary.set_frame(job, op, placement)
         if hasattr(op, "Base"):
             names = args.faces or args.edges
             if args.whole_model and args.kind in ("profile", "knife_profile"):
                 names = [""]
             if args.whole_model and args.kind == "pocket":
-                names = _pocket_floors(clone, _value(final))
+                names = _pocket_floors(local, _value(final))
             if args.whole_model or hasattr(op, "CadelaWholeModel"):
                 _property(op, "Bool", "CadelaWholeModel", args.whole_model)
             op.Base = [(clone, names)] if names else []
@@ -903,6 +945,10 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
         elif args.kind == "planar_surface":
             op.Strategy = "SurfaceScan"
             op.KeepToolDownRatio = 0
+        elif args.rotary_surface:
+            cam_rotary.configure_surface(
+                op, args.rotary_surface, from_faces=bool(args.faces)
+            )
         elif args.kind == "probe":
             grid = args.probe_grid
             if (
@@ -999,7 +1045,11 @@ def _create_operation(job: App.DocumentObject, kind: str) -> App.DocumentObject:
                 "V-carving requires a FreeCAD build with OpenVoronoi.",
             )
     try:
-        factory = import_module(f"Path.Op.{FACTORIES[kind]}")
+        factory = (
+            import_module(".cam_rotary_surface", __package__)
+            if kind == "rotary_surface"
+            else import_module(f"Path.Op.{FACTORIES[kind]}")
+        )
     except ImportError as error:
         raise CommandError(
             "cam_operation_unavailable", f"FreeCAD could not load {kind}: {error}"
@@ -1008,6 +1058,8 @@ def _create_operation(job: App.DocumentObject, kind: str) -> App.DocumentObject:
     # FreeCAD's factory can open a tool chooser before the explicit controller is assigned.
     PathUtils.UserInput = None
     try:
+        if kind == "rotary_surface":
+            return factory.create(job, "RotarySurface")
         return factory.Create(
             "HelicalBore" if kind == "helical_bore" else kind.title(), parentJob=job
         )
@@ -1035,7 +1087,12 @@ def _set_custom_motion(
 
 
 def _heights(job: App.DocumentObject, op: App.DocumentObject) -> None:
-    top = job.Stock.Shape.BoundBox.ZMax
+    plane = getattr(op, "Workplane", None)
+    top = cam_rotary.in_frame(
+        job.Stock, plane.Placement if plane else None
+    ).Shape.BoundBox.ZMax
+    if op.CadelaOperationKind == "rotary_surface":
+        top = _value(job.Stock.Radius)
     safe_offset = (
         job.CadelaClearanceOffset
         if op.CadelaOperationKind in ("v_carve", "deburr", "engrave")
@@ -1139,13 +1196,20 @@ def _operation(op: App.DocumentObject, *, stale: bool) -> Operation:
         result["step_over_percent"] = _value(op.StepOver)
     if settings := cam_3d.settings(op, kind):
         result["three_axis"] = settings
+    if plane := getattr(op, "Workplane", None):
+        result["indexed_tool_axis"] = _xyz(
+            plane.Placement.Rotation.multVec(App.Vector(0, 0, 1))
+        )
+    if kind == "rotary_surface":
+        result["rotary_surface"] = asdict(cam_rotary.surface_settings(op))
     if layers:
         result["dressups"] = cam_dressup.settings(layers)
     return result
 
 
 def _revision(job: App.DocumentObject, source: str) -> str:
-    legacy = not source.startswith(cam_revision.VERSION)
+    revision_version = cam_revision.version(source)
+    legacy = not revision_version
     digest = sha256(source.encode())
     digest.update(
         repr(
@@ -1161,14 +1225,18 @@ def _revision(job: App.DocumentObject, source: str) -> str:
             )
         ).encode()
     )
-    digest.update(cam_revision.geometry(job.Stock.Shape, legacy=legacy))
+    digest.update(
+        cam_revision.geometry(job.Stock.Shape, revision_version=revision_version)
+    )
     for object_id in (*_fixture_ids(job), getattr(job, "CadelaStockObjectId", "")):
         if object_id:
             obj = job.Document.getObject(object_id)
             digest.update(object_id.encode())
             if obj is not None:
                 digest.update(
-                    cam_revision.geometry(shape_in_document(obj), legacy=legacy)
+                    cam_revision.geometry(
+                        shape_in_document(obj), revision_version=revision_version
+                    )
                 )
     for tc in job.Tools.Group:
         digest.update(
@@ -1183,13 +1251,16 @@ def _revision(job: App.DocumentObject, source: str) -> str:
                 (
                     getattr(base, "Active", None),
                     getattr(base, "BlockDelete", None),
-                    getattr(base, "Workplane", None),
                     cam_revision.placement(
                         getattr(base, "Placement", None), legacy=legacy
                     ),
                 )
             ).encode()
         )
+        if plane := getattr(base, "Workplane", None):
+            digest.update(
+                repr(cam_revision.placement(plane.Placement, legacy=legacy)).encode()
+            )
         if hasattr(op, "Path"):
             digest.update(op.Path.toGCode().encode())
         for layer in layers:
@@ -1198,7 +1269,8 @@ def _revision(job: App.DocumentObject, source: str) -> str:
                 if boundary is not None:
                     digest.update(
                         cam_revision.geometry(
-                            shape_in_document(boundary), legacy=legacy
+                            shape_in_document(boundary),
+                            revision_version=revision_version,
                         )
                     )
             config = [
@@ -1223,7 +1295,7 @@ def _revision(job: App.DocumentObject, source: str) -> str:
                 }
             ]
             digest.update(repr((layer.Name, config)).encode())
-    return ("" if legacy else cam_revision.VERSION) + digest.hexdigest()
+    return revision_version + digest.hexdigest()
 
 
 def _geometry_reviewed(
@@ -1234,8 +1306,9 @@ def _geometry_reviewed(
     revision = getattr(op, "CadelaReviewedGeometry", "")
     return revision == source or (
         bool(revision)
-        and not revision.startswith(cam_revision.VERSION)
-        and revision == _source_revision(job, legacy=True)
+        and cam_revision.version(revision) != cam_revision.version(source)
+        and revision
+        == _source_revision(job, revision_version=cam_revision.version(revision))
     )
 
 
@@ -1253,9 +1326,7 @@ def _stale(
         or generated
         != _revision(
             job,
-            _source_revision(
-                job, legacy=not generated.startswith(cam_revision.VERSION)
-            ),
+            _source_revision(job, revision_version=cam_revision.version(generated)),
         )
     )
 
@@ -1286,6 +1357,8 @@ def _job_info(job: App.DocumentObject) -> Job:
         result["machine_id"] = assigned.machine_id
         result["machine_work_offset"] = assigned.work_offset
         result["work_origin_machine_mm"] = assigned.travel.work_origin_machine_mm
+    if rotary := cam_rotary.stock_definition(job):
+        result["rotary_stock"] = asdict(rotary)
     return result
 
 
@@ -1389,10 +1462,31 @@ def _path_problem(op: App.DocumentObject) -> tuple[int | None, str] | None:
     z = clearance
     position: dict[str, float] = {}
     cutting = False
+    rotary = kind == "rotary_surface"
+    rotary_position: dict[str, float] = {}
     for index, move in enumerate(moves, 1):
         params = move.Parameters
         if not all(isfinite(value) for value in params.values()):
             return index, f"{op.Name} contains nonfinite motion."
+        angular = {axis: params[axis] for axis in "ABC" if axis in params}
+        if angular and not rotary:
+            return index, f"{op.Name} contains unexpected rotary motion."
+        if rotary and (
+            params.get("Z", z) < _value(base.FinalDepth) - TOLERANCE
+            or (
+                move.Name == "G0"
+                and any(
+                    abs(value - rotary_position.get(axis, 0.0)) > TOLERANCE
+                    for axis, value in angular.items()
+                )
+                and min(z, params.get("Z", z)) < safe - TOLERANCE
+            )
+        ):
+            return (
+                index,
+                f"{op.Name} reaches below its radial floor or rotates rapidly below its safe height.",
+            )
+        rotary_position.update(angular)
         if custom and (
             not params.keys() & {"X", "Y", "Z"}
             or not params.keys()
@@ -1560,14 +1654,10 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
         for effective in operations:
             op, layers = cam_dressup.chain(effective)
             kind = getattr(op, "CadelaOperationKind", None)
-            if (
-                kind is None
-                or getattr(op, "Workplane", None)
-                or getattr(op, "BlockDelete", False)
-            ):
+            if kind is None or getattr(op, "BlockDelete", False):
                 raise CommandError(
                     "invalid_cam_operation",
-                    f"{op.Name} is outside the supported three-axis setup.",
+                    f"{op.Name} is outside the supported CAM setup.",
                 )
             if not _geometry_reviewed(job, op, source):
                 raise CommandError(
@@ -1575,25 +1665,35 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
                     f"Review and reselect the faces for {op.Name} using set_cam_operation.",
                 )
             operation = _operation(op, stale=True)
+            placement = cam_rotary.frame(job, operation.get("indexed_tool_axis"))
             faces = operation["faces"]
             clone = _operation_clone(job, operation["object_id"])
+            local = cam_rotary.in_frame(clone, placement)
             _selection(
-                clone,
+                local,
                 kind,
                 faces,
                 operation.get("edges", []),
                 operation.get("whole_model", False),
             )
             _check_spindle(job, _value(op.ToolController.SpindleSpeed))
+            if kind == "rotary_surface":
+                cam_rotary.check_surface(
+                    job,
+                    cam_rotary.surface_settings(op),
+                    _value(op.StartDepth),
+                    _value(op.FinalDepth),
+                )
             if kind != "deburr":
                 _depths(
                     job,
-                    clone,
+                    local,
                     kind,
                     faces,
                     _value(op.StartDepth),
                     _value(op.FinalDepth),
                     op.ToolController,
+                    placement,
                 )
             if kind == "from_shape":
                 _check_shape_depth(
@@ -1670,6 +1770,11 @@ def inspect_path(args: cam.InspectCamPath) -> PathPage:
                     for axis, value in cmd.Parameters.items()
                     if axis in "XYZIJKRQ"
                 },
+                "rotary_deg": {
+                    axis: value
+                    for axis, value in cmd.Parameters.items()
+                    if axis in "ABC"
+                },
                 "feed_mm_min": cmd.Parameters["F"]
                 * (cmd.Parameters.get("S", 0) if cmd.Name in TAP_CYCLES else 60)
                 if "F" in cmd.Parameters
@@ -1699,6 +1804,11 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
     operations = [op for name, op in active.items() if not selected or name in selected]
     for op in operations:
         _audit(op)
+    bases = [cam_dressup.chain(op)[0] for op in operations]
+    continuous = [
+        base for base in bases if base.CadelaOperationKind == "rotary_surface"
+    ]
+    indexed = any(getattr(base, "Workplane", None) for base in bases)
     assigned = (
         cam_machine.assignment(job)
         if args.postprocessor not in cam_post.DRAWINGS
@@ -1715,6 +1825,10 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
         "operation_count": len(operations),
     }
     if selected_post in cam_post.DRAWINGS:
+        if continuous or indexed:
+            raise CommandError(
+                "cam_post_operation", "Rotary paths need a machine post."
+            )
         with (
             _active(job.Document),
             _export_file(args.path, (f".{selected_post}",)) as (staged, path),
@@ -1722,6 +1836,16 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
             cam_post.write_drawing(selected_post, job, operations, staged)
         result.update(path=str(path), size_bytes=path.stat().st_size)
         return result
+    if (continuous or indexed) and (
+        assigned is None or assigned.profile.rotary is None
+    ):
+        raise CommandError(
+            "cam_rotary_machine_required", "Assign a rotary machine before posting."
+        )
+    if continuous and len(continuous) != len(bases):
+        raise CommandError(
+            "cam_post_operation", "Post continuous rotary passes in a separate program."
+        )
     _check_post_selection(job, operations, selected_post, assigned)
     with (
         _active(job.Document),
@@ -1738,6 +1862,9 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
             post._bundle_applied = True
         else:
             post.apply_configuration_bundle()
+        if continuous:
+            # FreeCAD's index wrappers would interrupt simultaneous cutting moves.
+            post._expand_rotary_move = lambda _postables: None
         _check_custom_post_feeds(operations, args.units, post.values["FEED_PRECISION"])
         sections = post.export2()
         if not sections or len(sections) != 1:
@@ -1746,6 +1873,8 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
                 "The postprocessor did not produce one G-code program.",
             )
         program = sections[0][1]
+        if assigned and assigned.profile.rotary:
+            program = cam_post.initialize_rotary(program, assigned, args.units)
         if args.program_comment is not None:
             if not re.fullmatch(r"[ -~]{1,160}", args.program_comment) or any(
                 char in args.program_comment for char in "();"
@@ -1790,7 +1919,22 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
                 )
         cam_post.check_units(program, selected_post, args.units)
         if assigned:
-            cam_post.check_modal_output(program, selected_post, args.units, assigned)
+            cam_post.check_modal_output(
+                program,
+                selected_post,
+                args.units,
+                assigned,
+                continuous_safe_mm=max(_value(op.SafeHeight) for op in continuous)
+                if continuous
+                else None,
+            )
+            if continuous and assigned.profile.rotary:
+                letter = assigned.profile.rotary.axes[0].letter.upper()
+                program = cam_post.rotary_inverse_feed(program, letter)
+            if assigned.profile.rotary and assigned.profile.rotary.wrap == "modulo":
+                program = cam_post.wrap_rotary_output(
+                    program, assigned.profile.rotary.axes[0].letter.upper()
+                )
             result["machine_id"] = assigned.machine_id
         staged.write_text(program, encoding="utf-8", newline="\n")
     result.update(path=str(path), size_bytes=path.stat().st_size)
@@ -1861,7 +2005,15 @@ def _check_post_selection(
                 "cam_spindle_limit",
                 f"{base.Name} exceeds the machine's {profile.max_spindle_rpm} RPM spindle limit.",
             )
-    cam_review.check_post_travel(operations, assigned.travel)
+    if profile.rotary is None:
+        if any(getattr(base, "Workplane", None) for base in bases):
+            raise CommandError(
+                "cam_rotary_machine_required",
+                "Assign a rotary machine before posting indexed paths.",
+            )
+        cam_review.check_post_travel(operations, assigned.travel)
+    else:
+        cam_rotary.check_park(job, assigned)
 
 
 def _check_custom_post_feeds(

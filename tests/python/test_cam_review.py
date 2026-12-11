@@ -46,7 +46,11 @@ class CamReviewTests(BridgeTestCase):
             patch.object(review.cam, "_source_revision"),
             patch.object(review.cam, "_stale", return_value=False),
             patch.object(review.cam, "_active_operations", return_value=[Mock()]),
-            patch.object(review.cam_dressup, "chain", return_value=(Mock(), [])),
+            patch.object(
+                review.cam_dressup,
+                "chain",
+                return_value=(SimpleNamespace(CadelaOperationKind="profile"), []),
+            ),
             patch.object(review.cam, "_geometry_reviewed", return_value=True),
             patch.object(review.cam, "_stock_is_current", return_value=True),
             patch.object(review.cam, "_stock_checks"),

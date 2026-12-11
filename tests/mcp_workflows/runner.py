@@ -22,6 +22,11 @@ from .cam_machine import cam_drawing_posts_workflow, cam_machine_workflow
 from .cam_milling import cam_core_milling_workflow
 from .cam_motion import cam_custom_motion_workflow, cam_drag_knife_workflow
 from .cam_path_utilities import cam_path_utilities_workflow, cam_probing_workflow
+from .cam_rotary import (
+    cam_continuous_workflow,
+    cam_indexed_workflow,
+    cam_tilted_workflow,
+)
 from .clamp import clamp_jaw_workflow
 from .client import LEGACY, MODERN, Client
 from .components import components_workflow
@@ -151,6 +156,11 @@ def freecad_workflow(client: Client, directory: Path) -> None:
             cam_drag_knife_workflow(client, directory)
             cam_machine_workflow(client, directory)
             cam_drawing_posts_workflow(client, directory)
+            if "indexed_3_plus_1" in capabilities["cam_rotary_routes"]:
+                cam_indexed_workflow(client, directory)
+                cam_tilted_workflow(client, directory)
+            if "continuous_4_axis_rings" in capabilities["cam_rotary_routes"]:
+                cam_continuous_workflow(client, directory)
             if "surface_3d" in capabilities["cam_3d_finishing"]:
                 cam_three_axis_workflow(client, directory)
             if capabilities["cam_3d_finishing"]:

@@ -116,6 +116,9 @@ fn parse_block(line: &str) -> Result<Option<Vec<String>>, String> {
                 | b'X'
                 | b'Y'
                 | b'Z'
+                | b'A'
+                | b'B'
+                | b'C'
                 | b'I'
                 | b'J'
                 | b'K'
@@ -178,6 +181,7 @@ fn parse_block(line: &str) -> Result<Option<Vec<String>>, String> {
                     | "G90.1"
                     | "G91"
                     | "G91.1"
+                    | "G93"
                     | "G94"
                     | "G98"
                     | "G99"
@@ -193,9 +197,7 @@ fn parse_block(line: &str) -> Result<Option<Vec<String>>, String> {
                     | "M9"
                     | "M30"
             ) {
-                return Err(format!(
-                    "{code} is outside the supported three-axis NC subset"
-                ));
+                return Err(format!("{code} is outside the supported NC subset"));
             }
             codes.push(code);
         } else if !values.insert(letter) {
@@ -213,7 +215,7 @@ mod tests {
     #[test]
     fn inspects_packed_words_and_rejects_controller_expressions() {
         let report = inspect(InspectCamNc {
-            program: "(Mill)\nN10g01x2.5Y-3F50\nM100\nG1 X[#12]\nG0 X1 X2\nM02\n(PROBEOPEN probe.txt)\nG0 A30".into(),
+            program: "(Mill)\nN10g01x2.5Y-3F50\nM100\nG1 X[#12]\nG0 X1 X2\nM02\n(PROBEOPEN probe.txt)\nG0 U30".into(),
         })
         .unwrap();
         assert_eq!(report.blocks, 2);
@@ -226,5 +228,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             [3, 4, 5, 7, 8]
         );
+    }
+
+    #[test]
+    fn inspects_indexed_and_continuous_rotary_codes() {
+        let report = inspect(InspectCamNc {
+            program: "G53 G0 Z60\nG0 A90 B20 C-45\nG93\nG1 X2 A-0 F1.5\nG94 F100\n".into(),
+        })
+        .unwrap();
+        assert_eq!(report.blocks, 5);
+        assert_eq!(report.unsupported_blocks, 0);
     }
 }

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 
 import FreeCAD as App
 
-from . import cam, cam_3d, cam_dressup, document_files
+from . import cam, cam_3d, cam_dressup, cam_rotary, document_files
 from .native import require_object, undoable_transaction
 from .protocol import CommandError
 from .protocol import cam as requests
@@ -275,6 +275,11 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
     for op in operations:
         cam._audit(op)
         base, _ = cam_dressup.chain(op)
+        if cam_rotary.uses_rotary(base):
+            raise CommandError(
+                "unsupported_cam_simulation",
+                f"Stock simulation does not support rotary motion in {base.Name}.",
+            )
         if base.ToolController.CadelaToolKind not in (
             "end_mill",
             "ball_end_mill",

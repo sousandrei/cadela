@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 
 import FreeCAD as App
 
-from . import cam, cam_dressup, cam_machine, cam_stock, document_files
+from . import cam, cam_dressup, cam_machine, cam_rotary, cam_stock, document_files
 from .native import require_object
 from .protocol import CommandError
 from .protocol.cam_review import ReviewCamJob, Travel
@@ -307,6 +307,14 @@ def review(args: ReviewCamJob) -> Review:
         )
     for effective in cam._active_operations(job):
         op, _ = cam_dressup.chain(effective)
+        if cam_rotary.uses_rotary(op):
+            findings.append(
+                _finding(
+                    "cam_rotary_review_unavailable",
+                    "Rotary programs are checked against machine limits during posting. This review does not check rotary fixture collisions.",
+                    op.Name,
+                )
+            )
         if not cam._geometry_reviewed(job, op, source):
             findings.append(
                 _finding(

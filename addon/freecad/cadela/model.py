@@ -16,6 +16,7 @@ from . import (
     cam_machine,
     cam_post,
     cam_review,
+    cam_rotary,
     cam_stock,
     components,
     document_files,
@@ -76,6 +77,7 @@ class Capabilities(TypedDict):
     cam_milling: bool
     cam_setups: bool
     cam_3d_finishing: list[str]
+    cam_rotary_routes: list[str]
     fem_interfaces: bool
     fem_result_pipelines: bool
 
@@ -106,6 +108,7 @@ def _capabilities() -> Capabilities:
         "cam_milling": cam.available(),
         "cam_setups": cam.available(),
         "cam_3d_finishing": cam_3d.finishing_strategies(),
+        "cam_rotary_routes": cam_rotary.routes(),
         "fem_interfaces": fem.available(),
         "fem_result_pipelines": fem_post.available(),
     }

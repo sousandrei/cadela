@@ -4,6 +4,21 @@ from typing import Literal
 from .arguments import request_parser
 from .cam import JobTarget
 from .cam_review import Point, _point
+from .fem import _items
+
+
+@dataclass(frozen=True)
+class RotaryAxis:
+    letter: Literal["a", "b", "c"]
+    minimum_deg: float
+    maximum_deg: float
+
+
+@dataclass(frozen=True)
+class RotaryMachine:
+    axes: tuple[RotaryAxis, ...]
+    park_machine_z_mm: float
+    wrap: Literal["unwound", "modulo"]
 
 
 @dataclass(frozen=True)
@@ -31,6 +46,7 @@ class MachineProfile:
     feed_precision: int | None = None
     tool_length_compensation: bool | None = None
     expand_drill_cycles: bool | None = None
+    rotary: RotaryMachine | None = None
 
 
 @dataclass(frozen=True)
@@ -66,7 +82,12 @@ class SelectCamMachine(JobTarget):
     work_origin_machine_mm: Point | None = None
 
 
-parse_profile = request_parser(MachineProfile, minimum_mm=_point, maximum_mm=_point)
+parse_profile = request_parser(
+    MachineProfile,
+    minimum_mm=_point,
+    maximum_mm=_point,
+    rotary=request_parser(RotaryMachine, axes=_items(request_parser(RotaryAxis), 1, 2)),
+)
 PARSERS = {
     "list_cam_machines": request_parser(ListCamMachines),
     "export_cam_machine": request_parser(ExportCamMachine),

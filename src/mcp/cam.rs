@@ -15,7 +15,7 @@ use crate::rpc::{
     cam::{
         AddCamTool, CamJobTarget, ConfigureCamSetup, CopyCamOperation, CreateCamJob,
         ExportCamToolBit, InspectCamPath, ListCamToolAssets, OrderCamOperations, PostprocessCamJob,
-        SetCamOperation, SimulateCamStock, ThreeAxisOptions,
+        RotaryStock, RotarySurface, SetCamOperation, SimulateCamStock, ThreeAxisOptions,
     },
     cam_dressup::SetCamDressups,
     cam_machine::{
@@ -49,6 +49,10 @@ struct Tool {
 struct Operation {
     operation_id: String,
     kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    indexed_tool_axis: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotary_surface: Option<RotarySurface>,
     tool_id: String,
     faces: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -206,6 +210,8 @@ struct Job {
     work_origin_machine_mm: Option<[f64; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     machine_work_offset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rotary_stock: Option<RotaryStock>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -286,6 +292,8 @@ struct ToolFile {
 struct Move {
     code: String,
     coordinates_mm: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    rotary_deg: BTreeMap<String, f64>,
     feed_mm_min: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dwell_s: Option<f64>,
@@ -412,7 +420,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Inspect an NC program or custom block offline. Reports recognized three-axis codes and unsupported lines. This checks syntax within a limited subset.",
+        description = "Inspect an NC program or custom block offline. Reports recognized milling and rotary codes and unsupported lines. This checks syntax within a limited subset.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn inspect_cam_nc(
@@ -467,7 +475,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Create a native three-axis milling job with one solid, an explicit G54 origin and XY orientation, rectangular stock, and safe and clearance planes.",
+        description = "Create a FreeCAD CAM job with a work origin, stock and clearance heights. Supply rotary_stock to use a cylinder centered on the A or B axis.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn create_cam_job(
@@ -500,7 +508,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Create or update a FreeCAD CAM operation. Use list_subelements to select geometry and setup coordinates for depths, slot endpoints, and custom G0/G1 motion. Use three_axis for roughing allowance, rest machining, and finishing strategies. Knife profiles require a drag-knife tool and dress-up.",
+        description = "Create or update a FreeCAD CAM operation. Use list_subelements to select geometry. Set indexed_tool_axis for tilted operations, or rotary_surface for continuous fourth-axis surfacing. Use three_axis for roughing allowance, rest machining, and finishing strategies. Knife profiles require a drag-knife tool and dress-up.",
         annotations(destructive_hint = true, open_world_hint = false)
     )]
     async fn set_cam_operation(
@@ -570,7 +578,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Preview one generated toolpath as paginated native motion commands and job-coordinate bounds. Inspect drilling positions and clearance or retract moves before postprocessing.",
+        description = "Inspect native toolpath commands in pages. Coordinates are in the operation frame and rotary words are unwound degrees. Inspect drilling positions and clearance or retract moves before postprocessing.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn inspect_cam_path(

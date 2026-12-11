@@ -1,9 +1,28 @@
+from math import pi
 from types import SimpleNamespace
 
 from tests.python.bridge_fixture import BridgeTestCase
 
 
 class CamMachineTests(BridgeTestCase):
+    def test_wrapped_rotary_preserves_both_directions_at_zero(self) -> None:
+        post = self.bridge_module.model.cam_post
+        program = "G0 A0\nG1 A350\nG1 A360\nG1 A370\nG1 A360\nG1 A350\n(A370)\n"
+        self.assertEqual(
+            post.wrap_rotary_output(program, "A"),
+            "G0 A0\nG1 A350\nG1 A0\nG1 A10\nG1 A-0\nG1 A-350\n(A370)\n",
+        )
+
+    def test_rotary_cut_duration_is_independent_of_inches(self) -> None:
+        post = self.bridge_module.model.cam_post
+        metric = "G0 X0 Y0 Z10\nG1 A90 F100\nG1 X5 F100\n"
+        inch = "G0 X0 Y0 Z1\nG1 A90 F10\nG1 X0.5 F10\n"
+        outputs = [post.rotary_inverse_feed(program, "A") for program in (metric, inch)]
+        for output in outputs:
+            rate = output.split("G93\nG1 A90 F")[1].splitlines()[0]
+            self.assertAlmostEqual(float(rate), 20 / pi)
+            self.assertIn("G94 F", output)
+
     def test_removed_machine_cannot_fall_back_to_implicit_post(self) -> None:
         machine = self.bridge_module.model.cam_machine
         job = SimpleNamespace(CadelaMachine=None, CadelaMachineAssigned=True)
