@@ -1704,6 +1704,7 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
         ):
             post._machine.postprocessor_properties["pre_tool_change"] = "M5"
         post.apply_configuration_bundle()
+        _check_custom_post_feeds(operations, args.units, post.values["FEED_PRECISION"])
         sections = post.export2()
         if not sections or len(sections) != 1:
             raise CommandError(
@@ -1762,3 +1763,22 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
         "units": args.units,
         "operation_count": len(operations),
     }
+
+
+def _check_custom_post_feeds(
+    operations: list[App.DocumentObject], units: str, precision: int
+) -> None:
+    scale = 60 if units == "mm" else 60 / 25.4
+    for path in operations:
+        base, _ = cam_dressup.chain(path)
+        if base.CadelaOperationKind != "custom_motion":
+            continue
+        if any(
+            move.Name == "G1"
+            and float(f"{move.Parameters['F'] * scale:.{precision}f}") == 0
+            for move in _motion(path)
+        ):
+            raise CommandError(
+                "cam_post_zero_feed",
+                f"A feed in {base.Name} rounds to zero in {units} output. Increase the feed or change units.",
+            )

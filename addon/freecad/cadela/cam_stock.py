@@ -39,6 +39,7 @@ class StockSample(TypedDict):
 class ModelComparison(TypedDict, total=False):
     excess_volume_mm3: float
     gouge_volume_mm3: float
+    gouge_estimate: str
     deviation_samples: list[StockSample]
 
 
@@ -345,6 +346,7 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
         comparison = {
             "excess_volume_mm3": max(0, remaining - overlap),
             "gouge_volume_mm3": max(0, model_in_stock.Volume - overlap),
+            "gouge_estimate": "lower_bound_at_sampling_resolution",
         }
     if model is not None and args.deviation_samples_xy_mm:
         comparison["deviation_samples"] = _deviation_samples(

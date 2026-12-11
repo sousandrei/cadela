@@ -105,6 +105,7 @@ def cam_three_axis_workflow(client: Client, directory: Path) -> None:
         finished,
     )
     assert finished["gouge_volume_mm3"] < 1, finished
+    assert finished["gouge_estimate"] == "lower_bound_at_sampling_resolution", finished
     for sample in finished["deviation_samples"]:
         assert -0.02 <= sample["deviation_mm"] <= 0.75, finished
     print(

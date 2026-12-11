@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 
+from .cam_helix import _failure
 from .cam_milling import milling_fixture, milling_tool
 from .client import Client, close_document
 
@@ -50,6 +51,7 @@ def cam_custom_motion_workflow(client: Client, directory: Path) -> None:
         "document_id": client.call("open_document", path=str(model_path))["document_id"]
     }
     setup.update(doc)
+    target.update(doc)
     job = client.call("generate_cam_paths", **setup)
     assert [entry["operation_id"] for entry in job["operations"]] == [
         face["operation_id"],
@@ -68,6 +70,22 @@ def cam_custom_motion_workflow(client: Client, directory: Path) -> None:
         r"M6 T1[\s\S]*Z0\.000 F60\.00[\s\S]*Z-1\.000 F60\.00[\s\S]*X20\.000[ \w.]*F120\.00",
         program,
     ), program
+    client.call(
+        "set_cam_operation",
+        **target,
+        operation_id=operation["operation_id"],
+        motion_nc=block.replace("F60", "F0.01"),
+    )
+    client.call("generate_cam_paths", **setup)
+    assert "F0.010" in _post(client, setup, directory / "Low feed metric.ngc")
+    rejected = directory / "Low feed inch.ngc"
+    _failure(
+        client,
+        "postprocess_cam_job",
+        {**setup, "path": str(rejected), "units": "inch", "postprocessor": "linuxcnc"},
+        "cam_post_zero_feed",
+    )
+    assert not rejected.exists()
     client.call("save_document", **doc)
     close_document(client, doc["document_id"])
 

@@ -210,9 +210,20 @@ struct StockResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     excess_volume_mm3: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Lower-bound gouge estimate at the simulation resolution. A zero value cannot rule out a gouge."
+    )]
     gouge_volume_mm3: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    gouge_estimate: Option<GougeEstimate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     deviation_samples: Option<Vec<StockSample>>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum GougeEstimate {
+    LowerBoundAtSamplingResolution,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
