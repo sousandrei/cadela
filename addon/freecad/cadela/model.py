@@ -1,3 +1,4 @@
+from importlib import import_module
 from importlib.util import find_spec
 from typing import TypedDict
 
@@ -69,6 +70,19 @@ from .protocol import spreadsheet as sheet_requests
 from .protocol import techdraw as drawing_requests
 
 
+class CamOperation(TypedDict):
+    available: bool
+    requires: list[str]
+    experimental: bool
+
+
+class CamSimulation(TypedDict):
+    stock_modes: list[str]
+    fixture_review_modes: list[str]
+    installed_native_viewers: list[str]
+    background_cancellation: bool
+
+
 class Capabilities(TypedDict):
     freecad_build: list[str]
     available_modules: list[str]
@@ -78,8 +92,77 @@ class Capabilities(TypedDict):
     cam_setups: bool
     cam_3d_finishing: list[str]
     cam_rotary_routes: list[str]
+    cam_operations: dict[str, CamOperation]
+    cam_simulation: CamSimulation
     fem_interfaces: bool
     fem_result_pipelines: bool
+
+
+def _cam_coverage(
+    finishing: list[str], rotary: list[str]
+) -> tuple[dict[str, CamOperation], CamSimulation]:
+    if not cam.available():
+        return {}, {
+            "stock_modes": [],
+            "fixture_review_modes": [],
+            "installed_native_viewers": [],
+            "background_cancellation": False,
+        }
+    path = import_module("Path")
+    operations: dict[str, CamOperation] = {}
+    for kind, module in {
+        **{kind: f"Path.Op.{factory}" for kind, factory in cam.FACTORIES.items()},
+        "from_shape": "Path.Op.Gui.PathShape",
+        "custom_motion": "Path",
+        "rotary_surface": "Path.Op.RotarySurface",
+    }.items():
+        present = find_spec(module) is not None
+        requires = ["FreeCAD CAM"]
+        if kind == "v_carve":
+            present &= hasattr(getattr(path, "Voronoi", None), "Diagram")
+            requires.append("OpenVoronoi")
+        if kind in {"surface_3d", "waterline", "rotary_surface"}:
+            requires.append("OpenCAMLib")
+            if kind == "rotary_surface":
+                present &= "continuous_4_axis_rings" in rotary
+            else:
+                present &= any(mode.startswith(kind) for mode in finishing)
+        operations[kind] = {
+            "available": present,
+            "requires": requires,
+            "experimental": False,
+        }
+    operations["waterline_experimental"] = {
+        "available": "waterline_experimental" in finishing,
+        "requires": ["FreeCAD CAM", "OpenCAMLib"],
+        "experimental": True,
+    }
+    stock_modes = ["flat"]
+    review_modes = ["flat"]
+    if "indexed_3_plus_1" in rotary:
+        stock_modes.append("indexed")
+        review_modes.append("indexed")
+    if "continuous_4_axis_rings" in rotary:
+        review_modes.append("continuous_rotary")
+        try:
+            cam_stock._shapely()
+        except cam.CommandError:
+            pass
+        else:
+            stock_modes.append("continuous_rotary_ball_end")
+    return operations, {
+        "stock_modes": stock_modes,
+        "fixture_review_modes": review_modes,
+        "background_cancellation": True,
+        "installed_native_viewers": [
+            label
+            for label, module in (
+                ("legacy", "PathSimulator"),
+                ("opengl", "CAMSimulator"),
+            )
+            if find_spec(module) is not None
+        ],
+    }
 
 
 def _capabilities() -> Capabilities:
@@ -95,6 +178,9 @@ def _capabilities() -> Capabilities:
         "TechDraw",
         "ifcopenshell",
     )
+    finishing = cam_3d.finishing_strategies()
+    rotary = cam_rotary.routes()
+    operations, simulation = _cam_coverage(finishing, rotary)
     return {
         "freecad_build": App.Version(),
         "available_modules": [name for name in modules if find_spec(name) is not None],
@@ -107,8 +193,10 @@ def _capabilities() -> Capabilities:
         "static_fem": fem.available(),
         "cam_milling": cam.available(),
         "cam_setups": cam.available(),
-        "cam_3d_finishing": cam_3d.finishing_strategies(),
-        "cam_rotary_routes": cam_rotary.routes(),
+        "cam_3d_finishing": finishing,
+        "cam_rotary_routes": rotary,
+        "cam_operations": operations,
+        "cam_simulation": simulation,
         "fem_interfaces": fem.available(),
         "fem_result_pipelines": fem_post.available(),
     }
@@ -206,6 +294,7 @@ Result = (
     | cam_machine.MachineLibrary
     | cam_post.PostInventory
     | cam_stock.StockResult
+    | cam_stock.SimulationRun
     | cam_review.Review
     | cam_library.AssetPage
     | cam_library.ToolFile
@@ -247,6 +336,12 @@ def execute(request: Request) -> Result | None:
         return cam_machine.import_machine(request)
     if isinstance(request, machine_requests.ExportCamMachine):
         return cam_machine.export_machine(request)
+    if isinstance(request, cam_requests.StartCamStockSimulation):
+        return cam_stock.start(request)
+    if isinstance(request, cam_requests.InspectCamStockSimulation):
+        return cam_stock.status(request)
+    if isinstance(request, cam_requests.CancelCamStockSimulation):
+        return cam_stock.cancel(request)
     if isinstance(request, cam_requests.SimulateCamStock):
         return cam_stock.simulate(request)
     if isinstance(request, fem_requests.CreateMultipartFemAnalysis):

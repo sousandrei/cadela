@@ -94,6 +94,23 @@ class SimulateCamStock(JobTarget):
     chord_error_mm: float = 0.1
     compare_model: bool = False
     deviation_samples_xy_mm: tuple[tuple[float, float], ...] = ()
+    through_operation_id: str | None = None
+    save_stock: bool = True
+
+
+@dataclass(frozen=True)
+class StartCamStockSimulation(SimulateCamStock):
+    pass
+
+
+@dataclass(frozen=True)
+class InspectCamStockSimulation(JobTarget):
+    pass
+
+
+@dataclass(frozen=True)
+class CancelCamStockSimulation(JobTarget):
+    pass
 
 
 @dataclass(frozen=True)
@@ -331,6 +348,9 @@ Request = (
     CreateCamJob
     | ConfigureCamSetup
     | SimulateCamStock
+    | StartCamStockSimulation
+    | InspectCamStockSimulation
+    | CancelCamStockSimulation
     | InspectCamJob
     | GenerateCamPaths
     | AddCamTool
@@ -360,6 +380,11 @@ PARSERS = {
     "simulate_cam_stock": request_parser(
         SimulateCamStock, deviation_samples_xy_mm=_items(_start_xy, 0, 64)
     ),
+    "start_cam_stock_simulation": request_parser(
+        StartCamStockSimulation, deviation_samples_xy_mm=_items(_start_xy, 0, 64)
+    ),
+    "inspect_cam_stock_simulation": request_parser(InspectCamStockSimulation),
+    "cancel_cam_stock_simulation": request_parser(CancelCamStockSimulation),
     "inspect_cam_job": request_parser(InspectCamJob),
     "generate_cam_paths": request_parser(GenerateCamPaths),
     "add_cam_tool": request_parser(AddCamTool),

@@ -51,6 +51,9 @@ pub(crate) enum Command {
     ImportCamMachine(cam_machine::ImportCamMachine),
     ListCamPostprocessors,
     SimulateCamStock(cam::SimulateCamStock),
+    StartCamStockSimulation(cam::SimulateCamStock),
+    InspectCamStockSimulation(cam::CamJobTarget),
+    CancelCamStockSimulation(cam::CamJobTarget),
     InspectCamJob(cam::CamJobTarget),
     AddCamTool(cam::AddCamTool),
     ListCamToolAssets(cam::ListCamToolAssets),
@@ -1474,6 +1477,8 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::ImportCamMachine(_)
         | Command::ExportCamMachine(_)
         | Command::SimulateCamStock(_)
+        | Command::StartCamStockSimulation(_)
+        | Command::CancelCamStockSimulation(_)
         | Command::AddCamTool(_)
         | Command::SetCamOperation(_)
         | Command::CopyCamOperation(_)

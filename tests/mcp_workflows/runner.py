@@ -66,7 +66,37 @@ from .specialty_design import specialty_design_workflow
 from .viewport import viewport_workflow
 
 
-def freecad_workflow(client: Client, directory: Path) -> None:
+def _cam_workflows(client: Client, directory: Path, capabilities: dict) -> None:
+    workflows = [
+        cam_setup_workflow,
+        cam_dressup_workflow,
+        cam_helical_bore_workflow,
+        cam_core_milling_workflow,
+        cam_hole_variants_workflow,
+        cam_finishing_workflow,
+        cam_path_utilities_workflow,
+        cam_probing_workflow,
+        cam_custom_motion_workflow,
+        cam_drag_knife_workflow,
+        cam_machine_workflow,
+        cam_drawing_posts_workflow,
+    ]
+    if "indexed_3_plus_1" in capabilities["cam_rotary_routes"]:
+        workflows.extend((cam_indexed_workflow, cam_tilted_workflow))
+    if "continuous_4_axis_rings" in capabilities["cam_rotary_routes"]:
+        workflows.append(cam_continuous_workflow)
+    if "surface_3d" in capabilities["cam_3d_finishing"]:
+        workflows.append(cam_three_axis_workflow)
+    if capabilities["cam_3d_finishing"]:
+        workflows.append(cam_three_axis_strategies_workflow)
+    for workflow in workflows:
+        workflow(client, directory)
+        print(f"PASS {workflow.__name__}", flush=True)
+
+
+def freecad_workflow(
+    client: Client, directory: Path, *, cam_only: bool = False
+) -> None:
     status = client.call("get_status")
     assert status["addon"] == "missing", status
     for name in ("open_session", "connect_session", "list_documents"):
@@ -84,6 +114,32 @@ def freecad_workflow(client: Client, directory: Path) -> None:
         connected = client.call("connect_session")
         assert connected["session"]["pid"] == session["pid"], connected
         capabilities = client.call("inspect_capabilities")
+        if cam_only:
+            assert capabilities["cam_milling"], capabilities
+            print(
+                json.dumps(
+                    {
+                        key: value
+                        for key, value in capabilities.items()
+                        if key == "freecad_build" or key.startswith("cam_")
+                    },
+                    sort_keys=True,
+                ),
+                flush=True,
+            )
+            assert capabilities["cam_simulation"]["background_cancellation"], (
+                capabilities
+            )
+            assert capabilities["cam_operations"]["drill"]["available"], capabilities
+            assert capabilities["cam_operations"]["waterline_experimental"][
+                "experimental"
+            ]
+            clamp_jaw_workflow(client, directory, machine=True)
+            print("PASS clamp_jaw_workflow", flush=True)
+            _cam_workflows(client, directory, capabilities)
+            assert client.call("read_freecad_diagnostics")["logging_enabled"]
+            assert client.call("close_session")["state"] == "closed"
+            return
         assert {"Part", "Sketcher"}.issubset(capabilities["available_modules"]), (
             capabilities
         )
@@ -144,27 +200,7 @@ def freecad_workflow(client: Client, directory: Path) -> None:
             analyze_assembly=run_fem,
         )
         if capabilities["cam_milling"]:
-            cam_setup_workflow(client, directory)
-            cam_dressup_workflow(client, directory)
-            cam_helical_bore_workflow(client, directory)
-            cam_core_milling_workflow(client, directory)
-            cam_hole_variants_workflow(client, directory)
-            cam_finishing_workflow(client, directory)
-            cam_path_utilities_workflow(client, directory)
-            cam_probing_workflow(client, directory)
-            cam_custom_motion_workflow(client, directory)
-            cam_drag_knife_workflow(client, directory)
-            cam_machine_workflow(client, directory)
-            cam_drawing_posts_workflow(client, directory)
-            if "indexed_3_plus_1" in capabilities["cam_rotary_routes"]:
-                cam_indexed_workflow(client, directory)
-                cam_tilted_workflow(client, directory)
-            if "continuous_4_axis_rings" in capabilities["cam_rotary_routes"]:
-                cam_continuous_workflow(client, directory)
-            if "surface_3d" in capabilities["cam_3d_finishing"]:
-                cam_three_axis_workflow(client, directory)
-            if capabilities["cam_3d_finishing"]:
-                cam_three_axis_strategies_workflow(client, directory)
+            _cam_workflows(client, directory, capabilities)
             if run_fem and session["fem_reference_repair"]:
                 clamp_revision_workflow(client, directory)
         standalone_part_workflow(client, directory)
@@ -210,6 +246,11 @@ def main() -> None:
     )
     parser.add_argument("--protocol", choices=(LEGACY, MODERN), default=LEGACY)
     parser.add_argument(
+        "--cam-only",
+        action="store_true",
+        help="Run the CAM coverage and clamp regression workflows.",
+    )
+    parser.add_argument(
         "--catalog",
         action="store_true",
         help="Print tool definitions without opening FreeCAD.",
@@ -238,7 +279,10 @@ def main() -> None:
                 assert all(
                     tool["inputSchema"] and tool["outputSchema"] for tool in catalog
                 )
-                freecad_workflow(client, directory)
+                if arguments.cam_only:
+                    freecad_workflow(client, directory, cam_only=True)
+                else:
+                    freecad_workflow(client, directory)
         finally:
             if process.stdin is not None:
                 process.stdin.close()

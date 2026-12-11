@@ -14,8 +14,16 @@ class Travel:
 
 
 @dataclass(frozen=True)
+class Holder:
+    diameter_mm: float
+    length_mm: float
+    tip_to_holder_mm: float
+
+
+@dataclass(frozen=True)
 class ReviewCamJob(JobTarget):
     travel: Travel | None = None
+    holder: Holder | None = None
 
 
 def _point(value: object) -> Point:
@@ -31,4 +39,5 @@ parse = request_parser(
     travel=request_parser(
         Travel, minimum_mm=_point, maximum_mm=_point, work_origin_machine_mm=_point
     ),
+    holder=request_parser(Holder),
 )

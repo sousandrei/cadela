@@ -18,6 +18,10 @@ pub(super) struct NcReport {
     blocks: usize,
     codes: BTreeSet<String>,
     unsupported_blocks: usize,
+    motion_blocks: usize,
+    rotary_axes: BTreeSet<char>,
+    units: BTreeSet<&'static str>,
+    work_offsets: BTreeSet<String>,
     findings: Vec<Finding>,
 }
 
@@ -25,6 +29,12 @@ pub(super) struct NcReport {
 struct Finding {
     line: usize,
     message: String,
+}
+
+struct Block {
+    codes: Vec<String>,
+    words: BTreeSet<u8>,
+    feed: Option<f64>,
 }
 
 pub(super) fn inspect(args: InspectCamNc) -> Result<NcReport> {
@@ -37,13 +47,60 @@ pub(super) fn inspect(args: InspectCamNc) -> Result<NcReport> {
         blocks: 0,
         codes: BTreeSet::new(),
         unsupported_blocks: 0,
+        motion_blocks: 0,
+        rotary_axes: BTreeSet::new(),
+        units: BTreeSet::new(),
+        work_offsets: BTreeSet::new(),
         findings: Vec::new(),
     };
+    let mut inverse_time = false;
+    let mut motion = None;
     for (index, line) in args.program.lines().enumerate() {
         match parse_block(line) {
-            Ok(Some(codes)) => {
+            Ok(Some(block)) => {
                 report.blocks += 1;
-                report.codes.extend(codes);
+                for code in &block.codes {
+                    match code.as_str() {
+                        "G20" => {
+                            report.units.insert("inch");
+                        }
+                        "G21" => {
+                            report.units.insert("mm");
+                        }
+                        "G54" | "G55" | "G56" | "G57" | "G58" | "G59" => {
+                            report.work_offsets.insert(code.clone());
+                        }
+                        "G93" => inverse_time = true,
+                        "G94" => inverse_time = false,
+                        "G0" => motion = Some(false),
+                        "G1" | "G2" | "G3" => motion = Some(true),
+                        "G38.2" | "G73" | "G74" | "G81" | "G82" | "G83" | "G84" | "G85" => {
+                            motion = Some(false)
+                        }
+                        "G80" => motion = None,
+                        _ => (),
+                    }
+                }
+                report.codes.extend(block.codes);
+                report.rotary_axes.extend(
+                    b"ABC"
+                        .iter()
+                        .filter(|axis| block.words.contains(axis))
+                        .map(|&axis| char::from(axis)),
+                );
+                let movement =
+                    motion.is_some() && b"XYZABCIJKR".iter().any(|axis| block.words.contains(axis));
+                if movement {
+                    report.motion_blocks += 1;
+                    if inverse_time
+                        && motion == Some(true)
+                        && block.feed.is_none_or(|value| value <= 0.0)
+                        && report.findings.len() < 50
+                    {
+                        report.findings.push(Finding { line: index + 1,
+                            message: "An inverse-time cutting move requires a positive F word in the block.".into() });
+                    }
+                }
             }
             Ok(None) => (),
             Err(message) => {
@@ -60,7 +117,7 @@ pub(super) fn inspect(args: InspectCamNc) -> Result<NcReport> {
     Ok(report)
 }
 
-fn parse_block(line: &str) -> Result<Option<Vec<String>>, String> {
+fn parse_block(line: &str) -> Result<Option<Block>, String> {
     let mut block = String::new();
     let mut start_comment = None;
     for (index, ch) in line.char_indices() {
@@ -107,6 +164,7 @@ fn parse_block(line: &str) -> Result<Option<Vec<String>>, String> {
     }
     let mut codes = Vec::new();
     let mut values = BTreeSet::new();
+    let mut feed = None;
     while let Some(letter) = words.as_bytes().first().copied() {
         let letter = letter.to_ascii_uppercase();
         if !matches!(
@@ -203,9 +261,16 @@ fn parse_block(line: &str) -> Result<Option<Vec<String>>, String> {
         } else if !values.insert(letter) {
             return Err(format!("repeated {} word", char::from(letter)));
         }
+        if letter == b'F' {
+            feed = Some(number);
+        }
         words = value[end..].trim_start();
     }
-    Ok(Some(codes))
+    Ok(Some(Block {
+        codes,
+        words: values,
+        feed,
+    }))
 }
 
 #[cfg(test)]
@@ -238,5 +303,25 @@ mod tests {
         .unwrap();
         assert_eq!(report.blocks, 5);
         assert_eq!(report.unsupported_blocks, 0);
+        assert_eq!(report.rotary_axes, ['A', 'B', 'C'].into());
+        assert_eq!(report.motion_blocks, 3);
+    }
+
+    #[test]
+    fn checks_inverse_time_feed_on_modal_motion_blocks() {
+        let report = inspect(InspectCamNc {
+            program: "G21 G55 G90\nG93\nG1 A4 F2\nA8\nA12 F0\nG94\nA16 F40".into(),
+        })
+        .unwrap();
+        assert_eq!(report.units, ["mm"].into());
+        assert_eq!(report.work_offsets, ["G55".into()].into());
+        assert_eq!(
+            report
+                .findings
+                .iter()
+                .map(|finding| finding.line)
+                .collect::<Vec<_>>(),
+            [4, 5]
+        );
     }
 }

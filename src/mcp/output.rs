@@ -50,9 +50,28 @@ pub(super) struct Capabilities {
     #[serde(default)]
     cam_rotary_routes: Vec<String>,
     #[serde(default)]
+    cam_operations: std::collections::BTreeMap<String, CamOperation>,
+    #[serde(default)]
+    cam_simulation: CamSimulation,
+    #[serde(default)]
     fem_interfaces: bool,
     #[serde(default)]
     fem_result_pipelines: bool,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct CamOperation {
+    available: bool,
+    requires: Vec<String>,
+    experimental: bool,
+}
+
+#[derive(Default, Deserialize, Serialize, JsonSchema)]
+struct CamSimulation {
+    stock_modes: Vec<String>,
+    fixture_review_modes: Vec<String>,
+    installed_native_viewers: Vec<String>,
+    background_cancellation: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

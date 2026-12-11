@@ -33,7 +33,7 @@ class CamReviewTests(BridgeTestCase):
             Name="Job", Document=SimpleNamespace(Name="Doc"), Fixtures=["G54"]
         )
 
-        def finish(_job, _args, result):
+        def finish(_job, _args, result, _operations):
             result["findings"].extend(
                 review._finding("cam_fixture_collision", str(index))
                 for index in range(review.MAX_FINDINGS + 1)
@@ -65,6 +65,7 @@ class CamReviewTests(BridgeTestCase):
         review = self.bridge_module.model.cam_review
         first = Mock(
             Name="Profile",
+            Workplane=None,
             Path=SimpleNamespace(
                 Commands=[
                     command("G0", X=0, Y=0, Z=5),
@@ -75,6 +76,7 @@ class CamReviewTests(BridgeTestCase):
         )
         second = Mock(
             Name="Drill",
+            Workplane=None,
             Path=SimpleNamespace(
                 Commands=[
                     command("G0", X=10, Y=0, Z=5),

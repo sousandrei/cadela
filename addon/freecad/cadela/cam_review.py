@@ -3,11 +3,20 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from itertools import pairwise
+from math import ceil
 from typing import TYPE_CHECKING, Any, TypedDict
 
 import FreeCAD as App
 
-from . import cam, cam_dressup, cam_machine, cam_rotary, cam_stock, document_files
+from . import (
+    cam,
+    cam_dressup,
+    cam_machine,
+    cam_rotary,
+    cam_rotary_motion,
+    cam_stock,
+    document_files,
+)
 from .native import require_object
 from .protocol import CommandError
 from .protocol.cam_review import ReviewCamJob, Travel
@@ -19,6 +28,7 @@ Point = tuple[float | None, float | None, float | None]
 UNKNOWN_POSITION: Point = (None, None, None)
 CHORD_ERROR_MM = 0.05
 MAX_FINDINGS = 50
+ROTARY_REVIEW_STEP_MM = 0.75
 
 
 class Finding(TypedDict):
@@ -207,10 +217,147 @@ def _fixture_hits(
                 yield name
 
 
+def _cylinder_hits(poses, radius, length, offset, padding, fixtures) -> set[str]:
+    import Part
+
+    hits: set[str] = set()
+    for tip, up in poses:
+        start = tip + up * (offset - padding)
+        height = length + 2 * padding
+        bounds = App.BoundBox(start, start + up * height)
+        bounds.enlarge(radius + padding)
+        candidates = [
+            (name, shape)
+            for name, shape, box in fixtures
+            if name not in hits and bounds.intersect(box)
+        ]
+        if candidates:
+            envelope = Part.makeCylinder(radius + padding, height, start, up)
+            hits.update(
+                name
+                for name, shape in candidates
+                if envelope.common(shape).Volume > cam.TOLERANCE
+            )
+    return hits
+
+
+def _holder_findings(holder, poses, fixtures, op, index, padding):
+    if holder is None:
+        return []
+    return [
+        _finding(
+            "cam_holder_collision",
+            f"The holder envelope intersects {name or 'the initial stock'}.",
+            op,
+            index,
+            name or None,
+        )
+        for name in sorted(
+            _cylinder_hits(
+                poses,
+                holder.diameter_mm / 2,
+                holder.length_mm,
+                holder.tip_to_holder_mm,
+                padding,
+                fixtures,
+            )
+        )
+    ]
+
+
+def _continuous_review(
+    job, effective, base, assigned, args, fixtures, findings
+) -> bool:
+    axis = assigned.profile.rotary.axes[0]
+    tool = cam._tool_info(base.ToolController)
+    radius = tool["diameter_mm"] / 2
+    holder = args.holder
+    extent = max(
+        tool["length_mm"] + radius,
+        holder.tip_to_holder_mm + holder.length_mm + holder.diameter_mm / 2
+        if holder
+        else 0,
+    )
+    step = ROTARY_REVIEW_STEP_MM
+    stock = job.Stock.Shape
+    holder_targets = [*fixtures, ("", stock, stock.BoundBox)] if holder else []
+    safe = max(
+        cam._value(base.SafeHeight),
+        cam_rotary.surface_clearance_base(job) + job.CadelaSafeOffset,
+    )
+    start = UNKNOWN_POSITION
+    for move in cam_rotary_motion.continuous_moves(
+        effective,
+        cam._value(base.ClearanceHeight),
+        axis.letter,
+        step,
+        extent if fixtures or holder else 0,
+    ):
+        end = tuple(move.target)
+        if args.travel is not None:
+            findings.extend(
+                _travel(
+                    Movement(move.index, start, end, None, None, end),
+                    args.travel,
+                    base.Name,
+                )
+            )
+        start = end
+        if (
+            move.rapid
+            and abs(move.angles[1] - move.angles[0]) > cam.TOLERANCE
+            and min(move.start.z, move.target.z) < safe - cam.TOLERANCE
+        ):
+            findings.append(
+                _finding(
+                    "cam_rotary_clearance",
+                    "Rapid rotary travel falls below the fixture clearance plane.",
+                    base.Name,
+                    move.index,
+                )
+            )
+        if (
+            not axis.minimum_deg - cam.TOLERANCE
+            <= move.angles[1]
+            <= axis.maximum_deg + cam.TOLERANCE
+        ):
+            findings.append(
+                _finding(
+                    "cam_rotary_limit",
+                    f"{axis.letter.upper()} reaches {move.angles[1]:g}°.",
+                    base.Name,
+                    move.index,
+                )
+            )
+        if fixtures:
+            hits = _cylinder_hits(
+                move.poses, radius, tool["length_mm"], 0, step / 2, fixtures
+            )
+            findings.extend(
+                _finding(
+                    "cam_fixture_collision",
+                    f"The cutter envelope intersects fixture {name}.",
+                    base.Name,
+                    move.index,
+                    name,
+                )
+                for name in sorted(hits)
+            )
+        findings.extend(
+            _holder_findings(
+                holder, move.poses, holder_targets, base.Name, move.index, step / 2
+            )
+        )
+        if len(findings) >= MAX_FINDINGS:
+            return False
+    return True
+
+
 def _inspect_paths(
     job: App.DocumentObject,
     args: ReviewCamJob,
     result: Review,
+    operations: list[App.DocumentObject] | None = None,
 ) -> None:
     findings = result["findings"]
     fixtures = []
@@ -219,7 +366,7 @@ def _inspect_paths(
         fixtures.append((name, shape, shape.BoundBox))
     sweep_count = 0
     position = UNKNOWN_POSITION
-    for effective in cam._active_operations(job):
+    for effective in cam._active_operations(job) if operations is None else operations:
         base, layers = cam_dressup.chain(effective)
         if (problem := cam._path_problem(effective)) is not None:
             findings.append(
@@ -232,11 +379,71 @@ def _inspect_paths(
         if base.CadelaOperationKind == "knife_profile":
             radius = max(radius, layers[0].offset)
         try:
+            plane = getattr(base, "Workplane", None)
+            mode = getattr(base, "CadelaOperationKind", "")
+            rotary = cam_rotary.uses_rotary(base)
+            assigned = cam_machine.assignment(job) if rotary else None
+            if rotary:
+                if assigned is None or assigned.profile.rotary is None:
+                    raise CommandError(
+                        "cam_rotary_machine_required",
+                        "Assign a rotary machine before reviewing the job.",
+                    )
+                cam_rotary.check_park(job, assigned)
+            if mode == "rotary_surface" and assigned:
+                if not _continuous_review(
+                    job, effective, base, assigned, args, fixtures, findings
+                ):
+                    result["review_complete"] = False
+                    return
+                position = UNKNOWN_POSITION
+                continue
+            local_fixtures = fixtures
+            stock = None
+            holder = getattr(args, "holder", None)
+            transform = None
+            park_z = 0.0
+            if plane and assigned and assigned.profile.rotary:
+                inverse = plane.Placement.inverse()
+                local_fixtures = []
+                for name, shape, _ in fixtures:
+                    local = shape.copy()
+                    local.Placement = inverse * local.Placement
+                    local_fixtures.append((name, local, local.BoundBox))
+                machine_path, transform = cam_rotary_motion.indexed_path(
+                    effective, plane.Placement, assigned
+                )
+                park_z = (
+                    assigned.profile.rotary.park_machine_z_mm
+                    - assigned.travel.work_origin_machine_mm[2]
+                )
+                parked: Point = (position[0], position[1], park_z)
+                parked_point = _vector(parked)
+                position = (
+                    tuple(transform.inverse().multVec(parked_point))
+                    if parked_point is not None
+                    else UNKNOWN_POSITION
+                )
+                if args.travel is not None:
+                    for move in _moves(machine_path, parked):
+                        findings.extend(_travel(move, args.travel, base.Name))
+                        if len(findings) >= MAX_FINDINGS:
+                            result["review_complete"] = False
+                            return
+            if holder:
+                stock = job.Stock.Shape.copy()
+                if plane:
+                    stock.Placement = plane.Placement.inverse() * stock.Placement
+            holder_targets = (
+                [*local_fixtures, ("", stock, stock.BoundBox)]
+                if stock is not None
+                else []
+            )
             for move in _moves(effective, position):
                 position = move.final_position
-                if args.travel is not None:
+                if args.travel is not None and plane is None:
                     findings.extend(_travel(move, args.travel, base.Name))
-                if fixtures:
+                if local_fixtures or holder:
                     hits = set()
                     allowance = CHORD_ERROR_MM if move.arc is not None else 0
                     for segment in _segments(move):
@@ -252,9 +459,38 @@ def _inspect_paths(
                             )
                             result["review_complete"] = False
                             return
-                        hits.update(
-                            _fixture_hits(segment, radius + allowance, fixtures)
-                        )
+                        if local_fixtures:
+                            hits.update(
+                                _fixture_hits(
+                                    segment, radius + allowance, local_fixtures
+                                )
+                            )
+                        if holder:
+                            start, end = segment
+                            steps = max(
+                                1, ceil((end - start).Length / ROTARY_REVIEW_STEP_MM)
+                            )
+                            sweep_count += steps + 1
+                            if sweep_count > cam_stock.MAX_SWEEPS:
+                                raise CommandError(
+                                    "cam_review_limit",
+                                    "Holder review reached its sampling limit.",
+                                )
+                            up = App.Vector(0, 0, 1)
+                            poses = [
+                                (start + (end - start) * (i / steps), up)
+                                for i in range(steps + 1)
+                            ]
+                            findings.extend(
+                                _holder_findings(
+                                    holder,
+                                    poses,
+                                    holder_targets,
+                                    base.Name,
+                                    move.index,
+                                    ROTARY_REVIEW_STEP_MM / 2 + allowance,
+                                )
+                            )
                     findings.extend(
                         _finding(
                             "cam_fixture_collision",
@@ -268,6 +504,13 @@ def _inspect_paths(
                 if len(findings) >= MAX_FINDINGS:
                     result["review_complete"] = False
                     return
+            if transform is not None:
+                finished = _vector(position)
+                if finished is None:
+                    position = UNKNOWN_POSITION
+                else:
+                    machine_end = transform.multVec(finished)
+                    position = (machine_end.x, machine_end.y, park_z)
         except CommandError as error:
             findings.append(_finding(error.code, str(error), base.Name))
             result["review_complete"] = False
@@ -276,7 +519,9 @@ def _inspect_paths(
     result["fixtures_checked"] = result["review_complete"] and bool(fixtures)
 
 
-def review(args: ReviewCamJob) -> Review:
+def review(
+    args: ReviewCamJob, *, operations: list[App.DocumentObject] | None = None
+) -> Review:
     job = cam._job(args)
     document_files._ensure_idle(job.Document)
     source = cam._source_revision(job)
@@ -292,7 +537,8 @@ def review(args: ReviewCamJob) -> Review:
                     "Set the machine coordinates of the current work offset again.",
                 )
             )
-    if not cam._active_operations(job):
+    active = cam._active_operations(job) if operations is None else operations
+    if not active:
         findings.append(
             _finding(
                 "empty_cam_job", "Add an active operation before reviewing this setup."
@@ -305,16 +551,8 @@ def review(args: ReviewCamJob) -> Review:
                 "Regenerate and simulate the preceding setup, then select its current stock.",
             )
         )
-    for effective in cam._active_operations(job):
+    for effective in active:
         op, _ = cam_dressup.chain(effective)
-        if cam_rotary.uses_rotary(op):
-            findings.append(
-                _finding(
-                    "cam_rotary_review_unavailable",
-                    "Rotary programs are checked against machine limits during posting. This review does not check rotary fixture collisions.",
-                    op.Name,
-                )
-            )
         if not cam._geometry_reviewed(job, op, source):
             findings.append(
                 _finding(
@@ -357,6 +595,6 @@ def review(args: ReviewCamJob) -> Review:
         "findings": findings,
     }
     if result["review_complete"]:
-        _inspect_paths(job, args, result)
+        _inspect_paths(job, args, result, active)
     del findings[MAX_FINDINGS:]
     return result

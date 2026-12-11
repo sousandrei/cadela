@@ -150,6 +150,16 @@ pub(crate) struct SimulateCamStock {
         description = "Setup XY points in millimeters for measuring stock-to-model surface height deviation."
     )]
     deviation_samples_xy_mm: Vec<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Stop after this active operation, including all earlier active operations."
+    )]
+    through_operation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "Save the simulated solid in FreeCAD. Defaults to true. Use false for volume and deviation queries without creating an object."
+    )]
+    save_stock: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -794,6 +804,9 @@ pub(crate) fn applies(command: &Command) -> bool {
             | Command::ImportCamMachine(_)
             | Command::ListCamPostprocessors
             | Command::SimulateCamStock(_)
+            | Command::StartCamStockSimulation(_)
+            | Command::InspectCamStockSimulation(_)
+            | Command::CancelCamStockSimulation(_)
             | Command::InspectCamJob(_)
             | Command::AddCamTool(_)
             | Command::ListCamToolAssets(_)
@@ -874,7 +887,11 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
             )?;
             (&args.document_id, &args.job_id)
         }
-        Command::SimulateCamStock(args) => {
+        Command::SimulateCamStock(args) | Command::StartCamStockSimulation(args) => {
+            ensure!(
+                args.through_operation_id.as_deref().is_none_or(valid_id),
+                "use a valid CAM operation ID"
+            );
             ensure!(
                 args.chord_error_mm
                     .is_none_or(|value| (0.01..=2.0).contains(&value)),
@@ -889,6 +906,9 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                         .all(|value| value.abs() <= 1e6),
                 "use up to 64 finite setup XY samples within ±1,000,000 mm"
             );
+            (&args.document_id, &args.job_id)
+        }
+        Command::InspectCamStockSimulation(args) | Command::CancelCamStockSimulation(args) => {
             (&args.document_id, &args.job_id)
         }
         Command::AddCamTool(args) => {

@@ -244,7 +244,8 @@ struct PostEntry {
 struct StockResult {
     document_id: String,
     job_id: String,
-    stock_object_id: String,
+    stock_object_id: Option<String>,
+    operation_ids: Vec<String>,
     input_volume_mm3: f64,
     remaining_volume_mm3: f64,
     removed_volume_mm3: f64,
@@ -260,6 +261,25 @@ struct StockResult {
     gouge_estimate: Option<GougeEstimate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     deviation_samples: Option<Vec<StockSample>>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct SimulationRun {
+    document_id: String,
+    job_id: String,
+    state: SimulationState,
+    phase: String,
+    result: Option<StockResult>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum SimulationState {
+    Running,
+    Completed,
+    Cancelled,
+    Failed,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -464,7 +484,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Simulate remaining stock for current flat end mill, ball end mill, and drill paths. Optionally compare excess material and gouges against the setup models. Save the simulated stock as a solid in document coordinates.",
+        description = "Simulate remaining stock for flat, indexed, and ball-end rotary paths. Run the entire setup or stop after one operation. Compare excess and gouge estimates against the model and optionally save a solid.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     async fn simulate_cam_stock(
@@ -472,6 +492,55 @@ impl CadelaServer {
         Parameters(args): Parameters<SimulateCamStock>,
     ) -> Result<Json<StockResult>, CallToolResult> {
         tool_result(self.options.model(Command::SimulateCamStock(args)).await)
+    }
+
+    #[tool(
+        description = "Start a background stock simulation for an existing CAM job. Poll inspect_cam_stock_simulation for the phase and result.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    async fn start_cam_stock_simulation(
+        &self,
+        Parameters(args): Parameters<SimulateCamStock>,
+    ) -> Result<Json<SimulationRun>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::StartCamStockSimulation(args))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Inspect the phase, result or error of the latest background stock simulation for a CAM job.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn inspect_cam_stock_simulation(
+        &self,
+        Parameters(args): Parameters<CamJobTarget>,
+    ) -> Result<Json<SimulationRun>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::InspectCamStockSimulation(args))
+                .await,
+        )
+    }
+
+    #[tool(
+        description = "Cancel a background stock simulation between geometry batches. Cancelling leaves the document unchanged.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn cancel_cam_stock_simulation(
+        &self,
+        Parameters(args): Parameters<CamJobTarget>,
+    ) -> Result<Json<SimulationRun>, CallToolResult> {
+        tool_result(
+            self.options
+                .model(Command::CancelCamStockSimulation(args))
+                .await,
+        )
     }
 
     #[tool(
@@ -541,7 +610,7 @@ impl CadelaServer {
     }
 
     #[tool(
-        description = "Review one CAM setup offline for stale geometry or stock, invalid motion, cutter-envelope fixture intersections, and optional tool-center travel in machine coordinates. Returns findings by operation and move.",
+        description = "Review a flat, indexed, or continuous rotary CAM setup offline for stale inputs, invalid motion, travel, and fixture collisions. Optional holder dimensions add clearance checks against fixtures and initial stock. Findings identify operations and moves.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn review_cam_job(

@@ -2,6 +2,7 @@ import json
 import re
 from math import isclose, sqrt
 from pathlib import Path
+from time import monotonic, sleep
 
 from .cam_helix import _failure
 from .cam_milling import milling_tool
@@ -215,6 +216,58 @@ def _indexed_workflow(client: Client, directory: Path, *, tilted: bool) -> None:
     reopened = client.call("inspect_cam_job", **setup)
     assert abs(reopened["operations"][1]["indexed_tool_axis"][1] - side_axis[1]) < 1e-6
     client.call("generate_cam_paths", **setup)
+    review = client.call("review_cam_job", **setup)
+    assert (
+        review["review_complete"]
+        and review["travel_checked"]
+        and not review["findings"]
+    ), review
+    side_operation = reopened["operations"][1]["operation_id"]
+    stock = client.call(
+        "simulate_cam_stock",
+        **setup,
+        through_operation_id=side_operation,
+        save_stock=False,
+        compare_model=True,
+    )
+    assert stock["stock_object_id"] is None and len(stock["operation_ids"]) == 2, stock
+    assert stock["removed_volume_mm3"] > 30, stock
+    if not tilted:
+        fixture = client.call(
+            "create_box", **doc, length_mm=2, width_mm=2, height_mm=2
+        )["object_id"]
+        client.call(
+            "set_object_placement",
+            **doc,
+            object_id=fixture,
+            translation_mm={"x": 15, "y": 7, "z": -1},
+        )
+        client.call(
+            "configure_cam_setup",
+            **setup,
+            origin_mm=[0, 0, 0],
+            work_offset="G55",
+            stock_side_mm=0,
+            stock_top_mm=0,
+            safe_above_stock_mm=2,
+            clearance_above_stock_mm=4,
+            fixture_ids=[fixture],
+        )
+        client.call("generate_cam_paths", **setup)
+        review = client.call(
+            "review_cam_job",
+            **setup,
+            holder={"diameter_mm": 6, "length_mm": 4, "tip_to_holder_mm": 5},
+        )
+        for code in ("cam_fixture_collision", "cam_holder_collision"):
+            assert any(
+                item["code"] == code
+                and item["operation_id"] == side_operation
+                and item["fixture_id"] == fixture
+                and item["move_index"] > 0
+                for item in review["findings"]
+            ), review
+        _failure(client, "simulate_cam_stock", setup, "cam_fixture_interference")
     profile["rotary"]["axes"][0].update(minimum_deg=-5, maximum_deg=5)
     client.call("set_cam_machine", **doc, machine_id=identifier, profile=profile)
     _failure(client, "generate_cam_paths", setup, "cam_rotary_limit")
@@ -285,6 +338,7 @@ def _continuous_workflow(
         axes=[{"letter": axis, "minimum_deg": -1800, "maximum_deg": 1800}],
     )
     tool = milling_tool(client, setup, kind="ball_end_mill", diameter_mm=2)
+    remaining = None
     _failure(
         client,
         "set_cam_operation",
@@ -327,6 +381,43 @@ def _continuous_workflow(
         if fixtures:
             assert isclose(operation["safe_z_mm"], sqrt(104) + 2), operation
         client.call("generate_cam_paths", **setup)
+        if pattern == "rings":
+            review = client.call("review_cam_job", **setup)
+            assert review["review_complete"] and not review["findings"], review
+            if axis == "b":
+                before = client.call("list_objects", **doc)["objects"]
+                assert (
+                    client.call(
+                        "start_cam_stock_simulation", **setup, chord_error_mm=0.75
+                    )["state"]
+                    == "running"
+                )
+                cancelled = client.call("cancel_cam_stock_simulation", **setup)
+                assert (
+                    cancelled["state"] == "cancelled" and cancelled["result"] is None
+                ), cancelled
+                assert client.call("list_objects", **doc)["objects"] == before
+                run = client.call(
+                    "start_cam_stock_simulation",
+                    **setup,
+                    chord_error_mm=0.75,
+                    compare_model=True,
+                )
+                deadline = monotonic() + 120
+                while run["state"] == "running" and monotonic() < deadline:
+                    sleep(0.1)
+                    run = client.call("inspect_cam_stock_simulation", **setup)
+                assert run["state"] == "completed", run
+                stock = run["result"]
+                assert (
+                    stock["stock_object_id"] and 20 < stock["removed_volume_mm3"] < 340
+                ), stock
+                assert stock["remaining_volume_mm3"] < stock["input_volume_mm3"], stock
+                remaining = stock
+                print(
+                    f"Rotary stock removed {stock['removed_volume_mm3']:.2f} mm3.",
+                    flush=True,
+                )
         path = client.call(
             "inspect_cam_path", **setup, operation_id=operation["operation_id"]
         )
@@ -342,7 +433,11 @@ def _continuous_workflow(
             path=str(output),
         )
         program = output.read_text(encoding="utf-8")
-        assert client.call("inspect_cam_nc", program=program)["unsupported_blocks"] == 0
+        review = client.call("inspect_cam_nc", program=program)
+        assert review["unsupported_blocks"] == 0 and not review["findings"], review
+        assert (
+            review["rotary_axes"] == [axis.upper()] and review["motion_blocks"] > 0
+        ), review
         assert re.search(rf"G0?1[^\n]*\b{axis.upper()}-?[1-9]", program), program
         assert ("G93" in program) == (pattern != "parallel"), program
         if pattern == "parallel":
@@ -365,5 +460,28 @@ def _continuous_workflow(
             )
             profile["rotary"]["wrap"] = "unwound"
             client.call("set_cam_machine", **doc, machine_id=machine, profile=profile)
-    client.call("save_document_as", **doc, path=str(directory / f"{label}.FCStd"))
+    if fixtures:
+        client.call(
+            "set_object_placement",
+            **doc,
+            object_id=fixtures[0],
+            translation_mm={"x": 1, "y": 6, "z": -1},
+        )
+        client.call("generate_cam_paths", **setup)
+        review = client.call("review_cam_job", **setup)
+        assert any(
+            finding["code"] == "cam_fixture_collision"
+            and finding["fixture_id"] == fixtures[0]
+            and finding["move_index"] > 0
+            for finding in review["findings"]
+        ), review
+    saved = directory / f"{label}.FCStd"
+    client.call("save_document_as", **doc, path=str(saved))
     close_document(client, doc["document_id"])
+    if remaining:
+        reopened = client.call("open_document", path=str(saved))["document_id"]
+        target = {"document_id": reopened, "object_id": remaining["stock_object_id"]}
+        assert client.call("inspect_shape", **target)["valid"]
+        volume = client.call("measure_object", **target)["volume_mm3"]
+        assert isclose(volume, remaining["remaining_volume_mm3"], rel_tol=1e-6), volume
+        close_document(client, reopened)
