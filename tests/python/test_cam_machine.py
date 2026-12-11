@@ -5,6 +5,33 @@ from tests.python.bridge_fixture import BridgeTestCase
 
 
 class CamMachineTests(BridgeTestCase):
+    def test_rotary_travel_checks_posted_arc_extrema(self) -> None:
+        post = self.bridge_module.model.cam_post
+        axis = SimpleNamespace(letter="a", minimum_deg=-120, maximum_deg=120)
+        assigned = SimpleNamespace(
+            profile=SimpleNamespace(
+                rotary=SimpleNamespace(axes=[axis], park_machine_z_mm=60)
+            ),
+            work_offset="G54",
+            travel=SimpleNamespace(
+                minimum_mm=(-2, -2, -2),
+                maximum_mm=(2, 0.5, 65),
+                work_origin_machine_mm=(0, 0, 0),
+            ),
+        )
+        start = "G21 G17 G90 G54\nG53 G0 Z60\nG0 A0\nG0 X-1 Y0 Z0\n"
+        for arc in ("G2 X1 Y0 I1 J0", "G2 X1 Y0 R1", "G2\nX1 Y0 I1 J0", "G3 I1 J0"):
+            with (
+                self.subTest(arc=arc),
+                self.assertRaisesRegex(post.CommandError, "Posted machine Y reaches 1"),
+            ):
+                post.check_modal_output(
+                    start + arc + "\nM2\n", "linuxcnc", "mm", assigned
+                )
+        post.check_modal_output(
+            start + "G3 X1 Y0 I1 J0\nM2\n", "linuxcnc", "mm", assigned
+        )
+
     def test_wrapped_rotary_preserves_both_directions_at_zero(self) -> None:
         post = self.bridge_module.model.cam_post
         program = "G0 A0\nG1 A350\nG1 A360\nG1 A370\nG1 A360\nG1 A350\n(A370)\n"

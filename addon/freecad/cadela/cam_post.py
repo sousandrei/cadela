@@ -4,7 +4,7 @@ import re
 from collections.abc import Iterator
 from decimal import Decimal
 from importlib import import_module
-from math import hypot, radians
+from math import atan2, hypot, pi, radians, sqrt, tau
 from pathlib import Path
 from pkgutil import iter_modules
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -435,6 +435,57 @@ def initialize_rotary(program: str, assigned: Assignment, units: str) -> str:
     return program[: offset.end()] + home + program[offset.end() :]
 
 
+def _arc_extrema(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    words: dict[str, float],
+    clockwise: bool,
+    absolute_center: bool,
+) -> list[tuple[str, float]]:
+    x, y = start
+    dx, dy = end[0] - x, end[1] - y
+    direction = -1 if clockwise else 1
+    if "R" in words:
+        radius = abs(words["R"])
+        chord = hypot(dx, dy)
+        if not 0 < chord <= 2 * radius:
+            raise CommandError(
+                "cam_post_unchecked_motion",
+                "Cannot verify the posted radius-format arc.",
+            )
+        distance = sqrt(max(0.0, radius**2 - (chord / 2) ** 2))
+        side = direction if words["R"] > 0 else -direction
+        cx = x + dx / 2 - side * dy * distance / chord
+        cy = y + dy / 2 + side * dx * distance / chord
+    else:
+        if not words.keys() & {"I", "J"}:
+            raise CommandError(
+                "cam_post_unchecked_motion", "The posted arc has no center."
+            )
+        cx = words.get("I", x if absolute_center else 0)
+        cy = words.get("J", y if absolute_center else 0)
+        if not absolute_center:
+            cx, cy = x + cx, y + cy
+    start_angle = atan2(y - cy, x - cx)
+    end_angle = atan2(end[1] - cy, end[0] - cx)
+    radius = max(hypot(x - cx, y - cy), hypot(end[0] - cx, end[1] - cy))
+    sweep = (
+        tau
+        if start == end or words.get("P", 1) > 1
+        else (direction * (end_angle - start_angle)) % tau
+    )
+    return [
+        (axis, extent)
+        for angle, axis, extent in (
+            (0, "X", cx + radius),
+            (pi / 2, "Y", cy + radius),
+            (pi, "X", cx - radius),
+            (3 * pi / 2, "Y", cy - radius),
+        )
+        if (direction * (angle - start_angle)) % tau <= sweep + 1e-10
+    ]
+
+
 def check_modal_output(
     program: str,
     selected: str,
@@ -454,6 +505,10 @@ def check_modal_output(
     parked = False
     z = float("-inf")
     position = {letter: 0.0 for letter in "ABC"}
+    xy: dict[str, float] = {}
+    arc = None
+    plane = "17"
+    absolute_center = False
     rapid = False
     active_units = None
     for block in _blocks(program, selected):
@@ -469,6 +524,26 @@ def check_modal_output(
             )
         absolute |= "90" in codes
         for code in codes:
+            if code in {"17", "18", "19"}:
+                plane = code
+            if code in {"90.1", "91.1"}:
+                absolute_center = code == "90.1"
+            if code in {
+                "0",
+                "1",
+                "2",
+                "3",
+                "38.2",
+                "73",
+                "74",
+                "80",
+                "81",
+                "82",
+                "83",
+                "84",
+                "85",
+            }:
+                arc = code if code in {"2", "3"} else None
             if code in {"20", "21"}:
                 active_units = "mm" if code == "21" else "inch"
             if code in {"0", "1", "2", "3"}:
@@ -542,6 +617,31 @@ def check_modal_output(
                     rf"[{retract_words}]([-+]?(?:\d+(?:\.\d*)?|\.\d+))", block
                 )
             )
+        if rotary is not None:
+            target = xy | {axis: float(value) for axis, value in axes if axis in "XY"}
+            center_words = {
+                letter: float(value)
+                for letter, value in re.findall(
+                    r"([IJRKP])([-+]?(?:\d+(?:\.\d*)?|\.\d+))", block
+                )
+            }
+            if arc and (axes or center_words.keys() & {"I", "J", "K", "R"}):
+                if plane != "17" or len(xy) != 2 or "K" in center_words:
+                    raise CommandError(
+                        "cam_post_unchecked_motion",
+                        "Cannot verify a posted arc outside the known XY plane.",
+                    )
+                axes.extend(
+                    (axis, str(value))
+                    for axis, value in _arc_extrema(
+                        (xy["X"], xy["Y"]),
+                        (target["X"], target["Y"]),
+                        center_words,
+                        arc == "2",
+                        absolute_center,
+                    )
+                )
+            xy = target
         if axes and (not absolute or active_offset != work_offset):
             raise CommandError(
                 "cam_post_work_offset",

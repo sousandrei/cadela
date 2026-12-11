@@ -857,7 +857,11 @@ def set_operation(args: cam.SetCamOperation) -> Operation:
         _selection(local, args.kind, args.faces, args.edges, args.whole_model)
         if args.rotary_surface:
             cam_rotary.check_surface(
-                job, args.rotary_surface, _value(start), _value(final)
+                job,
+                args.rotary_surface,
+                _value(start),
+                _value(final),
+                from_faces=bool(args.faces),
             )
         if start is not None and final is not None:
             _depths(job, local, args.kind, args.faces, start, final, tool, placement)
@@ -1092,7 +1096,7 @@ def _heights(job: App.DocumentObject, op: App.DocumentObject) -> None:
         job.Stock, plane.Placement if plane else None
     ).Shape.BoundBox.ZMax
     if op.CadelaOperationKind == "rotary_surface":
-        top = _value(job.Stock.Radius)
+        top = cam_rotary.surface_clearance_base(job)
     safe_offset = (
         job.CadelaClearanceOffset
         if op.CadelaOperationKind in ("v_carve", "deburr", "engrave")
@@ -1683,6 +1687,7 @@ def generate_paths(args: cam.GenerateCamPaths) -> Job:
                     cam_rotary.surface_settings(op),
                     _value(op.StartDepth),
                     _value(op.FinalDepth),
+                    from_faces=bool(faces) or op.BoundaryFromFaces,
                 )
             if kind != "deburr":
                 _depths(
@@ -1924,7 +1929,10 @@ def postprocess(args: cam.PostprocessCamJob) -> Program:
                 selected_post,
                 args.units,
                 assigned,
-                continuous_safe_mm=max(_value(op.SafeHeight) for op in continuous)
+                continuous_safe_mm=max(
+                    max(_value(op.SafeHeight) for op in continuous),
+                    cam_rotary.surface_clearance_base(job) + job.CadelaSafeOffset,
+                )
                 if continuous
                 else None,
             )

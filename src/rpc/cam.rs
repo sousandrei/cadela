@@ -284,7 +284,7 @@ pub(crate) struct RotarySurface {
     pattern: RotaryPattern,
     axial_range_mm: [f64; 2],
     #[schemars(
-        description = "Start and end angles in unwound degrees. For a spiral, end equals start plus 360 times the axial span divided by axial stepover."
+        description = "Start and end angles in unwound degrees. Rings require one full revolution. For a spiral, end equals start plus 360 times the axial span divided by axial stepover."
     )]
     angular_range_deg: [f64; 2],
     axial_stepover_mm: f64,
@@ -318,6 +318,12 @@ impl RotarySurface {
             ensure!(
                 (last - end).abs() <= 1e-5,
                 "a spiral's angular span is determined by axial span and stepover"
+            );
+        }
+        if matches!(self.pattern, RotaryPattern::Rings) {
+            ensure!(
+                (last - first - 360.0).abs() <= 1e-5,
+                "rotary rings require a full 360-degree sweep"
             );
         }
         Ok(())
@@ -945,8 +951,11 @@ pub(crate) fn validate(command: &Command) -> Result<()> {
                 surface.validate()?;
                 surface.validate_passes(args.start_z_mm, args.step_down_mm)?;
                 ensure!(
-                    !matches!(surface.pattern, RotaryPattern::Spiral) || args.faces.is_empty(),
-                    "use explicit axial and angular bounds for spirals"
+                    !matches!(
+                        surface.pattern,
+                        RotaryPattern::Spiral | RotaryPattern::Rings
+                    ) || args.faces.is_empty(),
+                    "use explicit axial and angular bounds for rotary spirals and rings"
                 );
             }
             ensure!(

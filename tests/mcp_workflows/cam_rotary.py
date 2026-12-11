@@ -1,4 +1,6 @@
+import json
 import re
+from math import isclose, sqrt
 from pathlib import Path
 
 from .cam_helix import _failure
@@ -114,6 +116,25 @@ def _indexed_workflow(client: Client, directory: Path, *, tilted: bool) -> None:
         )
         imported = client.call("import_cam_machine", **doc, path=str(native))
         assert imported["profile"]["rotary"] == profile["rotary"], imported
+        config = json.loads(native.read_text(encoding="utf-8"))
+        config["machine"]["units"] = "imperial"
+        for letter in "XYZ":
+            limits = config["machine"]["axes"][letter]["limits"]
+            limits.update({key: value / 25.4 for key, value in limits.items()})
+        config["output"]["units"] = "imperial"
+        config["postprocessor"]["properties"]["pre_rotary_move"] = (
+            f"G53 G0 Z{60 / 25.4}"
+        )
+        imperial = directory / "Imperial A-axis fixture.fcm"
+        imperial.write_text(json.dumps(config), encoding="utf-8")
+        imported = client.call("import_cam_machine", **doc, path=str(imperial))[
+            "profile"
+        ]
+        for key in ("minimum_mm", "maximum_mm"):
+            assert all(
+                isclose(a, b) for a, b in zip(imported[key], profile[key], strict=True)
+            ), imported
+        assert isclose(imported["rotary"]["park_machine_z_mm"], 60), imported
     tool = milling_tool(client, setup, kind="drill")
     if not tilted:
         _failure(
@@ -231,6 +252,18 @@ def _continuous_workflow(
             "roll": -90 if axis == "b" else 0,
         },
     )
+    fixtures = []
+    if axis == "a":
+        fixture = client.call(
+            "create_box", **doc, length_mm=2, width_mm=2, height_mm=2
+        )["object_id"]
+        client.call(
+            "set_object_placement",
+            **doc,
+            object_id=fixture,
+            translation_mm={"x": 7, "y": 8, "z": 0},
+        )
+        fixtures.append(fixture)
     job = client.call(
         "create_cam_job",
         **doc,
@@ -240,6 +273,7 @@ def _continuous_workflow(
         stock_top_mm=0,
         safe_above_stock_mm=2,
         clearance_above_stock_mm=4,
+        fixture_ids=fixtures,
         rotary_stock={"axis": axis, "radius_mm": 5, "length_mm": 12, "start_mm": -6},
     )
     assert job["rotary_stock"]["radius_mm"] == 5, job
@@ -251,6 +285,26 @@ def _continuous_workflow(
         axes=[{"letter": axis, "minimum_deg": -1800, "maximum_deg": 1800}],
     )
     tool = milling_tool(client, setup, kind="ball_end_mill", diameter_mm=2)
+    _failure(
+        client,
+        "set_cam_operation",
+        {
+            **setup,
+            "kind": "rotary_surface",
+            "tool_id": tool,
+            "start_z_mm": 5,
+            "final_z_mm": 3,
+            "step_down_mm": 1,
+            "rotary_surface": {
+                "pattern": "rings",
+                "axial_range_mm": [-4, 4],
+                "angular_range_deg": [0, 90],
+                "axial_stepover_mm": 4,
+                "angular_step_deg": 15,
+            },
+        },
+        "rotary rings require a full 360-degree sweep",
+    )
     for index, pattern in enumerate(patterns):
         operation = client.call(
             "set_cam_operation",
@@ -270,6 +324,8 @@ def _continuous_workflow(
             },
         )
         assert operation["rotary_surface"]["pattern"] == pattern, operation
+        if fixtures:
+            assert isclose(operation["safe_z_mm"], sqrt(104) + 2), operation
         client.call("generate_cam_paths", **setup)
         path = client.call(
             "inspect_cam_path", **setup, operation_id=operation["operation_id"]

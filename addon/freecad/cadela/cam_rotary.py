@@ -135,30 +135,48 @@ def in_frame(obj: App.DocumentObject, placement):
     return SimpleNamespace(Name=obj.Name, Shape=shape)
 
 
-def check_park(job: App.DocumentObject, assigned: cam_machine.Assignment) -> None:
+def _fixture_bounds(job: App.DocumentObject):
     from . import cam
     from .native import require_object
 
+    return [
+        cam._local_shape(job, require_object(job.Document, name)).BoundBox
+        for name in cam._fixture_ids(job)
+    ]
+
+
+def _sweep_radius(bounds, omit: str | None) -> float:
+    dimensions = [
+        axis for axis, rotary in zip("XYZ", "abc", strict=True) if rotary != omit
+    ]
+    return max(
+        (
+            hypot(*point)
+            for box in bounds
+            for point in product(
+                *(
+                    (getattr(box, f"{axis}Min"), getattr(box, f"{axis}Max"))
+                    for axis in dimensions
+                )
+            )
+        ),
+        default=0.0,
+    )
+
+
+def surface_clearance_base(job: App.DocumentObject) -> float:
+    return max(
+        job.Stock.Radius.Value,
+        _sweep_radius(_fixture_bounds(job), job.CadelaRotaryStockAxis),
+    )
+
+
+def check_park(job: App.DocumentObject, assigned: cam_machine.Assignment) -> None:
     rotary = assigned.profile.rotary
     if rotary is None:
         return
     omit = rotary.axes[0].letter if len(rotary.axes) == 1 else None
-    dimensions = [index for index, name in enumerate("abc") if name != omit]
-    bounds = [job.Stock.Shape.BoundBox]
-    bounds.extend(
-        cam._local_shape(job, require_object(job.Document, name)).BoundBox
-        for name in cam._fixture_ids(job)
-    )
-    radius = max(
-        hypot(*point)
-        for box in bounds
-        for point in product(
-            *(
-                (getattr(box, f"{'XYZ'[i]}Min"), getattr(box, f"{'XYZ'[i]}Max"))
-                for i in dimensions
-            )
-        )
-    )
+    radius = _sweep_radius([job.Stock.Shape.BoundBox, *_fixture_bounds(job)], omit)
     if (
         rotary.park_machine_z_mm
         < assigned.travel.work_origin_machine_mm[2] + radius + job.CadelaClearanceOffset
@@ -207,6 +225,8 @@ def check_surface(
     options: RotarySurface,
     start_radius: float,
     final_radius: float,
+    *,
+    from_faces: bool,
 ) -> None:
     from . import cam
 
@@ -244,12 +264,15 @@ def check_surface(
             "invalid_cam_stock", "Set an axial range inside the cylindrical blank."
         )
     axis = rotary.axes[0]
-    if (
-        not axis.minimum_deg
-        <= options.angular_range_deg[0]
-        < options.angular_range_deg[1]
-        <= axis.maximum_deg
+    first, last = options.angular_range_deg
+    if options.pattern == "rings" and (
+        from_faces or abs(last - first - 360) > cam.TOLERANCE
     ):
+        raise CommandError(
+            "invalid_cam_operation",
+            "Use a full 360-degree sweep and explicit axial bounds for rotary rings.",
+        )
+    if not axis.minimum_deg <= first < last <= axis.maximum_deg:
         raise CommandError(
             "cam_rotary_limit", "Set angular extents inside the rotary travel limits."
         )

@@ -224,6 +224,7 @@ def import_machine(args: requests.ImportCamMachine) -> MachineEntry:
         )
     minimum = []
     maximum = []
+    linear_scale = 25.4 if native.configuration_units == "imperial" else 1.0
     for index, name in enumerate("XYZ"):
         axis = native.linear_axes[name]
         if not all(
@@ -234,8 +235,8 @@ def import_machine(args: requests.ImportCamMachine) -> MachineEntry:
                 "invalid_cam_machine",
                 "The native axes must align with positive XYZ directions.",
             )
-        minimum.append(axis.min_limit)
-        maximum.append(axis.max_limit)
+        minimum.append(axis.min_limit * linear_scale)
+        maximum.append(axis.max_limit * linear_scale)
     rpm = args.max_spindle_rpm or (heads[0].max_rpm if heads else 0)
     minimum_rpm = heads[0].min_rpm if heads else 0
     if not (
