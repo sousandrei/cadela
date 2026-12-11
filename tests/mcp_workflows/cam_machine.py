@@ -207,6 +207,18 @@ def cam_machine_workflow(client: Client, directory: Path) -> None:
     client.call("configure_cam_setup", **target, **job_options)
     client.call("generate_cam_paths", **target)
     _failure(client, "postprocess_cam_job", export, "cam_machine_offset_stale")
+    review = client.call(
+        "review_cam_job",
+        **target,
+        travel={
+            "minimum_mm": profile["minimum_mm"],
+            "maximum_mm": profile["maximum_mm"],
+            "work_origin_machine_mm": binding["work_origin_machine_mm"],
+        },
+    )
+    assert not review["review_complete"] and any(
+        finding["code"] == "cam_machine_offset_stale" for finding in review["findings"]
+    ), review
     client.call("select_cam_machine", **target, **binding)
     profile["axis_precision"] = 4
     profile["expand_drill_cycles"] = True

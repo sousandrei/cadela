@@ -37,6 +37,40 @@ struct Block {
     feed: Option<f64>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    RapidOrCycle,
+    Linear,
+    Arc,
+    Cancel,
+}
+
+fn motion_code(code: &str) -> Option<Motion> {
+    match code {
+        "G0" | "G38.2" | "G73" | "G74" | "G81" | "G82" | "G83" | "G84" | "G85" => {
+            Some(Motion::RapidOrCycle)
+        }
+        "G1" => Some(Motion::Linear),
+        "G2" | "G3" => Some(Motion::Arc),
+        "G80" => Some(Motion::Cancel),
+        _ => None,
+    }
+}
+
+fn modal_group(code: &str) -> Option<&'static str> {
+    match code {
+        "G17" | "G18" | "G19" => Some("plane"),
+        "G20" | "G21" => Some("units"),
+        "G54" | "G55" | "G56" | "G57" | "G58" | "G59" => Some("work offset"),
+        "G90" | "G91" => Some("distance mode"),
+        "G90.1" | "G91.1" => Some("arc distance mode"),
+        "G93" | "G94" => Some("feed mode"),
+        "G98" | "G99" => Some("retract mode"),
+        _ if motion_code(code).is_some() => Some("motion"),
+        _ => None,
+    }
+}
+
 pub(super) fn inspect(args: InspectCamNc) -> Result<NcReport> {
     ensure!(
         args.program.len() <= 256 * 1024,
@@ -53,7 +87,7 @@ pub(super) fn inspect(args: InspectCamNc) -> Result<NcReport> {
         work_offsets: BTreeSet::new(),
         findings: Vec::new(),
     };
-    let mut inverse_time = false;
+    let mut inverse_time = None;
     let mut motion = None;
     for (index, line) in args.program.lines().enumerate() {
         match parse_block(line) {
@@ -70,30 +104,29 @@ pub(super) fn inspect(args: InspectCamNc) -> Result<NcReport> {
                         "G54" | "G55" | "G56" | "G57" | "G58" | "G59" => {
                             report.work_offsets.insert(code.clone());
                         }
-                        "G93" => inverse_time = true,
-                        "G94" => inverse_time = false,
-                        "G0" => motion = Some(false),
-                        "G1" | "G2" | "G3" => motion = Some(true),
-                        "G38.2" | "G73" | "G74" | "G81" | "G82" | "G83" | "G84" | "G85" => {
-                            motion = Some(false)
+                        "G93" => inverse_time = Some(true),
+                        "G94" => inverse_time = Some(false),
+                        _ => {
+                            if let Some(mode) = motion_code(code) {
+                                motion = (mode != Motion::Cancel).then_some(mode);
+                            }
                         }
-                        "G80" => motion = None,
-                        _ => (),
                     }
                 }
-                report.codes.extend(block.codes);
                 report.rotary_axes.extend(
                     b"ABC"
                         .iter()
                         .filter(|axis| block.words.contains(axis))
                         .map(|&axis| char::from(axis)),
                 );
-                let movement =
-                    motion.is_some() && b"XYZABCIJKR".iter().any(|axis| block.words.contains(axis));
+                let movement = motion.is_some()
+                    && (b"XYZABC".iter().any(|axis| block.words.contains(axis))
+                        || (motion == Some(Motion::Arc)
+                            && b"IJKR".iter().any(|axis| block.words.contains(axis))));
                 if movement {
                     report.motion_blocks += 1;
-                    if inverse_time
-                        && motion == Some(true)
+                    if inverse_time == Some(true)
+                        && matches!(motion, Some(Motion::Linear | Motion::Arc))
                         && block.feed.is_none_or(|value| value <= 0.0)
                         && report.findings.len() < 50
                     {
@@ -101,10 +134,21 @@ pub(super) fn inspect(args: InspectCamNc) -> Result<NcReport> {
                             message: "An inverse-time cutting move requires a positive F word in the block.".into() });
                     }
                 }
+                if block
+                    .codes
+                    .iter()
+                    .any(|code| matches!(code.as_str(), "M2" | "M30"))
+                {
+                    motion = None;
+                    inverse_time = None;
+                }
+                report.codes.extend(block.codes);
             }
             Ok(None) => (),
             Err(message) => {
                 report.unsupported_blocks += 1;
+                motion = None;
+                inverse_time = None;
                 if report.findings.len() < 50 {
                     report.findings.push(Finding {
                         line: index + 1,
@@ -164,6 +208,7 @@ fn parse_block(line: &str) -> Result<Option<Block>, String> {
     }
     let mut codes = Vec::new();
     let mut values = BTreeSet::new();
+    let mut groups = BTreeSet::new();
     let mut feed = None;
     while let Some(letter) = words.as_bytes().first().copied() {
         let letter = letter.to_ascii_uppercase();
@@ -257,6 +302,11 @@ fn parse_block(line: &str) -> Result<Option<Block>, String> {
             ) {
                 return Err(format!("{code} is outside the supported NC subset"));
             }
+            if let Some(group) = modal_group(&code)
+                && !groups.insert(group)
+            {
+                return Err(format!("conflicting NC words in the {group} modal group"));
+            }
             codes.push(code);
         } else if !values.insert(letter) {
             return Err(format!("repeated {} word", char::from(letter)));
@@ -322,6 +372,24 @@ mod tests {
                 .map(|finding| finding.line)
                 .collect::<Vec<_>>(),
             [4, 5]
+        );
+    }
+
+    #[test]
+    fn rejects_modal_conflicts_and_resumes_checks_only_with_known_state() {
+        let report = inspect(InspectCamNc {
+            program: "G93 G1 X1 F2\nG94 G93 X2\nX3\nG93 G1 X4\nG0 G1 X5".into(),
+        })
+        .unwrap();
+        assert_eq!(report.unsupported_blocks, 2);
+        assert_eq!(report.motion_blocks, 2);
+        assert_eq!(
+            report
+                .findings
+                .iter()
+                .map(|finding| finding.line)
+                .collect::<Vec<_>>(),
+            [2, 4, 5]
         );
     }
 }

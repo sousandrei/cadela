@@ -269,6 +269,12 @@ def _continuous_review(
     job, effective, base, assigned, args, fixtures, findings
 ) -> bool:
     axis = assigned.profile.rotary.axes[0]
+    stock_definition = cam_rotary.stock_definition(job)
+    if stock_definition is None or stock_definition.axis != axis.letter:
+        raise CommandError(
+            "cam_rotary_machine_required",
+            "The continuous rotary profile must use the stock axis.",
+        )
     tool = cam._tool_info(base.ToolController)
     radius = tool["diameter_mm"] / 2
     holder = args.holder
@@ -290,7 +296,7 @@ def _continuous_review(
         effective,
         cam._value(base.ClearanceHeight),
         axis.letter,
-        step,
+        step if fixtures or holder else None,
         extent if fixtures or holder else 0,
     ):
         end = tuple(move.target)
@@ -383,13 +389,11 @@ def _inspect_paths(
             mode = getattr(base, "CadelaOperationKind", "")
             rotary = cam_rotary.uses_rotary(base)
             assigned = cam_machine.assignment(job) if rotary else None
-            if rotary:
-                if assigned is None or assigned.profile.rotary is None:
-                    raise CommandError(
-                        "cam_rotary_machine_required",
-                        "Assign a rotary machine before reviewing the job.",
-                    )
-                cam_rotary.check_park(job, assigned)
+            if rotary and (assigned is None or assigned.profile.rotary is None):
+                raise CommandError(
+                    "cam_rotary_machine_required",
+                    "Assign a rotary machine before reviewing the job.",
+                )
             if mode == "rotary_surface" and assigned:
                 if not _continuous_review(
                     job, effective, base, assigned, args, fixtures, findings
@@ -415,7 +419,7 @@ def _inspect_paths(
                 )
                 park_z = (
                     assigned.profile.rotary.park_machine_z_mm
-                    - assigned.travel.work_origin_machine_mm[2]
+                    - (args.travel or assigned.travel).work_origin_machine_mm[2]
                 )
                 parked: Point = (position[0], position[1], park_z)
                 parked_point = _vector(parked)
@@ -445,6 +449,7 @@ def _inspect_paths(
                     findings.extend(_travel(move, args.travel, base.Name))
                 if local_fixtures or holder:
                     hits = set()
+                    holder_hits: dict[str | None, Finding] = {}
                     allowance = CHORD_ERROR_MM if move.arc is not None else 0
                     for segment in _segments(move):
                         sweep_count += 1
@@ -481,16 +486,15 @@ def _inspect_paths(
                                 (start + (end - start) * (i / steps), up)
                                 for i in range(steps + 1)
                             ]
-                            findings.extend(
-                                _holder_findings(
-                                    holder,
-                                    poses,
-                                    holder_targets,
-                                    base.Name,
-                                    move.index,
-                                    ROTARY_REVIEW_STEP_MM / 2 + allowance,
-                                )
-                            )
+                            for finding in _holder_findings(
+                                holder,
+                                poses,
+                                holder_targets,
+                                base.Name,
+                                move.index,
+                                ROTARY_REVIEW_STEP_MM / 2 + allowance,
+                            ):
+                                holder_hits[finding["fixture_id"]] = finding
                     findings.extend(
                         _finding(
                             "cam_fixture_collision",
@@ -501,6 +505,7 @@ def _inspect_paths(
                         )
                         for fixture in sorted(hits)
                     )
+                    findings.extend(holder_hits.values())
                 if len(findings) >= MAX_FINDINGS:
                     result["review_complete"] = False
                     return
@@ -527,16 +532,22 @@ def review(
     source = cam._source_revision(job)
     current = not cam._stale(job)
     findings: list[Finding] = []
-    if args.travel is None and (assigned := cam_machine.assignment(job)):
-        if assigned.work_offset == next(iter(job.Fixtures), ""):
-            args = replace(args, travel=assigned.travel)
-        else:
+    if assigned := cam_machine.assignment(job):
+        if assigned.work_offset != next(iter(job.Fixtures), ""):
             findings.append(
                 _finding(
                     "cam_machine_offset_stale",
                     "Set the machine coordinates of the current work offset again.",
                 )
             )
+        else:
+            if args.travel is None:
+                args = replace(args, travel=assigned.travel)
+            if assigned.profile.rotary and args.travel is not None:
+                try:
+                    cam_rotary.check_park(job, replace(assigned, travel=args.travel))
+                except CommandError as error:
+                    findings.append(_finding(error.code, str(error)))
     active = cam._active_operations(job) if operations is None else operations
     if not active:
         findings.append(

@@ -28,11 +28,15 @@ def continuous_moves(
     op: App.DocumentObject,
     clearance: float,
     axis: str,
-    resolution: float,
+    resolution: float | None,
     tool_extent: float,
+    *,
+    cutting_only: bool = False,
 ) -> Iterator[RotaryMove]:
     pivot = App.Vector(1, 0, 0) if axis == "a" else App.Vector(0, 1, 0)
     up = App.Vector(0, 0, 1)
+    letter = axis.upper()
+    other_axes = {"A", "B", "C"} - {letter}
     position = App.Vector(0, 0, clearance)
     angle = 0.0
     used = 0
@@ -42,34 +46,39 @@ def continuous_moves(
                 "invalid_cam_path", "Continuous rotary review requires linear moves."
             )
         params = command.Parameters
+        if params.keys() & other_axes:
+            raise CommandError(
+                "invalid_cam_path",
+                "The path commands a rotary axis absent from this setup.",
+            )
         end = App.Vector(
             *(
                 params.get(letter, value)
                 for letter, value in zip("XYZ", position, strict=True)
             )
         )
-        turn = params.get(axis.upper(), angle)
-        linear = end - position
-        sweep = linear.Length + abs(radians(turn - angle)) * (
-            max(position.cross(pivot).Length, end.cross(pivot).Length) + tool_extent
-        )
-        count = max(1, ceil(sweep / resolution))
-        used += count + 1
-        if used > MAX_POSES:
-            raise CommandError(
-                "cam_rotary_sample_limit",
-                "Use a coarser resolution or smaller rotary operation.",
-            )
+        turn = params.get(letter, angle)
+        rapid = command.Name == "G0"
         poses = []
-        for sample in range(count + 1):
-            fraction = sample / count
-            inverse = App.Rotation(pivot, -(angle + (turn - angle) * fraction))
-            poses.append(
-                (inverse.multVec(position + linear * fraction), inverse.multVec(up))
+        if resolution is not None and not (cutting_only and rapid):
+            linear = end - position
+            sweep = linear.Length + abs(radians(turn - angle)) * (
+                max(position.cross(pivot).Length, end.cross(pivot).Length) + tool_extent
             )
-        yield RotaryMove(
-            index, command.Name == "G0", position, end, (angle, turn), poses
-        )
+            count = max(1, ceil(sweep / resolution))
+            used += count + 1
+            if used > MAX_POSES:
+                raise CommandError(
+                    "cam_rotary_sample_limit",
+                    "Use a coarser resolution or smaller rotary operation.",
+                )
+            for sample in range(count + 1):
+                fraction = sample / count
+                inverse = App.Rotation(pivot, -(angle + (turn - angle) * fraction))
+                poses.append(
+                    (inverse.multVec(position + linear * fraction), inverse.multVec(up))
+                )
+        yield RotaryMove(index, rapid, position, end, (angle, turn), poses)
         position, angle = end, turn
 
 

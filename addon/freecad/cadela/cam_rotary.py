@@ -175,6 +175,15 @@ def check_park(job: App.DocumentObject, assigned: cam_machine.Assignment) -> Non
     rotary = assigned.profile.rotary
     if rotary is None:
         return
+    if (
+        not assigned.travel.minimum_mm[2]
+        <= rotary.park_machine_z_mm
+        <= assigned.travel.maximum_mm[2]
+    ):
+        raise CommandError(
+            "cam_travel_exceeded",
+            f"Machine-Z park {rotary.park_machine_z_mm:g} mm is outside the travel range.",
+        )
     omit = rotary.axes[0].letter if len(rotary.axes) == 1 else None
     radius = _sweep_radius([job.Stock.Shape.BoundBox, *_fixture_bounds(job)], omit)
     if (

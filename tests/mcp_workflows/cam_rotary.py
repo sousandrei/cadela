@@ -259,6 +259,12 @@ def _indexed_workflow(client: Client, directory: Path, *, tilted: bool) -> None:
             **setup,
             holder={"diameter_mm": 6, "length_mm": 4, "tip_to_holder_mm": 5},
         )
+        holder_moves = [
+            (item["operation_id"], item["fixture_id"], item["move_index"])
+            for item in review["findings"]
+            if item["code"] == "cam_holder_collision"
+        ]
+        assert len(holder_moves) == len(set(holder_moves)), review
         for code in ("cam_fixture_collision", "cam_holder_collision"):
             assert any(
                 item["code"] == code
@@ -384,6 +390,20 @@ def _continuous_workflow(
         if pattern == "rings":
             review = client.call("review_cam_job", **setup)
             assert review["review_complete"] and not review["findings"], review
+            restricted = client.call(
+                "review_cam_job",
+                **setup,
+                travel={
+                    "minimum_mm": [-40, -40, -40],
+                    "maximum_mm": [100, 100, 55],
+                    "work_origin_machine_mm": [0, 0, 0],
+                },
+            )
+            assert not restricted["travel_checked"] and any(
+                finding["code"] == "cam_travel_exceeded"
+                and "Machine-Z park" in finding["message"]
+                for finding in restricted["findings"]
+            ), restricted
             if axis == "b":
                 before = client.call("list_objects", **doc)["objects"]
                 assert (

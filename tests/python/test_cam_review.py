@@ -114,6 +114,21 @@ class CamReviewTests(BridgeTestCase):
         self.assertEqual(finding["operation_id"], "Drill")
         self.assertEqual(finding["move_index"], 1)
 
+    def test_travel_only_rotary_review_does_not_sample_tool_poses(self) -> None:
+        motion = self.bridge_module.model.cam_review.cam_rotary_motion
+        op = SimpleNamespace(
+            Path=SimpleNamespace(
+                Commands=[command("G0", A=10_000), command("G1", A=10_002)]
+            )
+        )
+        with patch.object(motion.App, "Vector", Vector):
+            rapid, cut = motion.continuous_moves(op, 15, "a", None, 0)
+            self.assertEqual(rapid.poses, [])
+            self.assertEqual(cut.angles, (10_000, 10_002))
+            op.Path.Commands = [command("G1", B=90)]
+            with self.assertRaisesRegex(motion.CommandError, "axis absent"):
+                next(motion.continuous_moves(op, 15, "a", None, 0))
+
     def test_drill_raises_before_traversing_and_keeps_retract_height(self) -> None:
         review = self.bridge_module.model.cam_review
         cycle = command("G83", X=10, Z=-4, R=5, Q=2)

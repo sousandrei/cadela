@@ -259,7 +259,12 @@ def _rotary_ball_cuts(
     layers: dict[int, list[Any]] = {}
     footprints = 0
     for move in cam_rotary_motion.continuous_moves(
-        op, cam._value(base.ClearanceHeight), axis, max(error, radius / 4), radius
+        op,
+        cam._value(base.ClearanceHeight),
+        axis,
+        max(error, radius / 4),
+        radius,
+        cutting_only=True,
     ):
         if move.rapid:
             continue
@@ -334,16 +339,19 @@ def _deviation_samples(
     return result
 
 
+def _check_revision(job: App.DocumentObject, revision: str) -> None:
+    if job.CadelaGeneratedRevision != revision or cam._stale(job):
+        raise CommandError(
+            "stale_cam_path", "Generate current paths before retrying stock simulation."
+        )
+
+
 def _steps(
-    args: requests.SimulateCamStock, job: App.DocumentObject
+    args: requests.SimulateCamStock, job: App.DocumentObject, revision: str
 ) -> Generator[str, None, StockResult]:
     document = job.Document
     document_files._ensure_idle(document)
-    if cam._stale(job):
-        raise CommandError(
-            "stale_cam_path", "Generate current paths before simulating stock."
-        )
-    revision = job.CadelaGeneratedRevision
+    _check_revision(job, revision)
     stock = job.Stock.Shape.copy()
     initial = stock.Volume
     top = stock.BoundBox.ZMax
@@ -362,6 +370,7 @@ def _steps(
             raise CommandError(
                 "invalid_cam_selection", "Select an active operation from this setup."
             )
+    operation_ids = [cam_dressup.chain(op)[0].Name for op in operations]
     model = None
     model_in_stock = None
     if args.compare_model or args.deviation_samples_xy_mm:
@@ -382,6 +391,7 @@ def _steps(
                 f"Stock simulation does not support the tool geometry for {base.Name}.",
             )
     yield "reviewing"
+    _check_revision(job, revision)
     if fixtures and any(
         cam_rotary.uses_rotary(cam_dressup.chain(op)[0]) for op in operations
     ):
@@ -404,11 +414,13 @@ def _steps(
     layered_cuts = []
     for op in operations:
         yield "cutting"
+        _check_revision(job, revision)
         base, _ = cam_dressup.chain(op)
         radius = cam._value(base.ToolController.Tool.Diameter) / 2
         ball_end = base.ToolController.CadelaToolKind == "ball_end_mill"
         layered = ball_end or base.CadelaOperationKind in cam_3d.ROUGHING | {"adaptive"}
-        plane = getattr(base, "Workplane", None)
+        workplane = getattr(base, "Workplane", None)
+        plane = App.Placement(workplane.Placement) if workplane else None
         if base.CadelaOperationKind == "rotary_surface":
             definition = cam_rotary.stock_definition(job)
             if (
@@ -431,7 +443,7 @@ def _steps(
                 break
             continue
         if plane:
-            stock.Placement = plane.Placement.inverse() * stock.Placement
+            stock.Placement = plane.inverse() * stock.Placement
         local_top = stock.BoundBox.ZMax if plane else top
         segments = []
         cuts = []
@@ -479,7 +491,7 @@ def _steps(
         if stock.isNull() or not stock.Solids:
             break
         if plane:
-            stock.Placement = plane.Placement * stock.Placement
+            stock.Placement = plane * stock.Placement
     if layered_cuts and not stock.isNull() and stock.Solids:
         for batch in _layered_cuts(layered_cuts, top, args.chord_error_mm):
             stock = _remove(stock, batch)
@@ -505,13 +517,8 @@ def _steps(
         comparison["deviation_samples"] = _deviation_samples(
             model, stock, args.deviation_samples_xy_mm
         )
-    operation_ids = [cam_dressup.chain(op)[0].Name for op in operations]
     yield "publishing"
-    if job.CadelaGeneratedRevision != revision or cam._stale(job):
-        raise CommandError(
-            "stale_cam_path",
-            "The setup changed during stock simulation. Regenerate its paths before retrying.",
-        )
+    _check_revision(job, revision)
     stock_id = None
     if args.save_stock:
         stock = stock.removeSplitter()
@@ -555,7 +562,7 @@ def simulate(args: requests.SimulateCamStock) -> StockResult:
         raise CommandError(
             "cam_simulation_busy", "This CAM job already has a running simulation."
         )
-    steps = _steps(args, job)
+    steps = _steps(args, job, job.CadelaGeneratedRevision)
     try:
         while True:
             next(steps)
@@ -621,7 +628,7 @@ def start(args: requests.SimulateCamStock) -> SimulationRun:
         "result": None,
         "error": None,
     }
-    run = _Run(job, _steps(args, job), result)
+    run = _Run(job, _steps(args, job, job.CadelaGeneratedRevision), result)
     _schedule(key, run)
     _runs[key] = run
     return result
