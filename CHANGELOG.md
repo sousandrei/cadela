@@ -1,0 +1,96 @@
+# Changelog
+
+## 0.1.0 (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* Cadela MCP tool names no longer use the freecad_ prefix. Session and add-on tools use explicit verb-led names.
+
+### refactor
+
+* organize Cadela tools by capability ([6dcfdb8](https://github.com/sousandrei/cadela/commit/6dcfdb839c336cdb423baba4b3b1dda8af316d06))
+
+
+### Features
+
+* add advanced Sketcher and Part Design tools ([7e3a100](https://github.com/sousandrei/cadela/commit/7e3a1007a49e42498b094fb20d4b4b3d0c2f7a2c))
+* add assembly mechanisms and deliverables ([6d1cdef](https://github.com/sousandrei/cadela/commit/6d1cdeff73247a52b41a7b4615725c56dde354b1))
+* add constrained circles and through-pockets ([4b4db41](https://github.com/sousandrei/cadela/commit/4b4db41df32461d20d9eb0480b13d836652db743))
+* add dependency-aware deletion and sketch projection ([23a8813](https://github.com/sousandrei/cadela/commit/23a8813b2a6f4eddc877c2e32d07009b2395d1b8))
+* add document activation, close, and history tools ([ef99dc3](https://github.com/sousandrei/cadela/commit/ef99dc3ee342aa920ecb88b8996b3c6bd22d3ece))
+* add editable Sketcher workflows ([f1e5a77](https://github.com/sousandrei/cadela/commit/f1e5a774d50d69cbfae977f5b4d403b140564d5a))
+* add engineering inspection and reference validation ([9eb099f](https://github.com/sousandrei/cadela/commit/9eb099f906ccc4c6081f5cf682228bd027abd7da))
+* add explicit document discard ([9c71a30](https://github.com/sousandrei/cadela/commit/9c71a30ab0b155e072973dfee2ea571f27960e84))
+* add face attachment and sketch refinement ([1fa2e21](https://github.com/sousandrei/cadela/commit/1fa2e21c1db1a4e59c1e6678ab2a0bcd93ad67a2))
+* add FreeCAD document and box modeling tools ([7560d31](https://github.com/sousandrei/cadela/commit/7560d31c4d9d25b26d0495392a2630353d181f8c))
+* add linked components and clearance measurement ([bd756ec](https://github.com/sousandrei/cadela/commit/bd756ec7c9458ccd59d9018d26cdb614c67e9c6c))
+* add MCP camera control and fix socket callbacks ([dbe76b7](https://github.com/sousandrei/cadela/commit/dbe76b7b187504ed1ee85f54c4f0ceec617304bc))
+* add multi-part FEM and multi-setup CAM ([a30ab5e](https://github.com/sousandrei/cadela/commit/a30ab5e33a930a22d45a699cb1fde6e1aad27016))
+* add native assembly and joint motion tools ([e5f5f01](https://github.com/sousandrei/cadela/commit/e5f5f01a3b36d1a7955c49495e4341bf339e3c7a))
+* add native spreadsheet editing and parameter bindings ([45f8c8f](https://github.com/sousandrei/cadela/commit/45f8c8ff268856b708e5295cc595ddc6faf14e1c))
+* add object and viewport controls ([2d254ee](https://github.com/sousandrei/cadela/commit/2d254ee93bcc203ae640ee67c528a52b6544aba2))
+* add parametric mechanical design workflows ([b39c99f](https://github.com/sousandrei/cadela/commit/b39c99fe319489a9b364f8a0fbf027e87125e92a))
+* add revolves helices and polar patterns ([ddb7a64](https://github.com/sousandrei/cadela/commit/ddb7a64b1dbbfd694f54daf9bcfc3b97a88a66dd))
+* add spreadsheet exchange, materials, and TechDraw ([8182578](https://github.com/sousandrei/cadela/commit/8182578352b8f334f29da6ce44247bdd5e45b7f6))
+* add standalone Part modeling and CAD exchange ([57b9b91](https://github.com/sousandrei/cadela/commit/57b9b91add2953c130204f7984fa32b0b1c309a3))
+* add STEP and STL interchange ([21d4744](https://github.com/sousandrei/cadela/commit/21d47449f64d28aaecd4f2b94e20099a564dfdb8))
+* **assembly:** support native joints and saved simulations ([162e0cf](https://github.com/sousandrei/cadela/commit/162e0cffacb8ee47cd3aa9be99ec5a07e6a57375))
+* build constrained plates with FreeCAD Part Design ([e7f346f](https://github.com/sousandrei/cadela/commit/e7f346f26aa29fd496620c3e7ed877560c9872ee))
+* **cam:** add 2.5D milling workflow ([e68824f](https://github.com/sousandrei/cadela/commit/e68824fb46acb3d099b96bbb02d3e21be30dad7e))
+* **cam:** add core milling variants ([45ee24d](https://github.com/sousandrei/cadela/commit/45ee24dac6ba258dc2d0440e92729057e140172c))
+* **cam:** add drag-knife paths and custom motion ([1bd4748](https://github.com/sousandrei/cadela/commit/1bd47482810cadf544e4af074a0e1bfcf46878f0))
+* **cam:** add drill cycle and threading variants ([213af2a](https://github.com/sousandrei/cadela/commit/213af2ab6b627583d58ecf2b759ea490afd652e3))
+* **cam:** add indexed and continuous rotary machining ([a331e1f](https://github.com/sousandrei/cadela/commit/a331e1f01bc6f731218b29c404ca7e8b5a186709))
+* **cam:** add machine profiles and verified postprocessors ([adb3765](https://github.com/sousandrei/cadela/commit/adb37653484647e0d7cf4ab7b3e3c1b9cb677510))
+* **cam:** add native helical boring ([aecc9b2](https://github.com/sousandrei/cadela/commit/aecc9b2380143f322e7acfdf8b67a10b19a089e2))
+* **cam:** add native path dress-ups and arrays ([68685fd](https://github.com/sousandrei/cadela/commit/68685fd54ac0aaa4dc223812fd8e31ce6909f610))
+* **cam:** add native peck drilling ([9fc3b9e](https://github.com/sousandrei/cadela/commit/9fc3b9ebdafe956797b037ac5103edf1238d5b1e))
+* **cam:** add native probing and program utilities ([ce8896f](https://github.com/sousandrei/cadela/commit/ce8896fe0286d3996dedcaf9d865be74426cc1cc))
+* **cam:** add native specialty finishing operations ([72c2b05](https://github.com/sousandrei/cadela/commit/72c2b05300162294090e3a3d146fe43ea9432ffc))
+* **cam:** add native toolpath dress-ups ([edde4f9](https://github.com/sousandrei/cadela/commit/edde4f9852b26e5d9ddf920762d988203d0ca549))
+* **cam:** add offline job review ([ef311a6](https://github.com/sousandrei/cadela/commit/ef311a6a7f452a4fa3ea656b985fa6d8b219ba5d))
+* **cam:** add three-axis roughing and finishing ([00d0126](https://github.com/sousandrei/cadela/commit/00d0126d7ef6455b83ef37a555cb19d72ffafe0f))
+* **cam:** complete rotary review and stock simulation ([239e11e](https://github.com/sousandrei/cadela/commit/239e11e9205c2bbd741d8fefa9f36ef18334dcc9))
+* capture and inspect FreeCAD views through MCP ([2f87250](https://github.com/sousandrei/cadela/commit/2f87250001e3aa2c195913a5bb70844f324a833c))
+* define MCP output schemas and bound CAD results ([23b3cd6](https://github.com/sousandrei/cadela/commit/23b3cd60f830d370031298986152ee4cb2ef8d48))
+* edit scalar FreeCAD properties through MCP ([a2bb0b2](https://github.com/sousandrei/cadela/commit/a2bb0b2a09f6b3396aa6e5e8a789028fe1a75af3))
+* expand Part Design and report recompute failures ([21ad282](https://github.com/sousandrei/cadela/commit/21ad282322ba6ae12a3f1db5e3a40c10888e2c93))
+* **fem:** add boundary layers and hexahedral solving ([fe49a15](https://github.com/sousandrei/cadela/commit/fe49a1546654048cdbf11e1c15f365e0c6e44964))
+* **fem:** add eigenvalue, thermal, and nonlinear studies ([88f7e32](https://github.com/sousandrei/cadela/commit/88f7e32d329bc0669a421d7f69e4dc41cf9dd4b7))
+* **fem:** add Elmer normal spring supports ([1389374](https://github.com/sousandrei/cadela/commit/1389374bc6bde8ef33328159a360b9ecd32bd510))
+* **fem:** add mesh refinement studies and native saved results ([aa3353c](https://github.com/sousandrei/cadela/commit/aa3353cc1faf817ce872cef5d9c3cc8d70322c79))
+* **fem:** add native result post-processing ([519bbba](https://github.com/sousandrei/cadela/commit/519bbbac118b1d47afb748d580e606d5b8728b7b))
+* **fem:** add native solver adapters and case exchange ([95929b1](https://github.com/sousandrei/cadela/commit/95929b1d89f424f0b968103ca86b9f105863e697))
+* **fem:** add static structural analysis workflow ([b7b79e5](https://github.com/sousandrei/cadela/commit/b7b79e5972e3323522866560fc8a422cfa14559b))
+* **fem:** add structural elements and mechanical conditions ([aeba14d](https://github.com/sousandrei/cadela/commit/aeba14d542909f9050e0994df46298e016087534))
+* **fem:** exchange grouped native meshes through UNV ([f9f9bd0](https://github.com/sousandrei/cadela/commit/f9f9bd01d818fcdc3fc092d67ec99e82cd6b9870))
+* **fem:** generate stand-alone Gmsh and Netgen meshes ([b76e9c3](https://github.com/sousandrei/cadela/commit/b76e9c3e98dc39ca134fc7ce50a00fc41b4b1413))
+* **fem:** inspect and persist result frames ([c963791](https://github.com/sousandrei/cadela/commit/c963791e72e07b42c7f7c4b1a0e69263e3891175))
+* **fem:** recover saved project material regions ([3e9a048](https://github.com/sousandrei/cadela/commit/3e9a048212dd090a2ba936666961c2a034699ee2))
+* **freecad:** expose native session diagnostics ([8641f13](https://github.com/sousandrei/cadela/commit/8641f130269cbeec56e116fe7ec5fc959883e3be))
+* manage the FreeCAD add-on and desktop session ([3268074](https://github.com/sousandrei/cadela/commit/32680747fc2576890fa4441eba01618b385d486d))
+* **mcp:** add scripting, operation recovery and tool discovery ([f0efd5a](https://github.com/sousandrei/cadela/commit/f0efd5a06225caac95d39ca3ad71947882ec715f))
+* open and save FreeCAD documents through MCP ([23c8017](https://github.com/sousandrei/cadela/commit/23c8017e9233b4c49b1734e90045f6a1eda21dee))
+* **part-design:** add gear sprocket and shaft workflows ([896e2b7](https://github.com/sousandrei/cadela/commit/896e2b74be1110949872f414b524cea7100a9480))
+* **part-design:** complete native feature options ([8ac2730](https://github.com/sousandrei/cadela/commit/8ac2730ba84f4d1addc8963749397fe9107a24de))
+* **part-design:** expand native body workflows ([e067c58](https://github.com/sousandrei/cadela/commit/e067c58037cda1aa915dca59389bebc5709573d4))
+* **part:** complete standalone finishing and construction workflows ([499fc77](https://github.com/sousandrei/cadela/commit/499fc770231bcb95e459eb2f341b744d42216d40))
+* scaffold Cadela stdio server ([e62cde8](https://github.com/sousandrei/cadela/commit/e62cde88142aa97e4f690817a2c2a2f3ca1a1da1))
+
+
+### Bug Fixes
+
+* **cam:** address operation review findings ([88760eb](https://github.com/sousandrei/cadela/commit/88760ebbe1b3ac9045a7eb94df36b50cbfee0422))
+* **cam:** enforce rotary travel and fixture clearance ([fece77b](https://github.com/sousandrei/cadela/commit/fece77b911e31e1ac848d6583770a98774390c33))
+* **cam:** harden rotary review and simulation state ([5bbdfe6](https://github.com/sousandrei/cadela/commit/5bbdfe6da16822f46db27aa2f245483cc7b6176e))
+* **cam:** merge adaptive stock sweeps by depth ([a4c0ba6](https://github.com/sousandrei/cadela/commit/a4c0ba63f910afa6ab2381da6bd7a7d1bd8069e5))
+* **cam:** preserve probe controls and bound custom NC blocks ([b5aefae](https://github.com/sousandrei/cadela/commit/b5aefae6e8ffe2c7c49d598a1455fc0bee42c03b))
+* **cam:** reject zero posted feeds and qualify gouge estimates ([660235b](https://github.com/sousandrei/cadela/commit/660235be852222fae6642b7feed3f88537f47341))
+* **cam:** review motion between operations ([f6295c5](https://github.com/sousandrei/cadela/commit/f6295c545a0f0c3555cb847be66b92ef08041782))
+* enforce advanced sketch validation and close guards ([1bf309a](https://github.com/sousandrei/cadela/commit/1bf309a859d5ce0cdba876fbd29070afaa37b421))
+* **fem:** preserve multipart material links on reopen ([375a46d](https://github.com/sousandrei/cadela/commit/375a46dc237a06395b232455bc42b83703b7c09e))
+* **fem:** validate solver results and preserve thermal fields ([a56ac62](https://github.com/sousandrei/cadela/commit/a56ac62ecc852a8900b4eb64f21d0233a7b463e3))
+* keep session discovery off the async runtime thread ([f1eae3b](https://github.com/sousandrei/cadela/commit/f1eae3b4be99252b6bed579fe5717d2bbf96a353))
+* require explicit FreeCAD add-on installation ([6a2e3b1](https://github.com/sousandrei/cadela/commit/6a2e3b1489024522c7ce7d81ce844ca076bbe1bc))
+* validate assembly tool inputs before bridge calls ([66fdc83](https://github.com/sousandrei/cadela/commit/66fdc83ce82f17b2a942727b3891abb7e937e25e))
