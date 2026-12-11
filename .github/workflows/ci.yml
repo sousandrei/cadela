@@ -109,13 +109,13 @@ jobs:
           if ($version -ne "cadela $($env:RELEASE_TAG.Substring(1))") {
             throw "Unexpected binary version: $version"
           }
-          Compress-Archive -Path target/release/cadela.exe -DestinationPath $env:ARCHIVE
+          Compress-Archive -Path target/release/cadela.exe, LICENSE -DestinationPath $env:ARCHIVE
       - name: Package Unix binary
         if: runner.os != 'Windows'
         shell: bash
         run: |
           test "$(target/release/cadela --version)" = "cadela ${RELEASE_TAG#v}"
-          tar -czf "$ARCHIVE" -C target/release cadela
+          tar -czf "$ARCHIVE" LICENSE -C target/release cadela
       - name: Attach binary to GitHub release
         shell: pwsh
         env:

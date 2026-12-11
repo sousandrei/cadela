@@ -3,4 +3,5 @@
   <name>Cadela</name>
   <description>Local bridge for the Cadela MCP server.</description>
   <version>0.1.0</version>
+  <license file="LICENSE">Apache-2.0</license>
 </package>

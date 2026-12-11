@@ -234,6 +234,7 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../addon/freecad/cadela/protocol/mechanical.py"),
     ),
     ("package.xml", include_bytes!("../../addon/package.xml")),
+    ("LICENSE", include_bytes!("../../LICENSE")),
     (
         "freecad/cadela/__init__.py",
         include_bytes!("../../addon/freecad/cadela/__init__.py"),
