@@ -46,7 +46,10 @@ impl Options {
         let executable = discovery::executable(self.executable.as_deref())?;
         let profile = discovery::profile(self, executable.as_deref()).await?;
         let addon = Addon::new(&profile);
-        required_connection(&addon).await?.model(command).await
+        required_connection(&addon)
+            .await?
+            .model(command, &self.operations)
+            .await
     }
 
     pub(crate) async fn read_diagnostics(

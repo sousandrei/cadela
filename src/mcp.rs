@@ -18,6 +18,7 @@ mod session;
 mod sketcher;
 mod spreadsheet;
 mod techdraw;
+mod tooling;
 mod viewport;
 
 use rmcp::{
@@ -56,6 +57,7 @@ impl CadelaServer {
             + Self::part_design_tools()
             + Self::spreadsheet_tools()
             + Self::techdraw_tools()
+            + Self::tooling_tools()
     }
 }
 
@@ -72,7 +74,16 @@ fn tool_result<T: DeserializeOwned>(
 }
 
 fn tool_error(error: anyhow::Error) -> CallToolResult {
-    CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))])
+    let mut reply = CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]);
+    if let Some(pending) = error.downcast_ref::<crate::rpc::operations::OperationPending>() {
+        let mut meta = rmcp::model::MetaObject::new();
+        meta.0.insert(
+            "cadela/operation_id".into(),
+            serde_json::Value::String(pending.0.clone()),
+        );
+        reply.meta = Some(meta);
+    }
+    reply
 }
 
 #[tool_handler]
@@ -81,7 +92,7 @@ impl ServerHandler for CadelaServer {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("cadela", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Use get_status to check the FreeCAD profile and add-on. If Cadela needs installation or an update, explain that it writes the bundled add-on to the user's FreeCAD profile and get the user's approval before calling install_addon. Installing the MCP server alone does not grant that approval. If install_addon reports restart_required, ask the user to restart FreeCAD before connecting.",
+                "Use search_tools and get_tool_schema to discover typed tools. Use get_status to check the FreeCAD profile and add-on. If Cadela needs installation or an update, explain that it writes the bundled add-on to the user's FreeCAD profile and get the user's approval before calling install_addon. Installing the MCP server alone does not grant that approval. If install_addon reports restart_required, ask the user to restart FreeCAD before connecting. Check inspect_operation before retrying a timed-out FreeCAD operation. Use list_recent_operations if the client did not receive an ID.",
             )
     }
 }

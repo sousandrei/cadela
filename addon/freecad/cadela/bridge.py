@@ -39,6 +39,7 @@ from .protocol import (
     material,
     mechanical,
     part,
+    scripting,
     spreadsheet,
     techdraw,
 )
@@ -252,6 +253,7 @@ class Bridge:
             "fem_mesh_exchange": self.fem_static,
             "fem_mesh_generation": self.fem_static,
             "cam_milling": self.cam_milling,
+            "python_scripting": True,
             "techdraw_pages": find_spec("TechDraw") is not None
             and find_spec("TechDrawGui") is not None,
         }
@@ -318,6 +320,7 @@ class Bridge:
                 cam.OrderCamOperations,
                 cam.GenerateCamPaths,
                 cam.PostprocessCamJob,
+                scripting.RunPython,
                 techdraw.Mutation,
                 mechanical.Request,
                 assembly.Mutation,

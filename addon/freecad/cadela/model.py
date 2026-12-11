@@ -37,6 +37,7 @@ from . import (
     objects,
     part,
     part_design,
+    scripting,
     sketcher,
     specialty_design,
     spreadsheet,
@@ -65,6 +66,7 @@ from .protocol import objects as object_requests
 from .protocol import part as standalone_requests
 from .protocol import part_design as part_requests
 from .protocol import part_design_specialty as specialty_requests
+from .protocol import scripting as scripting_requests
 from .protocol import sketcher as sketch_requests
 from .protocol import spreadsheet as sheet_requests
 from .protocol import techdraw as drawing_requests
@@ -295,6 +297,7 @@ Result = (
     | cam_post.PostInventory
     | cam_stock.StockResult
     | cam_stock.SimulationRun
+    | scripting.ScriptResult
     | cam_review.Review
     | cam_library.AssetPage
     | cam_library.ToolFile
@@ -306,6 +309,8 @@ Result = (
 
 
 def execute(request: Request) -> Result | None:
+    if isinstance(request, scripting_requests.RunPython):
+        return scripting.run(request)
     if isinstance(request, fem_mesh_requests.StartFemMesh):
         return fem_meshing.start(request)
     if isinstance(request, fem_mesh_requests.ReadFemMeshGroup):

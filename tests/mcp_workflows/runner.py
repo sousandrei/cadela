@@ -63,6 +63,7 @@ from .sketch_references import (
 )
 from .sketches import sketch_workflow
 from .specialty_design import specialty_design_workflow
+from .tooling import tooling_workflow
 from .viewport import viewport_workflow
 
 
@@ -114,6 +115,7 @@ def freecad_workflow(
         connected = client.call("connect_session")
         assert connected["session"]["pid"] == session["pid"], connected
         capabilities = client.call("inspect_capabilities")
+        tooling_workflow(client, directory)
         if cam_only:
             assert capabilities["cam_milling"], capabilities
             print(

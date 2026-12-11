@@ -26,6 +26,7 @@ async fn main() -> anyhow::Result<()> {
     let options = Options {
         executable: cli.freecad,
         profile: cli.profile,
+        operations: Default::default(),
     };
     match cli.action {
         Some(action) => println!(

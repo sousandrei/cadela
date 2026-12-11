@@ -24,6 +24,7 @@ from . import objects as objects
 from . import part as part
 from . import part_design as part_design
 from . import part_design_specialty as part_design_specialty
+from . import scripting as scripting
 from . import sketcher as sketcher
 from . import spreadsheet as spreadsheet
 from . import techdraw as techdraw
@@ -62,6 +63,7 @@ Request = (
     | cam_machine.ExportCamMachine
     | cam_machine.ImportCamMachine
     | cam_review.ReviewCamJob
+    | scripting.RunPython
     | techdraw.Request
     | mechanical.Request
     | body.Request
@@ -131,6 +133,7 @@ _PARSERS: dict[str, Callable[[object], Request]] = {
     **cam_machine.PARSERS,
     "set_cam_dressups": cam_dressup.parse,
     "review_cam_job": cam_review.parse,
+    "run_python": scripting.parse,
     **techdraw.PARSERS,
     **part.PARSERS,
     **mechanical.PARSERS,

@@ -12,6 +12,7 @@ pub(crate) mod fem_mesh;
 pub(crate) mod fem_post;
 pub(crate) mod material;
 pub(crate) mod mechanical;
+pub(crate) mod operations;
 pub(crate) mod part;
 pub(crate) mod part_design;
 pub(crate) mod part_design_specialty;
@@ -42,6 +43,7 @@ const MAX_CAPTURE_REPLY: u64 = 1536 * 1024;
 #[derive(Serialize)]
 #[serde(tag = "command", content = "params", rename_all = "snake_case")]
 pub(crate) enum Command {
+    RunPython(RunPython),
     CreateCamJob(cam::CreateCamJob),
     ConfigureCamSetup(cam::ConfigureCamSetup),
     SetCamMachine(cam_machine::SetCamMachine),
@@ -252,6 +254,46 @@ pub(crate) enum Command {
     MeasureClearance(components::MeasureClearance),
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RunPython {
+    #[schemars(
+        length(min = 1, max = 16384),
+        description = "Python source for FreeCAD's embedded interpreter. Set result to a JSON-compatible value to return it."
+    )]
+    pub(crate) source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        description = "FreeCAD document ID to expose as doc. Defaults to the active document, or None if no document is open."
+    )]
+    pub(crate) document_id: Option<String>,
+    #[serde(skip_serializing)]
+    #[schemars(
+        range(min = 0, max = 30000),
+        description = "How long to wait for the result. Use 0 to return an operation ID immediately. Defaults to 15 seconds."
+    )]
+    pub(crate) wait_ms: Option<u64>,
+}
+
+impl RunPython {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.source.trim().is_empty()
+                && !self.source.contains('\0')
+                && self.source.len() <= 16 * 1024,
+            "Supply nonempty Python source of at most 16 KiB."
+        );
+        ensure!(
+            self.document_id.as_deref().is_none_or(validation::valid_id),
+            "Supply a valid FreeCAD document ID."
+        );
+        ensure!(
+            self.wait_ms.is_none_or(|value| value <= 30_000),
+            "Wait up to 30,000 milliseconds."
+        );
+        Ok(())
+    }
+}
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CreateDocument {
@@ -843,6 +885,8 @@ pub(crate) struct Session {
     fem_mesh_generation: bool,
     #[serde(default)]
     cam_milling: bool,
+    #[serde(default)]
+    python_scripting: bool,
 }
 
 #[derive(Deserialize)]
@@ -877,8 +921,13 @@ impl Connection {
             .session)
     }
 
-    pub(crate) async fn model(&self, command: Command) -> Result<Value> {
+    pub(crate) async fn model(
+        &self,
+        command: Command,
+        operations: &operations::Operations,
+    ) -> Result<Value> {
         match &command {
+            Command::RunPython(args) => args.validate()?,
             Command::CreateBodyPrimitive(args) => args.validate()?,
             Command::DefeatureBody(args) => args.validate()?,
             Command::CreateBodyPattern(args) => args.validate()?,
@@ -896,6 +945,12 @@ impl Connection {
             self.session.modeling,
             "The running Cadela add-on does not support modeling. Install the current add-on and restart FreeCAD."
         );
+        if matches!(command, Command::RunPython(_)) {
+            ensure!(
+                self.session.python_scripting,
+                "Install the current Cadela add-on and restart FreeCAD to run Python."
+            );
+        }
         if matches!(command, Command::ListObjects(_) | Command::SetProperty(_)) {
             ensure!(
                 self.session.property_editing,
@@ -1345,10 +1400,38 @@ impl Connection {
                 "The running Cadela add-on does not expose native Assembly. Use the current add-on and a FreeCAD build with the Assembly workbench."
             );
         }
-        request(&self.address, self.session.pid, command)
-            .await?
-            .result
-            .context("FreeCAD did not return a result")
+        let wait = match &command {
+            Command::RunPython(args) => Duration::from_millis(args.wait_ms.unwrap_or(15_000)),
+            _ => wait_for(&command).min(Duration::from_secs(30)),
+        };
+        let wire = prepare(command)?;
+        let name = wire.name.clone();
+        let is_script = name == "run_python";
+        let address = self.address.clone();
+        let pid = self.session.pid;
+        operations
+            .observe(name, pid, wait, async move {
+                match exchange(&address, pid, wire).await {
+                    Ok(Reply {
+                        error: Some(error), ..
+                    }) => operations::Outcome::Failed(format!("{}: {}", error.code, error.message)),
+                    Ok(Reply {
+                        result: Some(value),
+                        ..
+                    }) => {
+                        if is_script && value["succeeded"].as_bool() == Some(false) {
+                            operations::Outcome::ScriptFailed(value)
+                        } else {
+                            operations::Outcome::Succeeded(value)
+                        }
+                    }
+                    Ok(_) => operations::Outcome::Unknown(
+                        "FreeCAD returned neither a result nor an error".into(),
+                    ),
+                    Err(error) => operations::Outcome::Unknown(format!("{error:#}")),
+                }
+            })
+            .await
     }
 }
 
@@ -1401,17 +1484,10 @@ fn session_records(runtime: &Path, generation: &str) -> Result<Vec<(u32, Record)
     Ok(records)
 }
 
-async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
-    let (seconds, timeout_description) = match command {
-        Command::Ping | Command::Close => (2, "FreeCAD bridge did not respond"),
-        Command::OpenDocument(_) => (
-            30,
-            "FreeCAD did not respond in time. Check open documents before retrying.",
-        ),
-        Command::SaveDocument(_) | Command::SaveDocumentAs(_) => (
-            30,
-            "FreeCAD did not respond in time. Check the document and destination file before retrying.",
-        ),
+fn wait_for(command: &Command) -> Duration {
+    let seconds = match command {
+        Command::Ping | Command::Close => 2,
+        Command::OpenDocument(_) | Command::SaveDocument(_) | Command::SaveDocumentAs(_) => 30,
         Command::SolveAssembly(_)
         | Command::SetAssemblyJointPosition(_)
         | Command::PocketSketch(_)
@@ -1529,26 +1605,11 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::ShellThickness(_)
         | Command::DraftFaces(_)
         | Command::MultiTransform(_)
-        | Command::RecomputeDocument(_) => (
-            60,
-            "FreeCAD did not respond in time. Check the document before retrying the modeling operation.",
-        ),
-        Command::MeasureClearance(_) => (
-            60,
-            "FreeCAD did not respond in time while measuring component clearance.",
-        ),
-        Command::ImportStep(_) => (
-            120,
-            "FreeCAD did not respond in time. Check the target document before retrying the import.",
-        ),
-        Command::ExportStep(_) | Command::ExportStl(_) | Command::ExportDrawing(_) => (
-            120,
-            "FreeCAD did not respond in time. Check the destination file before retrying the export.",
-        ),
-        Command::CaptureView(_) => (
-            15,
-            "FreeCAD did not respond in time while rendering the 3D view.",
-        ),
+        | Command::RecomputeDocument(_) => 60,
+        Command::MeasureClearance(_) => 60,
+        Command::ImportStep(_) => 120,
+        Command::ExportStep(_) | Command::ExportStl(_) | Command::ExportDrawing(_) => 120,
+        Command::CaptureView(_) => 15,
         Command::CreateDocument(_)
         | Command::ActivateDocument(_)
         | Command::CloseDocument(_)
@@ -1576,45 +1637,63 @@ async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
         | Command::DeleteObject(_)
         | Command::CreateLinkedComponent(_)
         | Command::AddSketchExternalGeometry(_)
-        | Command::PocketThroughAll(_) => (
-            10,
-            "FreeCAD did not respond in time. The edit outcome is unknown. Check the document before retrying.",
-        ),
-        _ => (10, "FreeCAD bridge did not respond"),
+        | Command::PocketThroughAll(_) => 10,
+        _ => 10,
     };
-    let outcome = timeout(
-        Duration::from_secs(seconds),
-        exchange(address, pid, command),
-    )
-    .await
-    .context(timeout_description)??;
+    Duration::from_secs(seconds)
+}
+
+async fn request(address: &str, pid: u32, command: Command) -> Result<Reply> {
+    let wait = wait_for(&command);
+    let outcome = timeout(wait, exchange(address, pid, prepare(command)?))
+        .await
+        .context("FreeCAD bridge did not respond")??;
     if let Some(error) = &outcome.error {
         bail!("{}: {}", error.code, error.message);
     }
     Ok(outcome)
 }
 
-async fn exchange(address: &str, pid: u32, command: Command) -> Result<Reply> {
+struct Wire {
+    name: String,
+    bytes: Vec<u8>,
+    reply_limit: u64,
+}
+
+fn prepare(command: Command) -> Result<Wire> {
     let reply_limit = if matches!(command, Command::CaptureView(_)) {
         MAX_CAPTURE_REPLY
     } else {
         MAX_REPLY
     };
-    let mut request = serde_json::to_vec(&Request {
+    let envelope = serde_json::to_value(Request {
         protocol: PROTOCOL,
         command,
     })?;
-    request.push(b'\n');
+    let name = envelope["command"]
+        .as_str()
+        .context("missing bridge command name")?
+        .into();
+    let mut bytes = serde_json::to_vec(&envelope)?;
+    bytes.push(b'\n');
     ensure!(
-        request.len() < MAX_REQUEST,
+        bytes.len() < MAX_REQUEST,
         "FreeCAD request exceeds the bridge size limit"
     );
+    Ok(Wire {
+        name,
+        bytes,
+        reply_limit,
+    })
+}
+
+async fn exchange(address: &str, pid: u32, wire: Wire) -> Result<Reply> {
     let mut stream = connect(address)
         .await
         .context("Could not connect to the FreeCAD bridge")?;
-    stream.write_all(&request).await?;
+    stream.write_all(&wire.bytes).await?;
     let mut line = Vec::new();
-    BufReader::new(stream.take(reply_limit))
+    BufReader::new(stream.take(wire.reply_limit))
         .read_until(b'\n', &mut line)
         .await?;
     ensure!(line.ends_with(b"\n"), "Incomplete FreeCAD bridge reply");

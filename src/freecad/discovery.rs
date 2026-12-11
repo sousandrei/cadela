@@ -13,6 +13,7 @@ use tokio::{process::Command, time::timeout};
 pub(crate) struct Options {
     pub(crate) executable: Option<PathBuf>,
     pub(crate) profile: Option<PathBuf>,
+    pub(crate) operations: crate::rpc::operations::Operations,
 }
 
 pub(super) fn executable(explicit: Option<&Path>) -> Result<Option<PathBuf>> {

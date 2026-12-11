@@ -263,6 +263,10 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../addon/freecad/cadela/protocol/arguments.py"),
     ),
     (
+        "freecad/cadela/protocol/scripting.py",
+        include_bytes!("../../addon/freecad/cadela/protocol/scripting.py"),
+    ),
+    (
         "freecad/cadela/protocol/documents.py",
         include_bytes!("../../addon/freecad/cadela/protocol/documents.py"),
     ),
@@ -305,6 +309,10 @@ const FILES: &[(&str, &[u8])] = &[
     (
         "freecad/cadela/model.py",
         include_bytes!("../../addon/freecad/cadela/model.py"),
+    ),
+    (
+        "freecad/cadela/scripting.py",
+        include_bytes!("../../addon/freecad/cadela/scripting.py"),
     ),
     (
         "freecad/cadela/properties.py",
